@@ -9,7 +9,7 @@ import { captureHostContext, HostContextNotificationSchema } from '../agent-clie
 import { runtimeIdentity } from '../agent-clients/identity'
 import { ClientBindingSubscribeSchema, type ClaudeBinding } from '../client-binding'
 import { getMcpServerConfig } from '../config'
-import { ConsumerTransport } from '../consumer-transport'
+import { ConsumerTransport, PublicConsumerTransport } from '../consumer-transport'
 import { releaseManifest } from '../runtime-update/artifact'
 import { endLogging, PACKAGE_VERSION } from '../shared'
 import { contractHashes, startStableEdge } from '../stable-edge'
@@ -299,7 +299,7 @@ export async function startPrototypeEdge(
     }
   }
 
-  const host = new ConsumerTransport()
+  const host = updates ? new PublicConsumerTransport() : new ConsumerTransport()
   edge = await startStableEdge(host, {
     ...(config.release
       ? {

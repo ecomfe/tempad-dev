@@ -12,11 +12,7 @@ import { cleanupEndpoint, runtimeEndpoint } from '../runtime-platform'
 import { releaseManifest, verifyReleaseArtifact } from '../runtime-update/artifact'
 import { pruneCache } from '../runtime-update/cache'
 import { acquireRelease, ReleaseUpdates } from '../runtime-update/manager'
-import {
-  automaticCompatibilityReasons,
-  coldCompatibilityReasons,
-  compatibilityReasons
-} from '../runtime-update/manifest'
+import { coldCompatibilityReasons, compatibilityReasons } from '../runtime-update/manifest'
 import { ensureDir, ensureFile, HUB_LOCK_STALE_MS, PACKAGE_VERSION, SOCK_PATH } from '../shared'
 import { startHookGateway } from './hooks'
 import { AUTOMATIC_IDLE_MS, LeaseSchema } from './hub-control'
@@ -169,14 +165,13 @@ export async function startSupervisor(config: PrototypeConfig) {
       })
     : undefined
 
-  function activationBlockers(candidate: Artifact, automatic = false) {
+  function activationBlockers(candidate: Artifact) {
     let reasons: string[]
     try {
-      const compare = automatic ? automaticCompatibilityReasons : compatibilityReasons
       const next = releaseManifest(candidate)
       reasons = [
         ...new Set([
-          ...compare(releaseManifest(journal.active), next),
+          ...compatibilityReasons(releaseManifest(journal.active), next),
           ...compatibilityReasons(releaseManifest(control), next)
         ])
       ]
@@ -252,7 +247,7 @@ export async function startSupervisor(config: PrototypeConfig) {
       return
     automaticChecking = true
     try {
-      if (activationBlockers(candidate, true).length) return
+      if (activationBlockers(candidate).length) return
       const state = await inspect()
       if (state.gated || automaticBlockers(state).length) return
       automaticRetryAt = performance.now() + AUTOMATIC_RETRY_MS
@@ -676,7 +671,7 @@ export async function startSupervisor(config: PrototypeConfig) {
 
   async function activate(candidate: Artifact, automatic = false) {
     if (candidate.release) {
-      const blockers = activationBlockers(candidate, automatic)
+      const blockers = activationBlockers(candidate)
       if (blockers.length) throw new Error(blockers.join('; '))
     }
     await drain(automatic)
@@ -1021,7 +1016,7 @@ export async function startSupervisor(config: PrototypeConfig) {
               automaticError,
               automaticPendingReasons: updates.status.candidate
                 ? [
-                    ...activationBlockers(updates.status.candidate, true),
+                    ...activationBlockers(updates.status.candidate),
                     ...(state ? automaticBlockers(state) : ['Hub recovery has not completed.'])
                   ]
                 : [],

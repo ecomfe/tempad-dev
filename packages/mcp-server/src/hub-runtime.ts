@@ -32,8 +32,10 @@ import {
   TEMPAD_MCP_BRIDGE_PROTOCOL_VERSION,
   TEMPAD_MCP_ERROR_CODES,
   measureCallToolResultBytes,
+  measureToolResultBudgetBytes,
+  CANVAS_READBACK_NOTICE,
+  PENDING_CANVAS_NOTICE,
   sameRuntimeProfile,
-  utf8Bytes,
   type TempadMcpErrorCode
 } from '@tempad-dev/shared'
 import { randomUUID } from 'node:crypto'
@@ -1015,7 +1017,11 @@ export async function startHub(
         }
 
         const runtime = isCanvasWrite ? buildAuthoringRuntimeEvidence(activeExt) : undefined
-        if (runtime && utf8Bytes({ runtime }) > MCP_APPLY_CANVAS_RUNTIME_BUDGET_BYTES) {
+        if (
+          runtime &&
+          measureToolResultBudgetBytes({ structuredContent: { runtime } }) >
+            MCP_APPLY_CANVAS_RUNTIME_BUDGET_BYTES
+        ) {
           throw createCodedError(
             TEMPAD_MCP_ERROR_CODES.RUNTIME_IDENTITY_MISMATCH,
             'Runtime evidence exceeds the reserved response budget. No canvas write was dispatched.'
@@ -1169,8 +1175,8 @@ export async function startHub(
       (designTasks.needsFileRead(target.fileKey) ||
         (target.taskId && designTasks.find(target.taskId)?.task.needsRead))
         ? terminalReceipts.status().some((record) => record.fileKey === target.fileKey)
-          ? 'An earlier canvas operation may still be executing. Reads are provisional and cannot release its execution block. Reconnect the original Figma environment or inspect --runtime-status; do not replay the write.'
-          : 'Canvas writes still require readback. Read a surviving node with get_structure or get_code, or an exact page with get_structure. For a resumed task, include its taskId and current taskEpoch. Empty selections and failed node reads do not clear this requirement.'
+          ? PENDING_CANVAS_NOTICE
+          : CANVAS_READBACK_NOTICE
         : undefined
     const prependNotice = (result: CallToolResult): CallToolResult =>
       notice ? { ...result, content: [{ type: 'text', text: notice }, ...result.content] } : result

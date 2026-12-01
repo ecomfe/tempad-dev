@@ -461,7 +461,7 @@ The request context is threaded through:
 ## Output budget strategy
 
 - `get_code` output uses a UTF-8 byte budget check on the final `CallToolResult`, not raw character count or token estimation.
-- Default inline budget is `64 KiB`, measured on the serialized `CallToolResult` body (`content`, `structuredContent`, `isError`, `_meta`).
+- Default inline budget is `64 KiB`, measured on the serialized `CallToolResult` body including all content blocks and metadata. The first `content` block contains the complete JSON result as text. Parse `content[0].text` to consume it programmatically.
 - If the formatted result exceeds budget, the tool first attempts to return a shell for the current node.
 - The v1 shell algorithm omits all direct children for the current node and expects clients/agents to fetch them one by one in the order written in the inline comment.
 - If a usable shell cannot be generated, the tool throws and asks clients to reduce selection scope.

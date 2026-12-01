@@ -38,6 +38,42 @@ export function measureCallToolResultBytes(result: ToolResponseLike): number {
   return utf8Bytes(result)
 }
 
+// These notices are part of the released Hub contract, including on older Hubs.
+export const PENDING_CANVAS_NOTICE =
+  'An earlier canvas operation may still be executing. Reads are provisional and cannot release its execution block. Reconnect the original Figma environment or inspect --runtime-status; do not replay the write.'
+export const CANVAS_READBACK_NOTICE =
+  'Canvas writes still require readback. Read a surviving node with get_structure or get_code, or an exact page with get_structure. For a resumed task, include its taskId and current taskEpoch. Empty selections and failed node reads do not clear this requirement.'
+
+export function jsonTextToolResult(result: ToolResponseLike) {
+  const { structuredContent, content = [], ...rest } = result
+  const retained = content.filter(
+    (block) =>
+      block.type !== 'text' ||
+      block.text === PENDING_CANVAS_NOTICE ||
+      block.text === CANVAS_READBACK_NOTICE
+  )
+  let payload = structuredContent
+  if (payload === undefined) {
+    const text = content
+      .filter((block) => block.type === 'text' && !retained.includes(block))
+      .map((block) => block.text)
+      .join('\n')
+    try {
+      payload = JSON.parse(text)
+    } catch {
+      payload = { message: text }
+    }
+  }
+  return { ...rest, content: [{ type: 'text', text: JSON.stringify(payload) }, ...retained] }
+}
+
+export function measureToolResultBudgetBytes(result: ToolResponseLike): number {
+  return Math.max(
+    measureCallToolResultBytes(result),
+    measureCallToolResultBytes(jsonTextToolResult(result))
+  )
+}
+
 export function buildGetCodeToolResult(payload: GetCodeReadResult): ToolResponseLike {
   if ('results' in payload) return buildNodeReadBatchToolResult(payload, buildGetCodeToolResult)
   const summary: string[] = []

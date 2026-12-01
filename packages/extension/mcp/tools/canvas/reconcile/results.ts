@@ -1,7 +1,7 @@
 import {
   type ApplyCanvasResult,
   type CanvasPageSnapshot,
-  measureCallToolResultBytes,
+  measureToolResultBudgetBytes,
   buildApplyCanvasToolResult,
   MCP_TOOL_INLINE_BUDGET_BYTES,
   MCP_APPLY_CANVAS_RUNTIME_BUDGET_BYTES
@@ -56,7 +56,7 @@ export function pageApplyResult(page: CanvasPageSnapshot, state: ApplyState): Ap
 }
 
 export function boundedApplyResult(result: ApplyCanvasResult): ApplyCanvasResult {
-  const bytes = measureCallToolResultBytes(buildApplyCanvasToolResult(result))
+  const bytes = measureToolResultBudgetBytes(buildApplyCanvasToolResult(result))
   if (bytes > MCP_TOOL_INLINE_BUDGET_BYTES - MCP_APPLY_CANVAS_RUNTIME_BUDGET_BYTES) {
     specError(
       'apply_canvas result exceeds the 64 KiB inline budget. Reduce the desired subtree or split the operation.'

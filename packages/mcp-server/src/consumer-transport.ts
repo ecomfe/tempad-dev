@@ -2,6 +2,8 @@ import type { JSONRPCMessage, RequestId } from '@modelcontextprotocol/sdk/types.
 
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 
+import { publicToolReply } from './public-tool-results'
+
 const ZERO_ID = 'tempad:request:zero'
 const STRING_ID = 'tempad:request:string:'
 
@@ -49,5 +51,12 @@ export class ConsumerTransport extends StdioServerTransport {
     // Server-initiated requests and their incoming responses use the server's
     // independent ID space. Only replies to client requests need decoding.
     return super.send(decodeConsumerMessage(message))
+  }
+}
+
+/** Stdio owned by the installed CLI, separate from the Hub socket and internal release probe. */
+export class PublicConsumerTransport extends ConsumerTransport {
+  override send(message: JSONRPCMessage): Promise<void> {
+    return super.send(publicToolReply(message))
   }
 }

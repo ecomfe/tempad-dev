@@ -175,7 +175,7 @@ async function assertStopFence(client, port) {
         }
       })
       assert.notEqual(begin.isError, true, JSON.stringify(begin))
-      const { taskId, epoch } = begin.structuredContent
+      const { taskId, epoch } = JSON.parse(begin.content[0].text)
       send({
         type: 'designAction',
         sessionId: page.sessionId,

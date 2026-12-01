@@ -139,20 +139,6 @@ export function compatibilityReasons(active: RuntimeManifest, next: RuntimeManif
   return [...reasons, ...stateCompatibilityReasons(active, next)]
 }
 
-/** Automatic consent never crosses a breaking-release boundary. */
-export function crossesBreakingBoundary(active: string, next: string) {
-  const [major, minor] = VersionSchema.parse(active).split('.').map(Number)
-  const [nextMajor, nextMinor] = VersionSchema.parse(next).split('.').map(Number)
-  return major !== nextMajor || (major === 0 && minor !== nextMinor)
-}
-
-export function automaticCompatibilityReasons(active: RuntimeManifest, next: RuntimeManifest) {
-  const reasons = compatibilityReasons(active, next)
-  if (crossesBreakingBoundary(active.packageVersion, next.packageVersion))
-    reasons.push('Breaking release boundary; explicit update required')
-  return reasons
-}
-
 /** Cold replacement has no frozen MCP sessions, but must retain safe state/rollback access. */
 export function coldCompatibilityReasons(
   active: RuntimeManifest,

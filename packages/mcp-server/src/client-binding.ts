@@ -1,3 +1,5 @@
+import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
+
 import { ReadBuffer, serializeMessage } from '@modelcontextprotocol/sdk/shared/stdio.js'
 import { Transform, type TransformCallback } from 'node:stream'
 import { z } from 'zod'
@@ -29,7 +31,10 @@ export type ClaudeBinding = Extract<ClientBindingUpdate, { kind: 'claude' }>
 export class ClientBindingFilter extends Transform {
   private readonly buffer = new ReadBuffer()
 
-  constructor(private readonly update: (binding: ClientBindingUpdate) => void) {
+  constructor(
+    private readonly update: (binding: ClientBindingUpdate) => void,
+    private readonly present: (message: JSONRPCMessage) => JSONRPCMessage = (message) => message
+  ) {
     super()
   }
 
@@ -48,7 +53,7 @@ export class ClientBindingFilter extends Transform {
           message.method === ClientBindingUpdateSchema.shape.method.value
         ) {
           this.update(ClientBindingUpdateSchema.parse(message).params)
-        } else this.push(serializeMessage(message))
+        } else this.push(serializeMessage(this.present(message)))
       }
       callback()
     } catch (error) {

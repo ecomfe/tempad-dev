@@ -104,6 +104,9 @@ version range.
    with the candidate's packaging receipt beside its archive. Verify preservation of private
    state and task fences across normal startup and explicit rollback. A stable CLI from
    2.0.1 upgrades a fully stopped 1.x runtime and lets active 1.x sessions finish.
+   For the connected 2.0.1 upgrade, run
+   `node packages/mcp-server/scripts/check-connected-release.mjs <published-2.0.1.tgz> <verified-candidate.tgz>`.
+   This keeps two published clients online through an in-flight write, discovery and idle activation, then checks both tool presentations on the same Hub.
 3. Verify the 1.0.0 extension and current candidate in an isolated browser profile. Complete
    installed-host acceptance before publishing. Update any pre-1.0 browser installations and
    reload Figma before migrating their Hub.
@@ -186,12 +189,11 @@ protocol is 2; unpublished protocol 1 fixtures must restart in a new isolated ru
 Stable 0.11.0 predates managed control, so this does not retire a released protocol. Retirement
 of a released protocol is blocked by the packager and needs a separate migration
 review: retain the current and previous stable generations and at least 90 days after a successor
-becomes stable. Breaking boundaries are 0.x minor changes, 1.0, and later major changes.
+becomes stable.
 
 Explicit switches require interactive `--update-runtime <exact-version>` confirmation of that
 artifact's version and integrity; approval never bypasses compatibility or attached-client policy.
-Enrolled, initialized MCP sessions may automatically activate a compatible stable candidate within the
-same breaking-release boundary after five idle seconds. All edges must acknowledge bounded
+Enrolled, initialized MCP sessions may automatically activate a compatible stable candidate after five idle seconds. Supervisors through 2.0.1 additionally require the same major (and the same minor on 0.x). All edges must acknowledge bounded
 pre-dispatch waiting; old edges and unverified or legacy Claude hooks keep candidates staged. Automatic
 shutdown rechecks readiness and defers immediately if work arrives, without waiting through a
 long drain or killing work. Verified releases default to this stable policy; generated plugin

@@ -10,10 +10,8 @@ import { releaseManifest } from './artifact'
 import { discardUnusedCache, installArchive, verifyCached } from './cache'
 import {
   assertRunnable,
-  automaticCompatibilityReasons,
   compareVersions,
   compatibilityReasons,
-  crossesBreakingBoundary,
   MANIFEST_PATH,
   ManifestSchema,
   PACKAGE_NAME,
@@ -78,7 +76,7 @@ export async function stageRelease(
   let cacheWarning: string | undefined
   const reasonsFor = (manifest: RuntimeManifest) => [
     ...new Set([
-      ...automaticCompatibilityReasons(active, manifest),
+      ...compatibilityReasons(active, manifest),
       ...compatibilityReasons(control, manifest)
     ])
   ]
@@ -178,8 +176,6 @@ export async function stageRelease(
   )
   const continuing = cursor?.fingerprint === fingerprint ? cursor : undefined
   let latestReasons = continuing?.latestReasons ?? []
-  if (crossesBreakingBoundary(active.packageVersion, catalog.latest))
-    latestReasons = ['Breaking release boundary; explicit update required']
   const deprecatedLatest = catalog.releases.find(
     (release) => release.version === catalog.latest
   )?.deprecated
@@ -188,7 +184,6 @@ export async function stageRelease(
   const releases = catalog.releases.filter(
     (release) =>
       !release.deprecated &&
-      !crossesBreakingBoundary(active.packageVersion, release.version) &&
       (!continuing || compareVersions(release.version, continuing.before) < 0)
   )
   let before: string | undefined

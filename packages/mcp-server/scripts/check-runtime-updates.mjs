@@ -147,8 +147,9 @@ const verify = await import('../dist/runtime-verification.mjs')
 const { ControlPeer, SocketTransport, RuntimeDataTransport, ResultSchema, connectSocket } = verify
 const pkg = JSON.parse(await readFile(join(source, 'package.json'), 'utf8'))
 const policy = JSON.parse(await readFile(join(source, 'runtime-policy.json'), 'utf8'))
-const [major, minor, patch] = pkg.version.split('.').map(Number)
-const versions = [0, 1, 2, 3].map((offset) => `${major}.${minor}.${patch + offset}`)
+// Exercise the version-independent admission decision in acquisition and activation.
+const nextMajor = Number(pkg.version.split('.')[0]) + 1
+const versions = [pkg.version, ...[0, 1, 2].map((patch) => nextMajor + '.0.' + patch)]
 async function until(check, label, timeout = 60_000) {
   const deadline = performance.now() + timeout
   do {

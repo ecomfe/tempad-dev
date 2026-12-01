@@ -78,6 +78,8 @@ Avoid embedding binary data directly:
 return { image: largeBase64 }
 ```
 
+The public CLI projects the Hub result into a single JSON text block, followed by resource links and readback notices. Keep the verified Hub tool schemas and result envelope compatible with older connected edges. Exercise the published-archive upgrade before changing either boundary.
+
 ## Git workflow
 
 - Do not create commits unless explicitly requested.

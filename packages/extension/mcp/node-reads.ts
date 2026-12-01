@@ -4,7 +4,7 @@ import {
   MCP_TOOL_INLINE_BUDGET_BYTES,
   MCP_NODE_READ_BATCH_WORK_BUDGET_MS,
   TEMPAD_MCP_ERROR_CODES,
-  measureCallToolResultBytes
+  measureToolResultBudgetBytes
 } from '@tempad-dev/shared'
 
 import { coerceToolErrorPayload, createCodedError } from './errors'
@@ -88,9 +88,9 @@ export async function readNodeBatch<T>(
       : {})
   })
   const fits = (payload: NodeReadBatchResult<T>) =>
-    measureCallToolResultBytes(format(payload)) <= MCP_TOOL_INLINE_BUDGET_BYTES
+    measureToolResultBudgetBytes(format(payload)) <= MCP_TOOL_INLINE_BUDGET_BYTES
   // Reserve enough room for a bounded error so an otherwise valid call can always progress.
-  if (measureCallToolResultBytes(format(envelope([]))) > MCP_TOOL_INLINE_BUDGET_BYTES - 4096) {
+  if (measureToolResultBudgetBytes(format(envelope([]))) > MCP_TOOL_INLINE_BUDGET_BYTES - 4096) {
     throw new Error('Node selection exceeds the inline budget. Request fewer nodeIds.')
   }
   for (const target of targets) {
@@ -108,7 +108,7 @@ export async function readNodeBatch<T>(
         const response = format(envelope([...results, { nodeId, result }]))
         // Defer later roots intact instead of degrading them to shells just because
         // earlier roots used the shared budget. A root alone still has shell fallback.
-        if (index > 0 && measureCallToolResultBytes(response) > MCP_TOOL_INLINE_BUDGET_BYTES)
+        if (index > 0 && measureToolResultBudgetBytes(response) > MCP_TOOL_INLINE_BUDGET_BYTES)
           throw new BatchFullError()
         return response
       })

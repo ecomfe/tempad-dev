@@ -18,6 +18,7 @@ import {
   type ClaudeBinding
 } from './client-binding'
 import { hubEnvironment } from './process-environment'
+import { publicToolReply } from './public-tool-results'
 import {
   HUB_BUSY_EXIT_CODE,
   HUB_LOCK_STALE_MS,
@@ -80,7 +81,7 @@ function bridge(socket: Socket): Promise<boolean> {
       receivedOutput = true
       claudeHintRetired = true
       if ('kind' in binding) claudeBinding = binding
-    })
+    }, publicToolReply)
     output.on('data', () => {
       receivedOutput = true
       finishStartup('ready')

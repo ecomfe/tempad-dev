@@ -941,12 +941,12 @@ overflow checks pass. The warning remains non-fatal because an inset child, matc
 or dedicated foreground boundary can each be correct; the authored pixels decide which repair
 preserves the intended composition.
 
-Its structured result also returns `rootNodeId` and the bounded `nodeIdsByKey` identity map so a
+Its JSON receipt includes `rootNodeId` and the bounded `nodeIdsByKey` identity map so a
 later Author call can consume an exact component created by the preceding result.
 
 `get_screenshot` is a separate read-only validation tool. It returns one bounded PNG as a linked MCP
-resource backed by the existing capability URL; structured content contains metadata, not binary
-bytes. The client must open the actual PNG through `asset.localPath` when available, or download
+resource backed by the existing capability URL. The first text block contains the screenshot
+metadata as JSON. The client must open the actual PNG through `asset.localPath` when available, or download
 and display it through `asset.url`, before claiming pixel-level verification;
 receiving or copying the link is not inspection. When it is the representative-screen gate, that
 inspection precedes any dependent canvas write. For material

@@ -19,7 +19,7 @@ import type {
 import {
   MCP_TOOL_INLINE_BUDGET_BYTES,
   buildGetDesignSystemToolResult,
-  measureCallToolResultBytes,
+  measureToolResultBudgetBytes,
   utf8Bytes
 } from '@tempad-dev/shared'
 
@@ -1121,7 +1121,7 @@ function exactCatalogPayload(
 
 function resultFits(result: DesignSystemResourcesResult): boolean {
   return (
-    measureCallToolResultBytes(buildGetDesignSystemToolResult(result)) <=
+    measureToolResultBudgetBytes(buildGetDesignSystemToolResult(result)) <=
     MCP_TOOL_INLINE_BUDGET_BYTES
   )
 }

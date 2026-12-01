@@ -2,14 +2,14 @@
   "version": 1,
   "guidanceEpoch": 2,
   "guidanceReview": {
-    "version": "2.0.1",
-    "sourceHash": "bc21f735a305680f344daf207402ef641666de12f8674fdee332f37756804b22",
+    "version": "2.1.0",
+    "sourceHash": "03168984eda5259b8bcf2b990c398a143555b08b080eeb52583c6bb0ed8e3749",
     "decision": "compatible",
     "baseline": {
-      "version": "2.0.0",
-      "integrity": "sha512-mSRs3D9ana7D/CP4FNiYIlhi39MyBLh+iiIFBxoNpQBuAlhDyOchDBnTS1Z7RWF7Dh/MxBI1/jTLgYHzdN09QA=="
+      "version": "2.0.1",
+      "integrity": "sha512-TwSfcFJkTPIFVFe9LXADi3L4SPRaXJvhspLqzqK5zpZBUw+NRMNSZw/K+EYy7QR642zBJCV/0T21l9OH6T7oeQ=="
     },
-    "rationale": "A stable installed CLI can select the 2.x Hub during a fully stopped 1.x restart, changing local startup selection only. The lockfile refresh updates workspace tooling, extension and site dependencies. MCP 2.0 tool guidance, wire contracts and persisted task state remain valid."
+    "rationale": "The Hub continues to serve the 2.0.1 tool schemas, result payloads and guidance to existing connections. The new public CLI presents the same payload as JSON text to its own sessions. Switching the Hub does not replace a connected CLI."
   },
   "controlProtocols": [2],
   "state": { "family": "tempad-runtime", "reads": [1], "writes": 1 },

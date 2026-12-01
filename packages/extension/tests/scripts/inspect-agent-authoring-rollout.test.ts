@@ -485,15 +485,20 @@ describe('agent authoring rollout inspection', () => {
         { markup: '<div data-key="root"></div>' },
         {
           isError: false,
-          structuredContent: {
-            runtime: {
-              locked: true,
-              valid: true,
-              issues: [],
-              hub: { runtimeFingerprint: hubFingerprint },
-              extension: { runtimeFingerprint: extensionFingerprint }
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                runtime: {
+                  locked: true,
+                  valid: true,
+                  issues: [],
+                  hub: { runtimeFingerprint: hubFingerprint },
+                  extension: { runtimeFingerprint: extensionFingerprint }
+                }
+              })
             }
-          }
+          ]
         },
         'completed',
         {

@@ -8,7 +8,7 @@ import type {
 import {
   MCP_TOOL_INLINE_BUDGET_BYTES,
   buildGetStructureToolResult,
-  measureCallToolResultBytes
+  measureToolResultBudgetBytes
 } from '@tempad-dev/shared'
 
 import { buildBoundedStructureOutline } from '@/mcp/semantic-tree'
@@ -211,5 +211,5 @@ function sanitizeNumber(value: unknown): number {
 }
 
 function estimateToolResultBytes(result: GetStructureResult): number {
-  return measureCallToolResultBytes(buildGetStructureToolResult(result))
+  return measureToolResultBudgetBytes(buildGetStructureToolResult(result))
 }

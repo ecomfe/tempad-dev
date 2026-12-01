@@ -1,6 +1,6 @@
 import type { GetCodeLiteralCluster, GetCodeWarning, ToolResponseLike } from '@tempad-dev/shared'
 
-import { measureCallToolResultBytes } from '@tempad-dev/shared'
+import { measureToolResultBudgetBytes } from '@tempad-dev/shared'
 
 const AUTO_LAYOUT_REGEX = /data-hint-auto-layout\s*=\s*["']?inferred["']?/i
 
@@ -15,7 +15,7 @@ export function assertToolResponseWithinBudget(
   result: ToolResponseLike,
   maxResultBytes: number
 ): void {
-  const size = measureCallToolResultBytes(result)
+  const size = measureToolResultBudgetBytes(result)
   if (size <= maxResultBytes) return
   throw new CodeBudgetExceededError(
     `Tool result exceeds inline budget (${size} UTF-8 bytes > ${maxResultBytes} UTF-8 bytes). Reduce selection size and retry, or call get_code on a smaller nodeId subtree.`

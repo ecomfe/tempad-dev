@@ -32,6 +32,8 @@ For clients that use `mcpServers`, add the following entry to your MCP settings.
 
 ## Updates
 
+The 2.1 CLI returns a tool’s complete JSON payload in `result.content[0].text`. Older connections keep their tool schemas and result format when the Hub updates. Each host picks up the new format when it next launches the 2.1 CLI.
+
 The server downloads compatible updates in the background. If all connected clients support switching and have stable updates enabled, they stay connected while the server updates during an idle period. See [update controls and 1.x migration](https://github.com/ecomfe/tempad-dev/blob/main/packages/mcp-server/RUNTIME.md#runtime-update-controls).
 
 [Tool reference](https://github.com/ecomfe/tempad-dev/blob/main/README.md#mcp-tools) · [Configuration and recovery](https://github.com/ecomfe/tempad-dev/blob/main/packages/mcp-server/RUNTIME.md#configuration)

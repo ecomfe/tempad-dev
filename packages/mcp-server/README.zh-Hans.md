@@ -32,6 +32,8 @@
 
 ## 更新
 
+2.1 CLI 将工具的完整 JSON 放在 `result.content[0].text`。Hub 在线更新时，旧连接保留原有的工具声明和结果格式。各宿主下次启动 2.1 CLI 时会各自使用新格式。
+
 服务会在后台下载兼容更新。如果已连接的客户端都支持切换并启用了稳定版更新，服务就会在空闲时自动更新，客户端保持连接。详见[更新控制与 1.x 迁移说明](https://github.com/ecomfe/tempad-dev/blob/main/packages/mcp-server/RUNTIME.zh-Hans.md#运行时更新控制)。
 
 [工具参考](https://github.com/ecomfe/tempad-dev/blob/main/README.zh-Hans.md#mcp-工具) · [配置与故障恢复](https://github.com/ecomfe/tempad-dev/blob/main/packages/mcp-server/RUNTIME.zh-Hans.md#配置)

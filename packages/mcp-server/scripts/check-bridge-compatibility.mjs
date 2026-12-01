@@ -6,6 +6,7 @@ import {
   TEMPAD_MCP_BRIDGE_PROTOCOL_VERSION,
   TEMPAD_MCP_BRIDGE_SUBPROTOCOL,
   buildGetCodeToolResult,
+  measureToolResultBudgetBytes,
   measureCallToolResultBytes
 } from '@tempad-dev/shared'
 import assert from 'node:assert/strict'
@@ -160,6 +161,12 @@ async function activate(peer) {
 }
 const call = (name, args = {}) =>
   client.callTool({ name, arguments: args }, undefined, { timeout: 5000 })
+function readPayload(result) {
+  assert.ok(!('structuredContent' in result))
+  assert.equal(result.content[0].type, 'text')
+  return JSON.parse(result.content[0].text)
+}
+
 function recordBridgeMetric(label, peer, payload, result) {
   if (process.env.TEMPAD_MCP_BRIDGE_METRICS !== '1') return
   const request = peer.calls.at(-1)
@@ -299,7 +306,7 @@ try {
     nodeIds: ['1:2'],
     options: { depth: 0, native: true }
   })
-  assert.deepEqual(rootOnly.structuredContent, structure)
+  assert.deepEqual(readPayload(rootOnly), structure)
   recordBridgeMetric('released_get_structure', released, structure, rootOnly)
   const immediateResponse = released.respond
   let delayedStructureResponse = Promise.resolve()
@@ -312,7 +319,7 @@ try {
   }
   for (const args of [{ pageId: 'page-a' }, { pageKey: 'page-a' }]) {
     const coldPageStructure = await call('get_structure', args)
-    assert.deepEqual(coldPageStructure.structuredContent, structure)
+    assert.deepEqual(readPayload(coldPageStructure), structure)
   }
   const slowSelectionStructure = await call('get_structure')
   assert.equal(slowSelectionStructure.isError, true)
@@ -324,9 +331,9 @@ try {
   released.respond = immediateResponse
   const releasedCode = await call('get_code', { ...codeArgs, resolveTokens: true })
   assert.equal(releasedCode.isError, undefined, JSON.stringify(releasedCode))
-  assert.equal(releasedCode.structuredContent.code, codePayload.code)
-  assert.deepEqual(releasedCode.structuredContent.tokens, codePayload.tokens)
-  assert.deepEqual(releasedCode.structuredContent.warnings, codePayload.warnings)
+  assert.equal(readPayload(releasedCode).code, codePayload.code)
+  assert.deepEqual(readPayload(releasedCode).tokens, codePayload.tokens)
+  assert.deepEqual(readPayload(releasedCode).warnings, codePayload.warnings)
   recordBridgeMetric('released_get_code', released, codePayload, releasedCode)
   const codeWithoutAssets = { ...codePayload }
   delete codeWithoutAssets.assets
@@ -343,10 +350,10 @@ try {
   const batchResponse = await call('get_code', batchArgs)
   assert.equal(batchResponse.isError, undefined)
   assert.deepEqual(released.calls.at(-1).payload.args, batchArgs)
-  assert.deepEqual(batchResponse.structuredContent.remainingNodeIds, ['1:5'])
-  assert.deepEqual(batchResponse.structuredContent.results.slice(1), batchCode.results.slice(1))
+  assert.deepEqual(readPayload(batchResponse).remainingNodeIds, ['1:5'])
+  assert.deepEqual(readPayload(batchResponse).results.slice(1), batchCode.results.slice(1))
   assert.deepEqual(
-    await readFile(batchResponse.structuredContent.results[0].result.assets[0].localPath),
+    await readFile(readPayload(batchResponse).results[0].result.assets[0].localPath),
     bytes
   )
   const batchScreenshot = {
@@ -368,9 +375,9 @@ try {
   released.respond = () => batchScreenshot
   const screenshots = await call('get_screenshot', { nodeIds: ['1:2', '1:3'] })
   assert.equal(screenshots.content.filter(({ type }) => type === 'resource_link').length, 1)
-  assert.deepEqual(screenshots.structuredContent.results[1], batchScreenshot.results[1])
+  assert.deepEqual(readPayload(screenshots).results[1], batchScreenshot.results[1])
   assert.deepEqual(
-    await readFile(screenshots.structuredContent.results[0].result.asset.localPath),
+    await readFile(readPayload(screenshots).results[0].result.asset.localPath),
     bytes
   )
   const nearBudgetBatch = { results: [{ nodeId: '1:2', result: { ...codePayload } }] }
@@ -380,7 +387,7 @@ try {
     const middle = Math.ceil((low + high) / 2)
     nearBudgetBatch.results[0].result.code = 'x'.repeat(middle)
     if (
-      measureCallToolResultBytes(buildGetCodeToolResult(nearBudgetBatch)) <=
+      measureToolResultBudgetBytes(buildGetCodeToolResult(nearBudgetBatch)) <=
       MCP_TOOL_INLINE_BUDGET_BYTES
     )
       low = middle
@@ -390,7 +397,7 @@ try {
   released.respond = () => nearBudgetBatch
   const boundedBatch = await call('get_code', { nodeIds: ['1:2'] })
   assert.equal(boundedBatch.isError, undefined)
-  assert.equal(boundedBatch.structuredContent.results[0].result.assets[0].localPath, undefined)
+  assert.equal(readPayload(boundedBatch).results[0].result.assets[0].localPath, undefined)
   assert.ok(measureCallToolResultBytes(boundedBatch) <= MCP_TOOL_INLINE_BUDGET_BYTES)
   released.respond = immediateResponse
   publishReleasedSession(released, session, false)
@@ -423,15 +430,15 @@ try {
     return structure
   }
   await activate(current)
-  assert.deepEqual((await call('get_structure')).structuredContent, structure)
+  assert.deepEqual(readPayload(await call('get_structure')), structure)
   const activeCalls = current.calls.length
   const exactCode = await call('get_code', { ...codeArgs, sessionId: session.sessionId })
-  assert.equal(exactCode.structuredContent.code, codePayload.code)
+  assert.equal(readPayload(exactCode).code, codePayload.code)
   assert.deepEqual(released.calls.at(-1).payload.args, codeArgs)
   recordBridgeMetric('exact_session_get_code', released, codePayload, exactCode)
   assert.equal(current.calls.length, activeCalls, 'exact reads must bypass the active peer')
   const exactStructure = await call('get_structure', { sessionId: session.sessionId })
-  assert.deepEqual(exactStructure.structuredContent, structure)
+  assert.deepEqual(readPayload(exactStructure), structure)
   assert.deepEqual(released.calls.at(-1).payload.args, {})
   recordBridgeMetric('exact_session_get_structure', released, structure, exactStructure)
   const designSystem = {
@@ -454,14 +461,14 @@ try {
     scope: 'pages',
     sessionId: session.sessionId
   })
-  assert.deepEqual(pages.structuredContent, pageIndex)
+  assert.deepEqual(readPayload(pages), pageIndex)
   assert.deepEqual(released.calls.at(-1).payload.args, { scope: 'pages' })
   recordBridgeMetric('exact_session_page_index', released, pageIndex, pages)
   const scopedResources = await call('get_design_system', {
     pageId: '4:216',
     sessionId: session.sessionId
   })
-  assert.deepEqual(scopedResources.structuredContent, designSystem)
+  assert.deepEqual(readPayload(scopedResources), designSystem)
   assert.deepEqual(released.calls.at(-1).payload.args, { pageId: '4:216' })
   recordBridgeMetric('exact_session_scoped_resources', released, designSystem, scopedResources)
   released.respond = (message) => {
@@ -472,7 +479,7 @@ try {
     return undefined
   }
   const slowDesignSystem = await call('get_design_system', { sessionId: session.sessionId })
-  assert.deepEqual(slowDesignSystem.structuredContent, designSystem)
+  assert.deepEqual(readPayload(slowDesignSystem), designSystem)
   released.respond = regularResponse
   assert.match(
     JSON.stringify(await call('get_code', { sessionId: 'missing-session' })),
@@ -481,6 +488,10 @@ try {
   const lifecycle = (args) => call('manage_design_task', args)
   const advertisedTools = (await client.listTools()).tools
   assert.equal(advertisedTools.length, 10)
+  assert.ok(advertisedTools.every((tool) => !('outputSchema' in tool)))
+  const invalidInput = await call('get_structure', { nodeIds: 42 })
+  assert.equal(invalidInput.isError, true)
+  assert.match(readPayload(invalidInput).message, /Invalid arguments for tool get_structure/)
   assert.ok(
     !advertisedTools.some(({ name }) =>
       ['begin_design', 'resume_design', 'end_design', 'get_token_defs'].includes(name)
@@ -505,14 +516,14 @@ try {
     sessionId: session.sessionId
   }
   const begin = await lifecycle(beginArgs)
-  let task = begin.structuredContent
+  let task = readPayload(begin)
   assert.ok(task.taskId, JSON.stringify(begin))
-  assert.equal((await lifecycle(beginArgs)).structuredContent.taskId, task.taskId)
+  assert.equal(readPayload(await lifecycle(beginArgs)).taskId, task.taskId)
   const taskStructure = await call('get_structure', { taskId: task.taskId })
-  assert.deepEqual(taskStructure.structuredContent, structure)
+  assert.deepEqual(readPayload(taskStructure), structure)
   recordBridgeMetric('task_get_structure', released, structure, taskStructure)
   const taskCode = await call('get_code', { ...codeArgs, taskId: task.taskId })
-  assert.equal(taskCode.structuredContent.code, codePayload.code)
+  assert.equal(readPayload(taskCode).code, codePayload.code)
   recordBridgeMetric('task_get_code', released, codePayload, taskCode)
   assert.equal(released.calls.at(-1).route.taskId, task.taskId)
   const routedCount = released.calls.length
@@ -532,8 +543,8 @@ try {
     markup: '<frame key="root" />'
   })
   assert.equal(write.isError, undefined, JSON.stringify(write))
-  assert.equal(write.structuredContent.mutationCount, 1)
-  assert.equal(write.structuredContent.runtime.extension.version, releasedHello.extensionVersion)
+  assert.equal(readPayload(write).mutationCount, 1)
+  assert.equal(readPayload(write).runtime.extension.version, releasedHello.extensionVersion)
   const releasedWrite = released.calls.at(-1)
   assert.equal(releasedWrite.route.taskId, task.taskId)
   assert.ok(releasedWrite.terminalReceipt)
@@ -558,19 +569,18 @@ try {
     epoch: 0,
     summary: 'Verified'
   })
-  assert.equal(completed.structuredContent.status, 'completed')
-  assert.ok(!completed.structuredContent.reviewClosed)
+  assert.equal(readPayload(completed).status, 'completed')
+  assert.ok(!readPayload(completed).reviewClosed)
   assert.equal(
-    (await lifecycle({ action: 'complete', taskId: task.taskId, epoch: 0 })).structuredContent
-      .status,
+    readPayload(await lifecycle({ action: 'complete', taskId: task.taskId, epoch: 0 })).status,
     'completed'
   )
   const resumed = await lifecycle({ action: 'resume', taskId: task.taskId, epoch: 0 })
-  assert.equal(resumed.structuredContent.status, 'active')
-  assert.equal(resumed.structuredContent.epoch, 1)
-  assert.equal(resumed.structuredContent.needsRead, true)
+  assert.equal(readPayload(resumed).status, 'active')
+  assert.equal(readPayload(resumed).epoch, 1)
+  assert.equal(readPayload(resumed).needsRead, true)
   assert.equal(
-    (await lifecycle({ action: 'resume', taskId: task.taskId, epoch: 1 })).structuredContent.epoch,
+    readPayload(await lifecycle({ action: 'resume', taskId: task.taskId, epoch: 1 })).epoch,
     1
   )
   assert.equal(
@@ -578,26 +588,20 @@ try {
     true
   )
   assert.equal((await lifecycle({ action: 'cancel', taskId: task.taskId })).isError, true)
-  assert.equal(
-    (await call('get_design_task', { taskId: task.taskId })).structuredContent.status,
-    'active'
-  )
+  assert.equal(readPayload(await call('get_design_task', { taskId: task.taskId })).status, 'active')
   assert.equal(
     (await call('get_structure', { taskId: task.taskId, taskEpoch: 1 })).isError,
     undefined
   )
-  assert.equal(
-    (await call('get_design_task', { taskId: task.taskId })).structuredContent.needsRead,
-    false
-  )
+  assert.equal(readPayload(await call('get_design_task', { taskId: task.taskId })).needsRead, false)
   const cancelled = await lifecycle({ action: 'cancel', taskId: task.taskId, epoch: 1 })
-  assert.equal(cancelled.structuredContent.status, 'cancelled')
+  assert.equal(readPayload(cancelled).status, 'cancelled')
   assert.equal((await lifecycle({ action: 'resume', taskId: task.taskId, epoch: 1 })).isError, true)
   assert.equal(
-    (await lifecycle({ action: 'cancel', taskId: task.taskId, epoch: 1 })).structuredContent.status,
+    readPayload(await lifecycle({ action: 'cancel', taskId: task.taskId, epoch: 1 })).status,
     'cancelled'
   )
-  task = (await lifecycle({ ...beginArgs, requestId: randomUUID() })).structuredContent
+  task = readPayload(await lifecycle({ ...beginArgs, requestId: randomUUID() }))
   assert.ok(task.taskId)
   const requestId = randomUUID()
   send(released, {
@@ -613,8 +617,8 @@ try {
     'released Stop acknowledgment'
   )
   const stopped = await until(async () => {
-    const { structuredContent } = await call('get_design_task', { taskId: task.taskId })
-    return structuredContent?.status === 'cancelled' && structuredContent
+    const payload = readPayload(await call('get_design_task', { taskId: task.taskId }))
+    return payload?.status === 'cancelled' && payload
   }, 'released Stop fence')
 
   // A disconnected request keeps its executor fenced until the old document is gone.
@@ -644,12 +648,12 @@ try {
   publishReleasedSession(replacement, reloadedSession)
   await until(
     async () =>
-      (await call('list_design_sessions')).structuredContent.sessions.some(
+      readPayload(await call('list_design_sessions')).sessions.some(
         ({ sessionId }) => sessionId === reloadedSession.sessionId
       ),
     'reloaded released document'
   )
-  assert.deepEqual((await call('get_structure')).structuredContent, structure)
+  assert.deepEqual(readPayload(await call('get_structure')), structure)
   const replacementCalls = replacement.calls.length
   const unavailable = await call('get_structure', { taskId: task.taskId })
   assert.equal(unavailable.isError, true)
@@ -717,7 +721,7 @@ try {
     'same-Hub receipt acknowledgment'
   )
   reconnectedReceiptPeer.respond = () => structure
-  assert.deepEqual((await call('get_structure')).structuredContent, structure)
+  assert.deepEqual(readPayload(await call('get_structure')), structure)
   send(reconnectedReceiptPeer, completion)
   await until(
     () =>

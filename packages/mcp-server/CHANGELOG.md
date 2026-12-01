@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.0
+
+- The 2.1 CLI returns the full tool payload in the first text block. Parse `result.content[0].text` as JSON. Screenshot links and canvas readback notices follow the payload. The CLI omits `outputSchema` from its tool list.
+- A stable 2.0.1 Hub can switch to 2.1 while initialized clients stay connected. Each CLI keeps the result contract it exposed at initialization. Going forward the 2.1 updater checks the actual contracts and rollback compatibility across package version boundaries.
+
 ## 2.0.1
 
 - Upgrade a managed 1.x Hub automatically when the stable 2.0.1 CLI starts after all

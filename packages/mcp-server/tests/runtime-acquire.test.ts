@@ -203,20 +203,21 @@ it('preserves frozen control compatibility and skips known failed bundles', asyn
   expect(fake.probe).toHaveBeenCalledExactlyOnceWith(artifact('0.12.2').entry)
 })
 
-it('skips breaking branches and deprecated releases without downloading them', async () => {
+it('inspects compatible releases across version boundaries and skips deprecated releases', async () => {
   manifest('0.13.0')
   manifest('0.12.2')
   const releases = [
+    { version: '1.0.0', integrity: 'sri', url: 'official', deprecated: 'withdrawn' },
     { version: '0.13.0', integrity: 'sri', url: 'official' },
     { version: '0.12.2', integrity: 'sri', url: 'official', deprecated: 'bad release' },
     { version: '0.12.1', integrity: 'sri', url: 'official' }
   ]
-  fake.catalog.mockResolvedValue({ latest: '0.13.0', fingerprint: 'catalog', releases })
+  fake.catalog.mockResolvedValue({ latest: '1.0.0', fingerprint: 'catalog', releases })
   expect(await stageRelease(root, 'latest', context)).toMatchObject({
-    candidate: { version: '0.12.1' },
-    selection: { latestReasons: ['Breaking release boundary; explicit update required'] }
+    candidate: { version: '0.13.0' },
+    selection: { latestReasons: ['Release is deprecated: withdrawn'] }
   })
-  expect(fake.cached).toHaveBeenCalledExactlyOnceWith(root, '0.12.1', 'sri')
+  expect(fake.cached).toHaveBeenCalledExactlyOnceWith(root, '0.13.0', 'sri')
 })
 
 it('resumes bounded search beyond sixteen rejected releases and resets changed evidence', async () => {

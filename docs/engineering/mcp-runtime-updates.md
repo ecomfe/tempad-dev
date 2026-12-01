@@ -2,8 +2,7 @@
 
 Status: Phases 0–4 are implemented. Codex and Claude native switching are verified. Compatible automatic activation requires enrolled MCP sessions with waiting support; Claude also requires a verified session and receipt/retry-capable hooks.
 Verified releases default to stable updates; checkout and unverified local builds keep the bundled
-bridge without release acquisition. Incompatible or breaking-boundary updates require an explicit
-decision or restart. Design baseline: `74ed70c9`.
+bridge without release acquisition. Incompatible Hub contracts require a restart. Design baseline: `74ed70c9`.
 
 This design is for maintainers changing runtime updates and preparing compatible
 releases. It records the process boundary, update transaction, and acceptance
@@ -143,8 +142,7 @@ Retire a context once its edge and outstanding verified work no longer reference
 Automatic activation requires all of the following, checked again at commit time:
 
 - The candidate comes from the configured stable release channel and is newer than
-  the active release. Crossing a breaking-release boundary requires an explicit update
-  decision: a minor change within 0.x, transition to 1.0, or a major change thereafter.
+  the active release. Starting with the 2.1 updater, admission uses the verified contracts across package version boundaries. Older running supervisors retain their original version policy.
 - Its internal protocol supports every connected edge and the running supervisor.
 - Its executable MCP contract matches every initialized session: methods, capabilities,
   tool names, annotations, input schemas, and output schemas. Compare a canonical wire
@@ -679,7 +677,7 @@ advertisements, two changed presentation only, and four changed the wire contrac
 0.5.0 → 0.5.1 presentation change actually changes vector/follow-up guidance and must not be
 treated as a safe text correction. The 0.7.0 → 0.7.1 change only renames/titles the server.
 All four transitions from 0.7.1 onwards change wire contracts. These counts are not hot-update
-coverage: 0.x minor boundaries also need approval, dependencies were resolved at measurement
+coverage: the original updater required approval for 0.x minor boundaries, dependencies were resolved at measurement
 time, and no historical release supplies a reviewed guidance epoch.
 
 This supports a bounded bundled-only Phase 1 prototype: the 0.6.1 Hub startup-race fix is a

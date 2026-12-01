@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.2
+
+- Budget paginated reads and canvas receipts for both existing connections and the JSON text returned by MCP 2.1.
+
 ## 1.1.1
 
 - Place task controls on an existing Section, Component or ComponentSet. Automatic binding
