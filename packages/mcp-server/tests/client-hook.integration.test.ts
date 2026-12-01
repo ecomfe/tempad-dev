@@ -574,7 +574,8 @@ describe('plugin hook transport', () => {
           task,
           { structuredContent: task },
           { result: { structuredContent: task } },
-          { content }
+          { content },
+          { result: { content } }
         ]) {
           expect(
             await runHook(

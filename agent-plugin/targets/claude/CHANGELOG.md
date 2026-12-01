@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.5
+
+- Bind Claude tasks when the host wraps the JSON text result in an MCP result envelope.
+
 ## 1.0.4
 
 - Old standalone installs of `figma-canvas-authoring` now direct users to the current

@@ -47,9 +47,11 @@ try {
   ) {
     const response = input.tool_response
     if (!response?.isError && !response?.result?.isError) {
-      let result = response?.structuredContent || response?.result?.structuredContent || response
+      let result = response?.structuredContent ?? response?.result?.structuredContent ?? response
       // Claude passes the tool's content directly, as text or content blocks.
-      const content = Array.isArray(result) ? result : response?.content
+      const content = Array.isArray(result)
+        ? result
+        : (response?.content ?? response?.result?.content)
       if (!result?.taskId && Array.isArray(content))
         result = content.find((value) => value?.type === 'text')?.text
       if (typeof result === 'string') {
