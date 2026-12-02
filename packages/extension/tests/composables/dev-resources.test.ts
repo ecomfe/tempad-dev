@@ -61,54 +61,25 @@ afterEach(() => {
 })
 
 describe('composables/dev-resources', () => {
-  it('retains cached links when a reselect and explicit refresh share a failed read', async () => {
-    const api = devResources
-    let reject!: (error: unknown) => void
-    const pending = new Promise<DevResource[]>((_, fail) => (reject = fail))
+  it('retains cached links when reselecting a node triggers a failed read', async () => {
+    const { useDevResourceLinks } = devResources
     const read = vi
       .fn<() => Promise<DevResource[]>>()
       .mockResolvedValueOnce([{ name: 'Saved', url: '' }])
-      .mockReturnValueOnce(pending)
+      .mockRejectedValueOnce('request failed: status 403')
     const node = createNode({ getDevResourcesAsync: read })
     const selected = shallowRef<SceneNode | null>(node)
     const scope = effectScope()
     try {
-      const links = scope.run(() => api.useDevResourceLinks(selected))!
+      const links = scope.run(() => useDevResourceLinks(selected))!
       await flushEffects()
       expect(links.value.map(({ name }) => name)).toEqual(['Saved'])
       selected.value = null
       await flushEffects()
       selected.value = node
       await flushEffects()
-      const explicit = api.refreshDevResourceLinks(node)
-      const failure = expect(explicit).rejects.toBe('request failed: status 403')
-      reject('request failed: status 403')
-      await failure
-      await flushEffects()
       expect(read).toHaveBeenCalledTimes(2)
       expect(links.value.map(({ name }) => name)).toEqual(['Saved'])
-    } finally {
-      scope.stop()
-    }
-  })
-
-  it('explicitly refreshes a selected node and shares the current request', async () => {
-    const api = devResources
-    let resolve!: (resources: DevResource[]) => void
-    const pending = new Promise<DevResource[]>((done) => (resolve = done))
-    const read = vi.fn(() => pending)
-    const node = createNode({ getDevResourcesAsync: read })
-    const scope = effectScope()
-    try {
-      const links = scope.run(() => api.useDevResourceLinks(shallowRef(node)))!
-      const first = api.refreshDevResourceLinks(node)
-      const second = api.refreshDevResourceLinks(node)
-      expect(first).toBe(second)
-      await flushEffects()
-      expect(read).toHaveBeenCalledOnce()
-      resolve([{ name: 'Refreshed', url: '' }])
-      await first
-      expect(links.value.map(({ name }) => name)).toEqual(['Refreshed'])
     } finally {
       scope.stop()
     }

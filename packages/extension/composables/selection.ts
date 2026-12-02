@@ -57,7 +57,6 @@ export function useSelection() {
   let disposed = false
   let refreshTimer: ReturnType<typeof setTimeout> | undefined
   let contentChanged = false
-  let nativeSelection = false
   let nativeChanges = false
   let observedApi: PluginAPI | undefined
   let observedPage: PageNode | undefined
@@ -218,7 +217,6 @@ export function useSelection() {
     pageListeners.clear()
     observedApi = undefined
     observedPage = undefined
-    nativeSelection = false
     nativeChanges = false
   }
 
@@ -226,10 +224,8 @@ export function useSelection() {
     try {
       add()
       nativeListeners.push(remove)
-      return true
     } catch {
       // Runtime builds without native event support use the DOM/focus fallback.
-      return false
     }
   }
 
@@ -241,7 +237,7 @@ export function useSelection() {
     observedApi = api
     observedPage = page
     if (api && typeof api.on === 'function' && typeof api.off === 'function') {
-      nativeSelection = subscribe(
+      subscribe(
         () => api.on('selectionchange', handleSelectionChange),
         () => api.off('selectionchange', handleSelectionChange)
       )
@@ -275,7 +271,7 @@ export function useSelection() {
     const target = event.target as Element | null
     if (target?.closest?.('tempad')) return
     if ('key' in event && /^(Alt|Control|Meta|Shift| )$/.test(String(event.key))) return
-    const changedPage = syncNativeListeners()
+    syncNativeListeners()
     // Variable edits do not have a dedicated native event. Keep actual editor
     // input as a fallback without regenerating on ordinary canvas clicks.
     const edited =
@@ -289,8 +285,8 @@ export function useSelection() {
         !event.altKey &&
         !target?.closest?.('.focus-target') &&
         !!target?.closest?.('input, textarea, [contenteditable="true"]'))
-    if (edited || changedPage || !nativeSelection || !nativeChanges)
-      scheduleRefresh(edited || !nativeChanges)
+    // Figma can accept a selection listener without emitting selectionchange.
+    scheduleRefresh(edited || !nativeChanges)
   }
 
   onMounted(() => {
