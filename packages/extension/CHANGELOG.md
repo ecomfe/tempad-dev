@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.3
+
+- Update the Code Inspector when switching layers even if Figma does not deliver a selection
+  event.
+- Remove the Refresh links button. Developer resource links load automatically when selecting
+  a layer.
+
 ## 1.1.2
 
 - Budget paginated reads and canvas receipts for both existing connections and the JSON text returned by MCP 2.1.

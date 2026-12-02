@@ -60,7 +60,7 @@ export function useDevResourceLinks(nodeSource: MaybeRefOrGetter<SceneNode | nul
     }
 
     void refreshDevResourceLinks(node).catch(() => {
-      // Preserve the last successful links; explicit refresh reports failures.
+      // Keep the last successful links when a read fails.
     })
   })
 
@@ -80,7 +80,7 @@ export function useDevResourceLinks(nodeSource: MaybeRefOrGetter<SceneNode | nul
   return links
 }
 
-export function refreshDevResourceLinks(node: SceneNode): Promise<void> {
+function refreshDevResourceLinks(node: SceneNode): Promise<void> {
   const pending = inflightDevResources.get(node)
   if (pending) return pending
 

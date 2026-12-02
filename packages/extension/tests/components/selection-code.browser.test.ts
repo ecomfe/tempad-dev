@@ -87,6 +87,24 @@ it('reads the initial selection when the Figma layout becomes ready after mounti
   expect(generateCodeBlocksForNode).toHaveBeenCalledOnce()
 })
 
+it('updates code after a layer click when Figma accepts subscriptions but emits no event', async () => {
+  const { page, api } = fixture()
+  const layers = document.createElement('div')
+  layers.id = 'left-panel-container'
+  document.body.append(layers)
+  const host = mount(View)
+  await expect.poll(() => host.textContent).toContain('width: 100px')
+  expect(api.on).toHaveBeenCalledWith('selectionchange', expect.any(Function))
+  expect(page.on).toHaveBeenCalledWith('nodechange', expect.any(Function))
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  page.selection = [{ id: 'other', width: 200, characters: 'Other layer' }]
+  layers.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  await vi.advanceTimersByTimeAsync(100)
+  expect(host.textContent).toContain('width: 200px; text: Other layer')
+  expect(generateCodeBlocksForNode).toHaveBeenCalledTimes(2)
+})
+
 it('ignores unrelated changes and no-op interactions when native events are available', async () => {
   const { page, api, canvas } = fixture()
   const host = mount(View)
