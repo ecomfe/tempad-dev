@@ -3,13 +3,13 @@
   "guidanceEpoch": 2,
   "guidanceReview": {
     "version": "2.1.0",
-    "sourceHash": "03168984eda5259b8bcf2b990c398a143555b08b080eeb52583c6bb0ed8e3749",
+    "sourceHash": "2febbd8232a5b17b7803aff70d6c1a25a5b018adf1389d9976e91e8878458a88",
     "decision": "compatible",
     "baseline": {
       "version": "2.0.1",
       "integrity": "sha512-TwSfcFJkTPIFVFe9LXADi3L4SPRaXJvhspLqzqK5zpZBUw+NRMNSZw/K+EYy7QR642zBJCV/0T21l9OH6T7oeQ=="
     },
-    "rationale": "The Hub continues to serve the 2.0.1 tool schemas, result payloads and guidance to existing connections. The new public CLI presents the same payload as JSON text to its own sessions. Switching the Hub does not replace a connected CLI."
+    "rationale": "The Hub continues to serve the 2.0.1 tool schemas, result payloads and guidance to existing connections. The new public CLI presents the same payload as JSON text to its own sessions. Switching the Hub does not replace a connected CLI. The ws patch and cross-spawn security update preserve the transport, tool guidance, and persisted state contracts."
   },
   "controlProtocols": [2],
   "state": { "family": "tempad-runtime", "reads": [1], "writes": 1 },

@@ -35,9 +35,9 @@ it('enables typed promise checks in every package inheriting the root ESLint con
     'packages/plugins/src/index.ts'
   ]) {
     const config = await eslint.calculateConfigForFile(path)
-    expect(config.rules['@typescript-eslint/no-floating-promises']?.[0], path).toBe(2)
-    expect(config.rules['@typescript-eslint/no-misused-promises']?.[0], path).toBe(2)
-    expect(config.languageOptions.parserOptions.projectService, path).toBe(true)
+    expect(config?.rules?.['@typescript-eslint/no-floating-promises']?.[0], path).toBe(2)
+    expect(config?.rules?.['@typescript-eslint/no-misused-promises']?.[0], path).toBe(2)
+    expect(config?.languageOptions?.parserOptions, path).toMatchObject({ projectService: true })
   }
 })
 
