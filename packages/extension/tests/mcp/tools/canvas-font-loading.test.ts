@@ -2,12 +2,6 @@ import { TEMPAD_MCP_ERROR_CODES } from '@tempad-dev/shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
-  resetAssetCache,
-  setAssetDownloader,
-  setAssetServerUrl,
-  setAssetUploader
-} from '@/mcp/assets'
-import {
   applyResolvedCanvas as applyCanvas,
   handleApplyCanvas as applyCanvasFromTool
 } from '@/mcp/tools/canvas'
@@ -43,10 +37,6 @@ async function waitForDeferredFont(pending: Promise<unknown>, requested: Promise
 }
 
 afterEach(() => {
-  resetAssetCache()
-  setAssetDownloader(null)
-  setAssetServerUrl(null)
-  setAssetUploader(null)
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })

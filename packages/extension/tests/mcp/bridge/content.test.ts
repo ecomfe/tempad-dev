@@ -150,6 +150,14 @@ function draftLoad(): PageToBridgeMessage {
   }
 }
 
+function assetRequest(type: 'mcp.uploadAsset' | 'mcp.downloadAsset'): PageToBridgeMessage {
+  const hash = 'a'.repeat(64)
+  const request = { ...pageMessage('mcp.enable'), requestId: 'asset-request' }
+  return type === 'mcp.uploadAsset'
+    ? { ...request, type, payload: { base64: 'AQID', hash, mimeType: 'image/png' } }
+    : { ...request, type, payload: { hash } }
+}
+
 function stateMessage(): BridgeToPageMessage {
   return {
     payload: {
@@ -523,6 +531,89 @@ describe('mcp/bridge/content', () => {
     await flushMicrotasks()
     expect(ports[1]?.postMessage.mock.calls.map(([message]) => message)).toEqual([enable, request])
   })
+
+  it.each(['pending', 'denied', 'runtime connect failure', 'different session'] as const)(
+    'fails asset requests locally while the registration is %s',
+    async (state) => {
+      vi.useFakeTimers()
+      const ports: Array<ReturnType<typeof createPort>> = []
+      const windowMock = installWindow()
+      const permission = createDeferred<{ granted: boolean }>()
+      installBrowser(ports, vi.fn().mockReturnValue(permission.promise))
+      if (state === 'runtime connect failure') {
+        vi.mocked(browser.runtime.connect).mockImplementationOnce(() => {
+          throw new Error('Worker unavailable')
+        })
+      }
+      startMcpContentBridge()
+      const enable = pageMessage('mcp.enable')
+      windowMock.sendPageMessage(enable)
+      if (state !== 'pending') permission.resolve({ granted: state !== 'denied' })
+      await flushMicrotasks()
+      const request = {
+        ...assetRequest('mcp.downloadAsset'),
+        ...(state === 'different session' ? { sessionId: 'old-session' } : {})
+      }
+      windowMock.sendPageMessage(request)
+      expect(windowMock.postMessage).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: 'mcp.assetDownloadResult',
+          sessionId: request.sessionId,
+          requestId: 'asset-request',
+          error: { message: 'MCP asset connection is unavailable.' }
+        }),
+        TEMPAD_MCP_FIGMA_ORIGIN
+      )
+      if (state === 'pending') permission.resolve({ granted: true })
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(ports.flatMap((port) => port.postMessage.mock.calls.flat())).not.toContainEqual(
+        request
+      )
+    }
+  )
+
+  it.each(['port lost', 'post failed', 'extension invalidated'] as const)(
+    'signals invalidation and never replays an asset request when the %s',
+    async (state) => {
+      vi.useFakeTimers()
+      const ports: Array<ReturnType<typeof createPort>> = []
+      const windowMock = installWindow()
+      installBrowser(ports)
+      startMcpContentBridge()
+      const enable = pageMessage('mcp.enable')
+      windowMock.sendPageMessage(enable)
+      await flushMicrotasks()
+      const port = ports[0]!
+      const first = assetRequest('mcp.downloadAsset')
+      windowMock.sendPageMessage(first)
+      expect(port.postMessage).toHaveBeenLastCalledWith(first)
+      if (state === 'port lost') port.disconnect()
+      else
+        port.postMessage.mockImplementationOnce(() => {
+          throw new Error(
+            state === 'extension invalidated' ? 'Extension context invalidated.' : 'Port closed'
+          )
+        })
+      windowMock.sendPageMessage(assetRequest('mcp.uploadAsset'))
+      expect(windowMock.postMessage.mock.calls.map(([message]) => message)).toEqual([
+        expect.objectContaining({
+          type: 'mcp.state',
+          payload: expect.objectContaining({ status: 'connecting', sessionId: 'session-1' })
+        }),
+        expect.objectContaining({
+          type: 'mcp.assetUploadResult',
+          requestId: 'asset-request',
+          error: { message: 'MCP asset connection is unavailable.' }
+        })
+      ])
+      port.receive(stateMessage())
+      expect(windowMock.postMessage).toHaveBeenCalledTimes(2)
+      expect(ports).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1000)
+      if (state === 'extension invalidated') expect(ports).toHaveLength(1)
+      else expect(ports[1]?.postMessage.mock.calls.flat()).toEqual([enable])
+    }
+  )
 
   it.each(['denied', 'disabled', 'replaced'])(
     'rejects a waiting draft request when enabling is %s instead of dropping or replaying it',

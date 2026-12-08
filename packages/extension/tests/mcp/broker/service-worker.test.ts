@@ -52,14 +52,6 @@ beforeEach(() => {
 
 type Listener<T> = (payload: T) => void
 type BrokerInternals = {
-  uploadAsset: (
-    port: McpBrokerPort,
-    message: Extract<PageToBridgeMessage, { type: 'mcp.uploadAsset' }>
-  ) => Promise<void>
-  downloadAsset: (
-    port: McpBrokerPort,
-    message: Extract<PageToBridgeMessage, { type: 'mcp.downloadAsset' }>
-  ) => Promise<void>
   handleToolCompletionAck: (message: import('@tempad-dev/shared').ToolCompletionAckMessage) => void
   flushToolCompletions: () => void
   handleDesignActionResult: (
@@ -81,7 +73,7 @@ function createHubClient(
       assetServerUrl: snapshot.assetServerUrl ?? null,
       errorMessage: snapshot.errorMessage ?? null,
       registeredId: snapshot.registeredId ?? null,
-      status: snapshot.status ?? 'idle',
+      status: snapshot.status ?? (snapshot.assetServerUrl ? 'connected' : 'idle'),
       ...(snapshot.durableTerminalReceipts ? { durableTerminalReceipts: true as const } : {}),
       ...(snapshot.terminalReceiptGeneration
         ? { terminalReceiptGeneration: snapshot.terminalReceiptGeneration }
@@ -1013,6 +1005,7 @@ function flushMicrotasks(): Promise<void> {
 }
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -1884,7 +1877,8 @@ describe('mcp/broker/service-worker', () => {
         'X-Asset-Themeable': 'true',
         'X-Asset-Width': '10'
       },
-      method: 'POST'
+      method: 'POST',
+      signal: expect.any(AbortSignal)
     })
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
     await expect((init.body as Blob).arrayBuffer()).resolves.toEqual(
@@ -1967,7 +1961,8 @@ describe('mcp/broker/service-worker', () => {
     await vi.waitFor(() => expect(session.postMessage).toHaveBeenCalled())
 
     expect(fetchMock).toHaveBeenCalledWith(`http://127.0.0.1:9000/assets/${ASSET_HASH}`, {
-      method: 'GET'
+      method: 'GET',
+      signal: expect.any(AbortSignal)
     })
     expect(session.postMessage).toHaveBeenLastCalledWith({
       payload: {
@@ -2107,44 +2102,206 @@ describe('mcp/broker/service-worker', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(hubClient.stop).toHaveBeenCalledTimes(1)
+    expect(session.port.disconnect).toHaveBeenCalledOnce()
   })
 
-  it.each(['uploadAsset', 'downloadAsset'] as const)(
-    'does not unregister a replacement port when an earlier %s settles',
-    async (operation) => {
-      let finish!: (response: Response) => void
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(
-          () =>
-            new Promise<Response>((resolve) => {
-              finish = resolve
-            })
-        )
-      )
+  it('does not forward or reply to asset requests for a different or unknown session', () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const broker = new McpServiceWorkerBroker(
+      createHubClient({ assetServerUrl: 'http://127.0.0.1:9000/private-fixture' })
+    )
+    const owner = createPort('https://www.figma.com/design/abc/File')
+    const other = createPort('https://www.figma.com/design/xyz/File')
+    broker.handlePort(owner.port)
+    broker.handlePort(other.port)
+    owner.message(pageMessage('mcp.enable', 'owner'))
+    other.message(pageMessage('mcp.enable', 'other'))
+    owner.postMessage.mockClear()
+    other.postMessage.mockClear()
+    for (const target of ['owner', 'unknown']) {
+      other.message(assetUpload(target))
+      other.message(assetDownload(target))
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(owner.postMessage).not.toHaveBeenCalled()
+    expect(other.postMessage).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    'same port',
+    'replacement port',
+    'failed replacement notification',
+    'disconnect'
+  ] as const)(
+    'aborts transfers on %s without disturbing a successor or another session',
+    async (change) => {
+      vi.useFakeTimers()
+      const oldUpload = Promise.withResolvers<Response>()
+      const oldDownload = Promise.withResolvers<Response>()
+      const otherUpload = Promise.withResolvers<Response>()
+      const successorUpload = Promise.withResolvers<Response>()
+      const fetchMock = vi
+        .fn<typeof fetch>()
+        .mockReturnValueOnce(oldUpload.promise)
+        .mockReturnValueOnce(oldDownload.promise)
+        .mockReturnValueOnce(otherUpload.promise)
+        .mockReturnValueOnce(successorUpload.promise)
+      vi.stubGlobal('fetch', fetchMock)
       const client = createHubClient({ assetServerUrl: 'http://127.0.0.1:9000' })
       const broker = new McpServiceWorkerBroker(client)
       const first = createPort('https://www.figma.com/design/abc/File')
-      const replacement = createPort('https://www.figma.com/design/abc/File')
+      const other = createPort('https://www.figma.com/design/other/File')
+      const successor =
+        change === 'same port' ? first : createPort('https://www.figma.com/design/abc/File')
       broker.handlePort(first.port)
       first.message(pageMessage('mcp.enable'))
-      const internals = broker as unknown as BrokerInternals
-      const pending =
-        operation === 'uploadAsset'
-          ? internals.uploadAsset(first.port, assetUpload())
-          : internals.downloadAsset(first.port, assetDownload())
-      broker.handlePort(replacement.port)
-      replacement.message(pageMessage('mcp.enable'))
-      first.postMessage.mockImplementation(() => {
-        throw new Error('Port closed')
-      })
-      finish(new Response(null, { status: 503 }))
-      await pending
+      broker.handlePort(other.port)
+      other.message(pageMessage('mcp.enable', 'other'))
+      await vi.advanceTimersByTimeAsync(0)
+      first.postMessage.mockClear()
+      first.message(assetUpload())
+      first.message(assetDownload())
+      other.message(assetUpload('other'))
+      if (change === 'same port') {
+        first.message(pageMessage('mcp.enable', 'temporary'))
+      } else {
+        if (change === 'disconnect') first.disconnect()
+        if (change === 'failed replacement notification') {
+          first.postMessage.mockImplementation(() => {
+            throw new Error('Port closed')
+          })
+        }
+        broker.handlePort(successor.port)
+      }
+      successor.message(pageMessage('mcp.enable'))
+      if (change !== 'disconnect') {
+        expect(first.postMessage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: 'mcp.state',
+            payload: {
+              sessionId: 'session-1',
+              status: 'connecting',
+              sessionCount: 0,
+              activeSessionId: null,
+              errorMessage: 'Agent disconnected.'
+            }
+          })
+        )
+      }
+      if (change !== 'same port') {
+        first.message(pageMessage('mcp.enable'))
+        first.message(assetUpload())
+        first.disconnect()
+      }
+      const requestId = 'successor-upload'
+      successor.message({ ...assetUpload(), requestId })
+      expect(fetchMock).toHaveBeenCalledTimes(4)
+      expect(fetchMock.mock.calls.map(([, init]) => init?.signal?.aborted)).toEqual([
+        true,
+        true,
+        false,
+        false
+      ])
+      for (const port of new Set([first, successor, other])) port.postMessage.mockClear()
+
+      // Both fetches ignore abort. Neither completion belongs to the current registration.
+      oldUpload.reject(new Error('Late failure'))
+      const bodyCancelled = vi.fn()
+      oldDownload.resolve(new Response(new ReadableStream({ cancel: bodyCancelled })))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(bodyCancelled).toHaveBeenCalledOnce()
+      expect(first.postMessage).not.toHaveBeenCalled()
+      expect(successor.postMessage).not.toHaveBeenCalled()
+      expect(other.postMessage).not.toHaveBeenCalled()
       expect(client.stop).not.toHaveBeenCalled()
-      replacement.postMessage.mockClear()
+
+      otherUpload.resolve(new Response(null, { status: 201 }))
+      successorUpload.resolve(new Response(null, { status: 201 }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(other.postMessage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ type: 'mcp.assetUploadResult', sessionId: 'other' })
+      )
+      expect(successor.postMessage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ type: 'mcp.assetUploadResult', requestId })
+      )
+      successor.message(pageMessage('mcp.activateSession'))
       routeToolCall(broker)
-      expect(replacement.postMessage).toHaveBeenCalledWith(
+      expect(successor.postMessage).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'mcp.toolCall', callId: 'call-1' })
+      )
+    }
+  )
+
+  it.each(['Hub reconnect', 'permission revoked'] as const)(
+    'revokes the current HTTP transfers on %s and never delivers their late completion',
+    async (change) => {
+      vi.useFakeTimers()
+      const previous = Promise.withResolvers<Response>()
+      const fetchMock = vi
+        .fn<typeof fetch>()
+        .mockReturnValueOnce(previous.promise)
+        .mockImplementation(async () => new Response(null, { status: 201 }))
+      vi.stubGlobal('fetch', fetchMock)
+      const permissions = { ...browser.permissions, onRemoved: { addListener: vi.fn() } }
+      vi.stubGlobal('browser', {
+        ...browser,
+        permissions,
+        runtime: { onConnect: { addListener: vi.fn() }, onMessage: { addListener: vi.fn() } }
+      })
+      const snapshot = {
+        status: 'connected' as const,
+        assetServerUrl: 'http://127.0.0.1:9000/fixture',
+        registeredId: 'first-gateway'
+      }
+      const client = createHubClient(snapshot)
+      const broker = new McpServiceWorkerBroker(client)
+      const getSnapshot = vi.spyOn(client, 'getSnapshot')
+      broker.start()
+      const session = createPort('https://www.figma.com/design/abc/File')
+      broker.handlePort(session.port)
+      session.message(pageMessage('mcp.enable'))
+      await vi.advanceTimersByTimeAsync(0)
+      session.message(assetUpload())
+      expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(false)
+      if (change === 'permission revoked') {
+        permissions.onRemoved.addListener.mock.calls[0]![0]({ origins: [MCP_LOCAL_HOST_ORIGIN] })
+      } else {
+        getSnapshot.mockReturnValue({
+          ...client.getSnapshot(),
+          status: 'connecting',
+          assetServerUrl: null,
+          registeredId: null
+        })
+        ;(broker as unknown as BrokerInternals).handleHubSnapshot(client.getSnapshot())
+      }
+      expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)
+      expect(session.postMessage).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: 'mcp.state',
+          payload: expect.objectContaining({ status: 'connecting', assetServerUrl: null })
+        })
+      )
+      session.message(assetDownload())
+      expect(fetchMock).toHaveBeenCalledOnce()
+      const restarted = createHubClient({ ...snapshot, registeredId: 'new-gateway' }).getSnapshot()
+      getSnapshot.mockReturnValue(restarted)
+      if (change === 'permission revoked') {
+        await (broker as unknown as BrokerInternals).handlePermissionMessage(
+          'mcp.permissions.contains'
+        )
+      }
+      ;(broker as unknown as BrokerInternals).handleHubSnapshot(restarted)
+      session.postMessage.mockClear()
+      previous.resolve(new Response(null, { status: 201 }))
+      session.message({ ...assetUpload(), requestId: 'new-upload' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(session.postMessage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          type: 'mcp.assetUploadResult',
+          requestId: 'new-upload'
+        })
       )
     }
   )

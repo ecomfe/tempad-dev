@@ -10,7 +10,9 @@ import {
   TEMPAD_MCP_BROWSER_SOURCE,
   TEMPAD_MCP_ERROR_CODES
 } from '@tempad-dev/shared'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { AssetDownloader, AssetUploadRequest } from '@/mcp/assets'
 
 import { MCP_LOCAL_HOST_PERMISSION_ERROR, MCP_PERMISSION_REQUEST_EVENT } from '@/mcp/permissions'
 import { reportCanvasPlacement } from '@/mcp/tools/canvas/feedback'
@@ -35,10 +37,8 @@ const mocks = vi.hoisted(() => {
     watchCallbacks: [] as Array<() => void>,
     runMcpTool: vi.fn(),
     options,
-    resetAssetCache: vi.fn(),
     runtimeMode,
     setAssetDownloader: vi.fn(),
-    setAssetServerUrl: vi.fn(),
     setAssetUploader: vi.fn(),
     window
   }
@@ -78,10 +78,9 @@ vi.mock('@vueuse/core', () => ({
   }
 }))
 
-vi.mock('@/mcp/assets', () => ({
-  resetAssetCache: mocks.resetAssetCache,
+vi.mock('@/mcp/assets', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/mcp/assets')>()),
   setAssetDownloader: mocks.setAssetDownloader,
-  setAssetServerUrl: mocks.setAssetServerUrl,
   setAssetUploader: mocks.setAssetUploader
 }))
 
@@ -96,6 +95,7 @@ vi.mock('@/ui/state', () => ({
 }))
 
 import { useMcp } from '@/composables/mcp'
+import { isAssetConnected, setAssetConnection } from '@/mcp/assets'
 
 const ORIGIN = 'https://www.figma.com'
 
@@ -112,12 +112,13 @@ function getPostedMessage(type: PageToBridgeMessage['type']): PageToBridgeMessag
 function bridgeState(
   sessionId: string,
   status: 'connected' | 'connecting',
-  errorMessage: string | null
+  errorMessage: string | null,
+  assetServerUrl: string | null = null
 ): BridgeToPageMessage {
   return {
     payload: {
       activeSessionId: status === 'connected' ? sessionId : null,
-      assetServerUrl: null,
+      assetServerUrl,
       errorMessage,
       sessionCount: status === 'connected' ? 1 : 0,
       sessionId,
@@ -142,6 +143,8 @@ function receive(message: BridgeToPageMessage): void {
 }
 
 describe('composables/mcp', () => {
+  afterEach(() => vi.useRealTimers())
+
   beforeEach(() => {
     mocks.options.value.mcpOn = true
     mocks.runtimeMode.value = 'standard'
@@ -154,9 +157,8 @@ describe('composables/mcp', () => {
     Reflect.deleteProperty(mocks.window, 'sessionStorage')
     mocks.window.dispatchEvent.mockReset()
     mocks.window.postMessage.mockReset()
-    mocks.resetAssetCache.mockReset()
+    setAssetConnection(null)
     mocks.setAssetDownloader.mockReset()
-    mocks.setAssetServerUrl.mockReset()
     mocks.setAssetUploader.mockReset()
     vi.stubGlobal('window', mocks.window)
     vi.stubGlobal('location', { origin: ORIGIN })
@@ -1342,6 +1344,7 @@ describe('composables/mcp', () => {
   it('routes asset downloads through the active browser session', async () => {
     useMcp()
     const sessionId = getPostedMessage('mcp.enable').sessionId
+    receive(bridgeState(sessionId, 'connected', null, 'http://127.0.0.1:9000/fixture'))
     const download = mocks.setAssetDownloader.mock.calls[0]?.[0] as
       | ((hash: string) => Promise<{ base64: string; mimeType: string; size: number }>)
       | undefined
@@ -1394,6 +1397,7 @@ describe('composables/mcp', () => {
   it('routes asset uploads through the same request lifecycle', async () => {
     useMcp()
     const sessionId = getPostedMessage('mcp.enable').sessionId
+    receive(bridgeState(sessionId, 'connected', null, 'http://127.0.0.1:9000/fixture'))
     const upload = mocks.setAssetUploader.mock.calls[0]?.[0] as
       | ((request: {
           bytes: Uint8Array
@@ -1430,4 +1434,93 @@ describe('composables/mcp', () => {
 
     await expect(pending).resolves.toBeUndefined()
   })
+
+  it.each(['disconnect', 'disable', 'endpoint', 'gateway'] as const)(
+    'settles both asset requests immediately on %s and ignores late results',
+    async (change) => {
+      vi.useFakeTimers()
+      const { sessionId } = useMcp()
+      const url = 'http://127.0.0.1:9000/fixture'
+      const upload = mocks.setAssetUploader.mock.calls[0]![0] as (
+        request: AssetUploadRequest
+      ) => Promise<void>
+      const download = mocks.setAssetDownloader.mock.calls[0]![0] as AssetDownloader
+      const hash = 'a'.repeat(64)
+      await expect(download(hash)).rejects.toThrow('MCP is not connected.')
+      expect(vi.getTimerCount()).toBe(0)
+      expect(mocks.window.postMessage.mock.calls.flat()).not.toContainEqual(
+        expect.objectContaining({ type: 'mcp.downloadAsset' })
+      )
+      receive(bridgeState(sessionId, 'connected', null, url))
+      const pendingUpload = expect(
+        upload({ bytes: new Uint8Array([1]), hash, mimeType: 'image/png' })
+      ).rejects.toThrow(/asset connection changed/)
+      const pendingDownload = expect(download(hash)).rejects.toThrow(/asset connection changed/)
+      const uploadRequest = getPostedMessage('mcp.uploadAsset') as Extract<
+        PageToBridgeMessage,
+        { type: 'mcp.uploadAsset' }
+      >
+      const downloadRequest = getPostedMessage('mcp.downloadAsset') as Extract<
+        PageToBridgeMessage,
+        { type: 'mcp.downloadAsset' }
+      >
+
+      // A change in active tab or session count leaves the transport intact.
+      const same = bridgeState(sessionId, 'connected', null, url)
+      if (same.type !== 'mcp.state') throw new Error('Expected state')
+      receive({ ...same, payload: { ...same.payload, activeSessionId: null, sessionCount: 2 } })
+      expect(vi.getTimerCount()).toBe(2)
+
+      if (change === 'disable') {
+        mocks.options.value.mcpOn = false
+        mocks.watchCallbacks[0]!()
+      } else if (change === 'disconnect') {
+        receive(bridgeState(sessionId, 'connecting', 'Disconnected', url))
+        expect(isAssetConnected()).toBe(false)
+      } else if (change === 'endpoint') {
+        receive(bridgeState(sessionId, 'connected', null, `${url}-new`))
+      } else {
+        receive({ ...same, payload: { ...same.payload, gatewayId: 'new-gateway' } })
+      }
+      await Promise.all([pendingUpload, pendingDownload])
+      expect(vi.getTimerCount()).toBe(0)
+
+      if (change === 'disable') {
+        mocks.options.value.mcpOn = true
+        mocks.watchCallbacks[0]!()
+      }
+      receive(bridgeState(sessionId, 'connected', null, `${url}-new`))
+      mocks.window.postMessage.mockClear()
+      const current = download(hash)
+      const nextRequest = getPostedMessage('mcp.downloadAsset') as typeof downloadRequest
+      const payload = { base64: 'AQID', mimeType: 'image/png', size: 3 }
+      const { source, version } = downloadRequest
+      receive({
+        type: 'mcp.assetUploadResult',
+        requestId: uploadRequest.requestId,
+        source,
+        version,
+        sessionId
+      })
+      receive({
+        type: 'mcp.assetDownloadResult',
+        requestId: downloadRequest.requestId,
+        payload,
+        source,
+        version,
+        sessionId
+      })
+      expect(vi.getTimerCount()).toBe(1)
+      receive({
+        type: 'mcp.assetDownloadResult',
+        requestId: nextRequest.requestId,
+        payload,
+        source,
+        version,
+        sessionId
+      })
+      await expect(current).resolves.toEqual(payload)
+      expect(vi.getTimerCount()).toBe(0)
+    }
+  )
 })

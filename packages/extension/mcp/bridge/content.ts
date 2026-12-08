@@ -122,6 +122,7 @@ export function startMcpContentBridge(): () => void {
     } catch (error) {
       if (!invalidateIfNeeded(error)) {
         port = null
+        postDisconnected('Agent disconnected. Reconnecting…')
         scheduleReconnect()
       }
       return false
@@ -144,6 +145,27 @@ export function startMcpContentBridge(): () => void {
     if (invalidated) return
     const message = parsePageToBridgeMessage(raw)
     if (!message) return
+
+    if (message.type === 'mcp.uploadAsset' || message.type === 'mcp.downloadAsset') {
+      // These requests belong to the current port. Reconnect only the session registration.
+      if (enableMessage?.sessionId === message.sessionId && port && postToServiceWorker(message))
+        return
+      window.postMessage(
+        {
+          source: TEMPAD_MCP_BROWSER_SOURCE,
+          version: TEMPAD_MCP_BROWSER_PROTOCOL_VERSION,
+          type:
+            message.type === 'mcp.uploadAsset'
+              ? 'mcp.assetUploadResult'
+              : 'mcp.assetDownloadResult',
+          sessionId: message.sessionId,
+          requestId: message.requestId,
+          error: { message: 'MCP asset connection is unavailable.' }
+        },
+        TEMPAD_MCP_FIGMA_ORIGIN
+      )
+      return
+    }
 
     if (message.type === 'mcp.enable') {
       if (

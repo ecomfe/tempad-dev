@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { page } from 'vitest/browser'
 
-import { resetAssetCache, setAssetServerUrl, setAssetUploader } from '@/mcp/assets'
+import { setAssetConnection, setAssetUploader } from '@/mcp/assets'
 import { exportSvgEntry } from '@/mcp/tools/code/assets/vector'
 import { renderTree } from '@/mcp/tools/code/render'
 import leftTopPng from '@/tests/fixtures/svg/left-top.png?url'
@@ -22,14 +22,12 @@ import { stringifyComponent } from '@/utils/component'
 vi.mock('@/ui/state', () => ({ activePlugin: { value: undefined } }))
 
 beforeEach(() => {
-  resetAssetCache()
-  setAssetServerUrl('https://assets.test')
+  setAssetConnection('https://assets.test')
 })
 
 afterEach(() => {
   setAssetUploader(null)
-  setAssetServerUrl(null)
-  resetAssetCache()
+  setAssetConnection(null)
 })
 
 // Native exports and frame screenshots captured together in TemPad Dev fixtures:

@@ -10,8 +10,11 @@ import { createCodedError } from './errors'
 const uploadedAssets = new Set<string>()
 const inflightUploads = new Map<string, Promise<void>>()
 const downloadedAssets = new Map<string, Promise<DownloadedAsset>>()
-let assetCacheGeneration = 0
-let assetServerUrl: string | null = null
+let assetConnection = {
+  gatewayId: null as string | null,
+  url: null as string | null,
+  lifetime: new AbortController()
+}
 let assetUploader: AssetUploader | null = null
 let assetDownloader: AssetDownloader | null = null
 
@@ -31,8 +34,23 @@ type DownloadedAsset = {
 }
 export type AssetDownloader = (hash: string) => Promise<AssetDownloadPayload>
 
-export function setAssetServerUrl(url: string | null): void {
-  assetServerUrl = url
+export function setAssetConnection(url: string | null, gatewayId: string | null = null): boolean {
+  if (assetConnection.url === url && assetConnection.gatewayId === gatewayId) return false
+  assetConnection.lifetime.abort(
+    createCodedError(
+      TEMPAD_MCP_ERROR_CODES.ASSET_BRIDGE_UNAVAILABLE,
+      'MCP asset connection changed.'
+    )
+  )
+  assetConnection = { gatewayId, url, lifetime: new AbortController() }
+  uploadedAssets.clear()
+  inflightUploads.clear()
+  downloadedAssets.clear()
+  return true
+}
+
+export function isAssetConnected(): boolean {
+  return assetConnection.url !== null
 }
 
 export function setAssetUploader(uploader: AssetUploader | null): void {
@@ -43,17 +61,10 @@ export function setAssetDownloader(downloader: AssetDownloader | null): void {
   assetDownloader = downloader
 }
 
-export function resetAssetCache(): void {
-  assetCacheGeneration += 1
-  uploadedAssets.clear()
-  inflightUploads.clear()
-  downloadedAssets.clear()
-}
-
 export function downloadAsset(hash: string): Promise<DownloadedAsset> {
   const cached = downloadedAssets.get(hash)
   if (cached) return cached
-  const promise = requestAsset(hash).catch((error) => {
+  const promise = duringAssetConnection((signal) => requestAsset(hash, signal)).catch((error) => {
     if (downloadedAssets.get(hash) === promise) downloadedAssets.delete(hash)
     throw error
   })
@@ -61,10 +72,19 @@ export function downloadAsset(hash: string): Promise<DownloadedAsset> {
   return promise
 }
 
-export async function ensureAssetUploaded(
+export function ensureAssetUploaded(
   bytes: Uint8Array,
   mimeType: string,
   metadata?: AssetUploadRequest['metadata']
+): Promise<AssetDescriptor> {
+  return duringAssetConnection((signal) => ensureUpload(bytes, mimeType, metadata, signal))
+}
+
+async function ensureUpload(
+  bytes: Uint8Array,
+  mimeType: string,
+  metadata: AssetUploadRequest['metadata'],
+  signal: AbortSignal
 ): Promise<AssetDescriptor> {
   if (bytes.byteLength > MCP_MAX_ASSET_BYTES) {
     throw new Error(
@@ -72,9 +92,8 @@ export async function ensureAssetUploaded(
     )
   }
 
-  const hash = await sha256Hex(bytes)
-
-  if (!assetServerUrl) {
+  const serverUrl = assetConnection.url
+  if (!serverUrl) {
     logger.error('Asset server URL is missing.')
     throw createCodedError(
       TEMPAD_MCP_ERROR_CODES.ASSET_SERVER_NOT_CONFIGURED,
@@ -82,7 +101,9 @@ export async function ensureAssetUploaded(
     )
   }
 
-  const url = `${assetServerUrl}/assets/${hash}`
+  const hash = await sha256Hex(bytes)
+  signal.throwIfAborted()
+  const url = `${serverUrl}/assets/${hash}`
   const size = bytes.byteLength
 
   const descriptor: AssetDescriptor = {
@@ -93,14 +114,11 @@ export async function ensureAssetUploaded(
     ...metadata
   }
 
-  const uploadKey = `${assetServerUrl}::${hash}`
-  const generation = assetCacheGeneration
-
-  if (uploadedAssets.has(uploadKey)) {
+  if (uploadedAssets.has(hash)) {
     return descriptor
   }
 
-  const inflight = inflightUploads.get(uploadKey)
+  const inflight = inflightUploads.get(hash)
   if (inflight) {
     await inflight
     return descriptor
@@ -108,17 +126,29 @@ export async function ensureAssetUploaded(
 
   const promise = uploadAsset({ bytes, hash, metadata, mimeType })
     .then(() => {
-      if (generation === assetCacheGeneration) uploadedAssets.add(uploadKey)
+      signal.throwIfAborted()
+      uploadedAssets.add(hash)
       logger.log(`Uploaded asset ${hash.slice(0, 8)} (${mimeType}, ${size} bytes)`)
     })
     .finally(() => {
-      if (inflightUploads.get(uploadKey) === promise) inflightUploads.delete(uploadKey)
+      if (inflightUploads.get(hash) === promise) inflightUploads.delete(hash)
     })
 
-  inflightUploads.set(uploadKey, promise)
+  inflightUploads.set(hash, promise)
   await promise
 
   return descriptor
+}
+
+function duringAssetConnection<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const { signal } = assetConnection.lifetime
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+    void run(signal)
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener('abort', abort))
+  })
 }
 
 async function uploadAsset(request: AssetUploadRequest): Promise<void> {
@@ -137,7 +167,7 @@ async function uploadAsset(request: AssetUploadRequest): Promise<void> {
   }
 }
 
-async function requestAsset(hash: string): Promise<DownloadedAsset> {
+async function requestAsset(hash: string, signal: AbortSignal): Promise<DownloadedAsset> {
   if (!assetDownloader) {
     throw createCodedError(
       TEMPAD_MCP_ERROR_CODES.ASSET_BRIDGE_UNAVAILABLE,
@@ -145,6 +175,7 @@ async function requestAsset(hash: string): Promise<DownloadedAsset> {
     )
   }
   const payload = await assetDownloader(hash)
+  signal.throwIfAborted()
   const bytes = base64ToBytes(payload.base64)
   if (bytes.byteLength !== payload.size) {
     throw createCodedError(

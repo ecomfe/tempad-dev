@@ -29,9 +29,9 @@ import { computed, shallowRef, watch } from 'vue'
 import {
   type AssetDownloader,
   type AssetUploadRequest,
-  resetAssetCache,
+  isAssetConnected,
+  setAssetConnection,
   setAssetDownloader,
-  setAssetServerUrl,
   setAssetUploader
 } from '@/mcp/assets'
 import { getFeedbackDraftScope } from '@/mcp/design-feedback'
@@ -174,6 +174,7 @@ export const useMcp = createSharedComposable(() => {
   function sendEnable() {
     disableRequested = false
     enabled = true
+    updateAssetConnection(null)
     status.value = 'connecting'
     errorMessage.value = null
     const document = readSessionDocument()
@@ -197,6 +198,7 @@ export const useMcp = createSharedComposable(() => {
   }
 
   function stop() {
+    updateAssetConnection(null)
     if (taskGuard.busy) {
       disableRequested = true
       taskGuard.connect(null)
@@ -218,12 +220,8 @@ export const useMcp = createSharedComposable(() => {
       )
     }
     sentDesignActions.clear()
-    rejectPending(pendingAssetUploads, 'MCP disabled before asset upload completed.')
-    rejectPending(pendingAssetDownloads, 'MCP disabled before asset download completed.')
     count.value = 0
     activeSessionId.value = null
-    setAssetServerUrl(null)
-    resetAssetCache()
     status.value = 'disabled'
     errorMessage.value = null
   }
@@ -255,17 +253,16 @@ export const useMcp = createSharedComposable(() => {
     if (message.type === 'mcp.state') {
       const state = message.payload
       if (state.sessionId !== sessionId) return
+      const connected = state.status === 'connected' && !disableRequested
+      const gatewayId = connected ? (state.gatewayId ?? null) : null
+      updateAssetConnection(connected ? (state.assetServerUrl ?? null) : null, gatewayId)
       activeSessionId.value = state.activeSessionId
       count.value = state.sessionCount
       errorMessage.value = state.errorMessage
       status.value = state.status
 
-      taskGuard.connect(
-        state.status === 'connected' && !disableRequested ? (state.gatewayId ?? null) : null
-      )
-      setAssetServerUrl(state.assetServerUrl ?? null)
+      taskGuard.connect(gatewayId)
       if (state.status !== 'connected') {
-        resetAssetCache()
         // Local controls remain available while the Hub reconnects.
         for (const [requestId, pending] of pendingDesignActions) {
           if (pending.local) continue
@@ -763,6 +760,13 @@ export const useMcp = createSharedComposable(() => {
     )
   }
 
+  function updateAssetConnection(url: string | null, gatewayId?: string | null): void {
+    if (!setAssetConnection(url, gatewayId)) return
+    const message = 'MCP asset connection changed before the transfer completed.'
+    rejectPending(pendingAssetUploads, message)
+    rejectPending(pendingAssetDownloads, message)
+  }
+
   function handleAssetUploadResult(message: AssetUploadResultMessage): void {
     if (message.sessionId !== sessionId) return
     const pending = takePending(pendingAssetUploads, message.requestId)
@@ -790,7 +794,7 @@ export const useMcp = createSharedComposable(() => {
     action: 'download' | 'upload',
     send: (requestId: string) => void
   ): Promise<Result> {
-    if (!enabled) {
+    if (!isAssetConnected()) {
       return Promise.reject(new Error('MCP is not connected.'))
     }
     const requestId = crypto.randomUUID()

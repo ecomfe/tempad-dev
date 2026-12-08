@@ -1,5 +1,5 @@
 import { MCP_MAX_ASSET_BYTES, TEMPAD_MCP_ERROR_CODES } from '@tempad-dev/shared'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/utils/log', () => ({
   logger: {
@@ -13,9 +13,8 @@ vi.mock('@/utils/log', () => ({
 import {
   downloadAsset,
   ensureAssetUploaded,
-  resetAssetCache,
+  setAssetConnection,
   setAssetDownloader,
-  setAssetServerUrl,
   setAssetUploader
 } from '@/mcp/assets'
 import { logger } from '@/utils/log'
@@ -34,9 +33,12 @@ function mockCryptoDigest() {
   } as unknown as Crypto)
 }
 
+beforeEach(() => {
+  setAssetConnection('http://127.0.0.1:9000/fixture')
+})
+
 afterEach(() => {
-  resetAssetCache()
-  setAssetServerUrl(null)
+  setAssetConnection(null)
   setAssetDownloader(null)
   setAssetUploader(null)
   vi.unstubAllGlobals()
@@ -104,7 +106,7 @@ describe('mcp/assets', () => {
     vi.stubGlobal('crypto', { subtle: { digest } })
     const uploadMock = vi.fn()
     setAssetUploader(uploadMock)
-    setAssetServerUrl('http://assets.local')
+    setAssetConnection('http://assets.local')
 
     await expect(
       ensureAssetUploaded(new Uint8Array(MCP_MAX_ASSET_BYTES + 1), 'image/png')
@@ -116,7 +118,7 @@ describe('mcp/assets', () => {
 
   it('throws when crypto digest is unavailable in current runtime', async () => {
     vi.stubGlobal('crypto', {} as Crypto)
-    setAssetServerUrl('http://assets.local')
+    setAssetConnection('http://assets.local')
 
     await expect(ensureAssetUploaded(new Uint8Array([1, 2, 3]), 'image/png')).rejects.toThrow(
       'crypto.subtle.digest is unavailable in this environment.'
@@ -125,6 +127,7 @@ describe('mcp/assets', () => {
 
   it('throws a coded error when asset server URL is missing', async () => {
     mockCryptoDigest()
+    setAssetConnection(null)
 
     await expect(ensureAssetUploaded(new Uint8Array([1, 2, 3]), 'image/png')).rejects.toMatchObject(
       {
@@ -136,7 +139,7 @@ describe('mcp/assets', () => {
 
   it('throws a coded error when the bridge uploader is unavailable', async () => {
     mockCryptoDigest()
-    setAssetServerUrl('http://assets.local')
+    setAssetConnection('http://assets.local')
 
     await expect(ensureAssetUploaded(new Uint8Array([1, 2, 3]), 'image/png')).rejects.toMatchObject(
       {
@@ -151,7 +154,7 @@ describe('mcp/assets', () => {
     const uploadMock = vi.fn().mockResolvedValue(undefined)
     setAssetUploader(uploadMock)
     const assetServerUrl = 'http://127.0.0.1:6221/private-upload-capability'
-    setAssetServerUrl(assetServerUrl)
+    setAssetConnection(assetServerUrl)
 
     const bytes = new Uint8Array([10, 20, 30, 40])
 
@@ -201,7 +204,7 @@ describe('mcp/assets', () => {
     })
     const uploadMock = vi.fn().mockReturnValue(pending)
     setAssetUploader(uploadMock)
-    setAssetServerUrl('http://assets.local')
+    setAssetConnection('http://assets.local')
 
     // Subarray forces a copy path in toArrayBuffer.
     const bytes = new Uint8Array([0, 7, 8, 9]).subarray(1)
@@ -227,17 +230,23 @@ describe('mcp/assets', () => {
         })
     )
     setAssetUploader(uploadMock)
-    setAssetServerUrl('http://assets.local')
+    setAssetConnection('http://assets.local')
     const bytes = new Uint8Array([1, 2, 3])
 
-    const stale = ensureAssetUploaded(bytes, 'image/png')
-    await vi.waitFor(() => expect(uploadMock).toHaveBeenCalledTimes(1))
-    resetAssetCache()
+    const stale = expect(ensureAssetUploaded(bytes, 'image/png')).rejects.toMatchObject({
+      code: TEMPAD_MCP_ERROR_CODES.ASSET_BRIDGE_UNAVAILABLE
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(uploadMock).toHaveBeenCalledTimes(1)
+    setAssetConnection('http://assets.local', 'next-gateway')
+    await stale
     const current = ensureAssetUploaded(bytes, 'image/png')
-    await vi.waitFor(() => expect(uploadMock).toHaveBeenCalledTimes(2))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(uploadMock).toHaveBeenCalledTimes(2)
 
     resolvers[0]!()
-    await stale
     let joinedCurrent = false
     const joined = ensureAssetUploaded(bytes, 'image/png').then(() => {
       joinedCurrent = true
@@ -249,6 +258,50 @@ describe('mcp/assets', () => {
 
     resolvers[1]!()
     await Promise.all([current, joined])
+    expect(uploadMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('rejects an upload still hashing on the old connection without starting a new transfer', async () => {
+    const digest = Promise.withResolvers<ArrayBuffer>()
+    vi.stubGlobal('crypto', { subtle: { digest: vi.fn().mockReturnValue(digest.promise) } })
+    const uploader = vi.fn().mockResolvedValue(undefined)
+    setAssetUploader(uploader)
+    setAssetConnection('http://127.0.0.1:9000/previous')
+    const stale = expect(
+      ensureAssetUploaded(new Uint8Array([1]), 'image/png')
+    ).rejects.toMatchObject({
+      code: TEMPAD_MCP_ERROR_CODES.ASSET_BRIDGE_UNAVAILABLE
+    })
+    setAssetConnection('http://127.0.0.1:9000/current')
+    await stale
+    digest.resolve(DIGEST_BYTES.buffer)
+    await expect(ensureAssetUploaded(new Uint8Array([1]), 'image/png')).resolves.toMatchObject({
+      url: `http://127.0.0.1:9000/current/assets/${EXPECTED_HASH}`
+    })
+    expect(uploader).toHaveBeenCalledOnce()
+  })
+
+  it('rejects a download whose bytes were still being verified when the connection changed', async () => {
+    const digest = Promise.withResolvers<ArrayBuffer>()
+    const verify = vi
+      .fn()
+      .mockReturnValueOnce(digest.promise)
+      .mockResolvedValue(DIGEST_BYTES.buffer)
+    vi.stubGlobal('crypto', { subtle: { digest: verify } })
+    const downloader = vi.fn().mockResolvedValue({ base64: 'AQID', mimeType: 'image/png', size: 3 })
+    setAssetDownloader(downloader)
+    const stale = expect(downloadAsset(EXPECTED_HASH)).rejects.toMatchObject({
+      code: TEMPAD_MCP_ERROR_CODES.ASSET_BRIDGE_UNAVAILABLE
+    })
+    await Promise.resolve()
+    expect(verify).toHaveBeenCalledOnce()
+    setAssetConnection('http://assets.local', 'next-gateway')
+    await stale
+    const current = downloadAsset(EXPECTED_HASH)
+    digest.resolve(DIGEST_BYTES.buffer)
+    await expect(current).resolves.toMatchObject({ bytes: new Uint8Array([1, 2, 3]) })
+    expect(downloadAsset(EXPECTED_HASH)).toBe(current)
+    expect(downloader).toHaveBeenCalledTimes(2)
   })
 
   it('does not let a stale failed download evict a newer cached promise', async () => {
@@ -271,11 +324,14 @@ describe('mcp/assets', () => {
       )
     setAssetDownloader(downloader)
 
-    const stale = downloadAsset(EXPECTED_HASH).catch((error) => error)
-    resetAssetCache()
+    const stale = expect(downloadAsset(EXPECTED_HASH)).rejects.toMatchObject({
+      code: TEMPAD_MCP_ERROR_CODES.ASSET_BRIDGE_UNAVAILABLE
+    })
+    setAssetConnection('http://assets.local', 'next-gateway')
+    await stale
     const current = downloadAsset(EXPECTED_HASH)
     rejectStale(new Error('stale failure'))
-    await stale
+    await Promise.resolve()
     const joined = downloadAsset(EXPECTED_HASH)
 
     expect(joined).toBe(current)
@@ -291,7 +347,7 @@ describe('mcp/assets', () => {
     )
     const uploadMock = vi.fn().mockRejectedValue(error)
     setAssetUploader(uploadMock)
-    setAssetServerUrl('http://assets.local')
+    setAssetConnection('http://assets.local')
 
     await expect(ensureAssetUploaded(new Uint8Array([9, 9, 9]), 'image/png')).rejects.toBe(error)
     expect(vi.mocked(logger.error).mock.calls.flat().join(' ')).not.toContain(
@@ -303,7 +359,7 @@ describe('mcp/assets', () => {
     mockCryptoDigest()
     const uploadMock = vi.fn().mockRejectedValue('network down')
     setAssetUploader(uploadMock)
-    setAssetServerUrl('http://assets.local')
+    setAssetConnection('http://assets.local')
 
     await expect(ensureAssetUploaded(new Uint8Array([5, 4, 3]), 'image/png')).rejects.toThrow(
       'Failed to upload asset via MCP bridge.'

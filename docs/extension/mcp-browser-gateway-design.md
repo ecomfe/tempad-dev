@@ -207,6 +207,13 @@ fetches the loopback server directly. The asset URL contains a random capability
 the hub process; the server also enforces per-asset, aggregate-store, concurrent upload, header, and
 request-time limits. It does not emit wildcard CORS.
 
+Each transfer belongs to the port that registered its page session and to the current Hub
+connection. Replacing or unregistering a session aborts that port's transfers. Losing the Hub or
+loopback permission aborts all transfers. The broker discards completions after abort, even if the
+HTTP operation finishes. The page rejects pending asset requests and drops cached transfers when
+its connection changes. Reconnect registers the session again and leaves retry decisions to the
+caller. An aborted upload may already have reached the content-addressed store.
+
 ## Trust boundary
 
 Tool execution depends on Figma's page-world API, so scripts on the exact Figma origin are inside the

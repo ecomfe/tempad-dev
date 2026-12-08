@@ -5,14 +5,9 @@ import type {
 } from '@tempad-dev/shared'
 
 import { TEMPAD_MCP_ERROR_CODES } from '@tempad-dev/shared'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import {
-  resetAssetCache,
-  setAssetDownloader,
-  setAssetServerUrl,
-  setAssetUploader
-} from '@/mcp/assets'
+import { setAssetConnection, setAssetDownloader, setAssetUploader } from '@/mcp/assets'
 import {
   applyResolvedCanvas as applyCanvas,
   handleApplyCanvas as applyCanvasFromTool
@@ -98,10 +93,13 @@ function videoUrlSpec(videoUrl: string): CanvasResolvedApplyParameters {
   }
 }
 
+beforeEach(() => {
+  setAssetConnection('http://127.0.0.1:9000/fixture')
+})
+
 afterEach(() => {
-  resetAssetCache()
+  setAssetConnection(null)
   setAssetDownloader(null)
-  setAssetServerUrl(null)
   setAssetUploader(null)
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
