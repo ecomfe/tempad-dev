@@ -110,7 +110,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ['22.x', '24.x']
+        include:
+          - { node: '22.x', suite: node }
+          - { node: '24.x', suite: coverage }
+          - { node: '24.x', suite: browser }
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -120,23 +123,27 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Install browser runtime
-        if: matrix.node == '24.x'
+        if: matrix.suite == 'browser'
         run: pnpm --filter @tempad-dev/extension test:setup
 
       - name: Build project
+        if: matrix.suite != 'browser'
         run: pnpm build
 
+      - name: Build extension and its workspace dependencies
+        if: matrix.suite == 'browser'
+        run: pnpm --filter @tempad-dev/extension... build
+
       - name: Test Node behavior on the minimum supported major
-        if: matrix.node == '22.x'
+        if: matrix.suite == 'node'
         run: pnpm exec vitest run
 
-      # Coverage executes every Node test; only browser and bundle checks remain.
       - name: Test with coverage
-        if: matrix.node == '24.x'
+        if: matrix.suite == 'coverage'
         run: pnpm test:coverage
 
       - name: Test browsers and built extension
-        if: matrix.node == '24.x'
+        if: matrix.suite == 'browser'
         run: |
           pnpm -r --if-present test:browser
           pnpm --filter @tempad-dev/extension test:integration
@@ -147,7 +154,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: validation-failures-node-${{ matrix.node }}
+          name: validation-failures-node-${{ matrix.node }}-${{ matrix.suite }}
           path: |
             packages/*/.vitest/attachments/**
           include-hidden-files: true
@@ -205,6 +212,22 @@ jobs:
     steps:
       - name: Require all selected checks to pass
         env:
-          RESULTS: ${{ toJSON(needs.*.result) }}
+          CHECKS: ${{ toJSON(needs) }}
         run: |
-          node -e 'const results = JSON.parse(process.env.RESULTS); if (results.some(result => !["success", "skipped"].includes(result))) process.exit(1)'
+          node <<'NODE'
+          const checks = JSON.parse(process.env.CHECKS)
+          const { code, runtime } = checks.changes.outputs
+          const expected = {
+            changes: 'success',
+            quality: 'success',
+            build: code === 'false' ? 'skipped' : 'success',
+            'typescript-compatibility': code === 'false' ? 'skipped' : 'success',
+            runtime: runtime === 'false' ? 'skipped' : 'success'
+          }
+          for (const [name, result] of Object.entries(expected)) {
+            if (checks[name].result !== result) {
+              console.error(`${name} was ${checks[name].result}, expected ${result}`)
+              process.exitCode = 1
+            }
+          }
+          NODE
