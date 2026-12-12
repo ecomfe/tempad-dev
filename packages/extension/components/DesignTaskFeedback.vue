@@ -338,7 +338,7 @@ bindCanvas(canvas)
               ><ArrowUp
             /></IconButton>
           </div>
-          <Button v-if="commentError" :disabled="!commentText.trim()" @click="saveComment">
+          <Button v-if="commentError" :disabled="busy" @click="saveComment">
             Retry saving comment
           </Button>
           <Button

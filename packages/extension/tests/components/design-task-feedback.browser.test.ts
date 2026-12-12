@@ -2627,24 +2627,28 @@ describe('element feedback drafts', () => {
     expect(reopened.send).not.toHaveBeenCalled()
   })
 
-  it('keeps overall guidance editable when local saving fails and permits an explicit retry', async () => {
-    const f = fixture()
-    await save(f, 0, 'Original heading')
-    f.requestDrafts.mockRejectedValueOnce(new Error('Local storage unavailable'))
-    await writeComment('Do not lose this overall guidance')
-    await expect.poll(() => f.api.notify.mock.calls).toEqual([['Local storage unavailable']])
-    expect(document.querySelector<HTMLTextAreaElement>('#tp-feedback-comment')?.value).toBe(
-      'Do not lose this overall guidance'
-    )
-    const retry = [
-      ...document.querySelectorAll<HTMLButtonElement>('.tp-feedback-review button')
-    ].find((button) => button.textContent?.includes('Retry saving'))!
-    retry.click()
-    await expect
-      .poll(async () => (await f.store.request({ operation: 'load', scope })).comment)
-      .toBe('Do not lose this overall guidance')
-    expect(f.send).not.toHaveBeenCalled()
-  })
+  it.each(['Do not lose this overall guidance', ''])(
+    'retries a failed general comment change to %j',
+    async (text) => {
+      const f = fixture()
+      await save(f, 0, 'Original heading')
+      const stored = async () => (await f.store.request({ operation: 'load', scope })).comment
+      await writeComment('Original guidance')
+      await expect.poll(stored).toBe('Original guidance')
+      f.requestDrafts.mockRejectedValueOnce(new Error('Local storage unavailable'))
+      await writeComment(text)
+      await expect.poll(() => f.api.notify.mock.calls).toEqual([['Local storage unavailable']])
+      expect(document.querySelector<HTMLTextAreaElement>('#tp-feedback-comment')?.value).toBe(text)
+      expect(await stored()).toBe('Original guidance')
+      const retry = [
+        ...document.querySelectorAll<HTMLButtonElement>('.tp-feedback-review button')
+      ].find((button) => button.textContent?.includes('Retry saving'))!
+      expect(retry.disabled).toBe(false)
+      retry.click()
+      await expect.poll(stored).toBe(text || undefined)
+      expect(f.send).not.toHaveBeenCalled()
+    }
+  )
 
   it('ignores a previous conversation guidance save after the new conversation has loaded', async () => {
     const f = fixture()
