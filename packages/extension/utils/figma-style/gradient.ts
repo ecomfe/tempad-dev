@@ -445,7 +445,7 @@ export function formatGradientStopColor(
       const v = readers.getVariableById(bound.id)
       if (v) {
         const fallback = formatHexAlpha(stop.color, baseAlpha)
-        const cssVarName = getVariableCssName(v)
+        const cssVarName = getVariableCssName(v, readers.variableNames)
         const varName = `var(${cssVarName}, ${fallback})`
         // Bound stop alpha is already in the variable; only paint opacity is independent.
         if (fillOpacity >= 1) return varName

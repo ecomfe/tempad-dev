@@ -82,9 +82,9 @@ export function cleanFigmaSpecificStyles(
     }
     const normalized = stripFallback(preprocessCssValue(imageBackground)).trim()
 
-    const layersWithOpacity = resolveGradientWithOpacity(normalized, activeFillPaints, readers)
-    if (layersWithOpacity) {
-      processed.background = layersWithOpacity
+    const corrected = restoreGradientColors(normalized, activeFillPaints, readers)
+    if (corrected) {
+      processed.background = corrected
       return processed
     }
 
@@ -199,7 +199,7 @@ function resolveGradientPaintValue(
   return resolveGradientPaintCss(gradientPaint, size, readers, formatGradientStopColor)
 }
 
-function resolveGradientWithOpacity(
+function restoreGradientColors(
   value: string,
   fills: PaintList,
   readers: FigmaLookupReaders
@@ -216,8 +216,14 @@ function resolveGradientWithOpacity(
     if (!isRenderablePaint(fill) || !isGradientPaint(fill)) return group
 
     const fillOpacity = typeof fill.opacity === 'number' ? fill.opacity : 1
-    const hasStopAlpha = fill.gradientStops.some((stop) => (stop.color?.a ?? 1) < 1)
-    if (fillOpacity >= 1 && !hasStopAlpha) return group
+    // Mixed image stacks keep native CSS, which can collapse distinct stop names.
+    const needsCorrection =
+      fillOpacity < 1 ||
+      fill.gradientStops.some((stop) => {
+        const id = stop.boundVariables?.color?.id
+        return (stop.color?.a ?? 1) < 1 || (id && readers.variableNames?.has(id))
+      })
+    if (!needsCorrection) return group
 
     const resolved = resolveGradientPaintValue(fill, undefined, readers)
     return group.map((layer) => {

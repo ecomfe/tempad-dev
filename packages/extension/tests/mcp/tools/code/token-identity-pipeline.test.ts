@@ -161,6 +161,8 @@ it.each([false, true])(
   }
 )
 
+const inkValues = { 'ink:Default': '#00F', 'ink:Night': '#0F0' }
+
 function accentFixture() {
   fixture('')
   const red = { r: 1, g: 0, b: 0, a: 1 }
@@ -208,6 +210,51 @@ it('re-reads the changed consumer mode without changing its peers or the definit
   expect(after.code.match(/bg-\[#[A-F0-9]+\]/g)).toEqual(['bg-[#0F0]', 'bg-[#00F]', 'bg-[#F00]'])
   expect(after.tokens).toEqual(before.tokens)
 })
+
+it.each([
+  { opacity: 1, image: false },
+  { opacity: 0.5, image: true },
+  { opacity: 1, image: true }
+])(
+  'keeps same-name gradient stops independent (opacity=$opacity, image=$image)',
+  async ({ opacity, image }) => {
+    const { ink, surface } = accentFixture()
+    const gradient = {
+      type: 'GRADIENT_LINEAR',
+      opacity,
+      gradientTransform: [
+        [1, 0, 0],
+        [0, 1, 0]
+      ],
+      gradientStops: [
+        { position: 0, ...ink },
+        { position: 1, ...surface }
+      ]
+    }
+    const root = frame(
+      'gradient',
+      {
+        background: `${image ? 'url(image) lightgray center / cover no-repeat, ' : ''}linear-gradient(90deg, var(--Accent, #00F) 0%, var(--Accent, #F00) 100%)`
+      },
+      {
+        fills: [
+          gradient,
+          ...(image ? [{ type: 'IMAGE', imageHash: 'image', scaleMode: 'FILL' }] : [])
+        ]
+      }
+    )
+    const refs = await handleGetCode([root], 'jsx', false)
+    expect(refs.code).toMatch(/var\(--Accent-1\).*var\(--Accent-2\)/)
+    expect(refs.tokens).toMatchObject({
+      '--Accent-1': { value: inkValues },
+      '--Accent-2': { value: '#F00' }
+    })
+    const resolved = await handleGetCode([root], 'jsx', true)
+    expect(resolved.code).toContain(opacity === 1 ? '#00F' : 'rgba(0, 0, 255, 0.5)')
+    expect(resolved.code).toContain(opacity === 1 ? '#F00' : 'rgba(255, 0, 0, 0.5)')
+    if (image) expect(resolved.code).toContain('https://assets.test/image.png')
+  }
+)
 
 it.each([false, true])(
   'distinguishes same-name fill and stroke bindings (node bindings=%s)',
