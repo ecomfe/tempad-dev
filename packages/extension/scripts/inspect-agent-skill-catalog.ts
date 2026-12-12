@@ -21,7 +21,7 @@ interface SkillCatalogFingerprint {
 }
 
 const SKILL_ENTRY_PATTERN =
-  /^- ([^\n]+?): (.*) \((file|environment resource|orchestrator package|custom resource): (.+)\)$/gm
+  /^- ([^\n]+?): (?:(.*) )?\((file|environment resource|orchestrator package|custom resource): (.+)\)$/gm
 const SKILL_ROOT_PATTERN = /^- `([^`]+)` = `([^`]+)`$/gm
 
 function hash(value: unknown): string {
@@ -66,8 +66,8 @@ export function extractSkillCatalog(rolloutJsonl: string): SkillCatalogEntry[] {
       }
       const entries: SkillCatalogEntry[] = []
       for (const match of block!.matchAll(SKILL_ENTRY_PATTERN)) {
-        const [, name, description, locatorKind, locator] = match
-        if (!name || !description || !locatorKind || !locator) continue
+        const [, name, description = '', locatorKind, locator] = match
+        if (!name || !locatorKind || !locator) continue
         const [alias, ...relativeSegments] = locator.split('/')
         const root = alias ? roots.get(alias) : undefined
         entries.push({

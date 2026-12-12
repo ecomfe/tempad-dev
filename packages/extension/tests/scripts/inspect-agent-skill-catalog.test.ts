@@ -51,6 +51,19 @@ describe('agent skill catalog inspection', () => {
     expect(first.runtimeFingerprint).not.toBe(second.runtimeFingerprint)
   })
 
+  it('keeps entries when the host omits skill descriptions', () => {
+    const compact = catalog.replace('Create Figma designs. ', '')
+    const skills = extractSkillCatalog(rollout(compact))
+
+    expect(skills).toMatchObject([
+      { name: 'imagegen', description: 'Generate images.' },
+      { name: 'tempad-dev-dev:design-in-figma', description: '' }
+    ])
+    expect(() => extractSkillCatalog(rollout(compact) + rollout(catalog))).toThrow(
+      'Skill catalog changed within the rollout.'
+    )
+  })
+
   it('resolves aliased file locators through the catalog skill roots', () => {
     const aliased = `<skills_instructions>
 ## Skills
