@@ -2,7 +2,7 @@ import { useDocumentVisibility, useEventListener, useWindowFocus } from '@vueuse
 import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 
 import { readFigmaFileKey } from '@/mcp/figma-session'
-import { layoutReady, selection, selectionRevision, runtimeMode } from '@/ui/state'
+import { layoutReady, selection, selectionDirty, selectionRevision, runtimeMode } from '@/ui/state'
 import { getCanvas, getLeftPanel } from '@/utils'
 
 let selectionFileKey: string | null = null
@@ -54,7 +54,6 @@ export function useSelection() {
   const options = { capture: true }
   let disposed = false
   let refreshTimer: ReturnType<typeof setTimeout> | undefined
-  let contentChanged = false
   let nativeChanges = false
   let observedApi: PluginAPI | undefined
   let observedPage: PageNode | undefined
@@ -257,21 +256,20 @@ export function useSelection() {
   }
 
   function refresh(refreshContent = true) {
+    clearTimeout(refreshTimer)
     const snapshot = readPageSelection(window.figma)
     const changedPage = syncNativeListeners(snapshot.api, snapshot.page)
-    syncSelection(refreshContent || changedPage, snapshot)
+    syncSelection(refreshContent || selectionDirty.value || changedPage, snapshot)
+    selectionDirty.value = false
   }
 
   function scheduleRefresh(refreshContent = false) {
     clearTimeout(refreshTimer)
     if (disposed || !layoutReady.value || runtimeMode.value !== 'standard' || !isWindowActive.value)
       return
-    contentChanged ||= refreshContent
+    selectionDirty.value ||= refreshContent
     // Read after Figma's event handlers and coalesce drag, typing and native batches.
-    refreshTimer = setTimeout(() => {
-      refresh(contentChanged)
-      contentChanged = false
-    }, 100)
+    refreshTimer = setTimeout(() => refresh(false), 100)
   }
 
   function handleEdit(event: Event) {
@@ -312,7 +310,7 @@ export function useSelection() {
         return
       }
       clearTimeout(refreshTimer)
-      contentChanged = false
+      selectionDirty.value = false
       removeNativeListeners()
       canvas.value = null
       objectsPanel.value = null
@@ -325,7 +323,7 @@ export function useSelection() {
 
   watch([runtimeMode, isWindowActive], ([mode, active]) => {
     clearTimeout(refreshTimer)
-    contentChanged = false
+    selectionDirty.value = false
     if (mode !== 'standard' || !layoutReady.value) removeNativeListeners()
     else if (active) refresh()
   })
@@ -335,6 +333,7 @@ export function useSelection() {
   onBeforeUnmount(() => {
     disposed = true
     clearTimeout(refreshTimer)
+    selectionDirty.value = false
     removeNativeListeners()
   })
 }

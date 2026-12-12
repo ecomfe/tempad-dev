@@ -10,6 +10,7 @@ import IconButton from '@/components/IconButton.vue'
 import Preview from '@/components/icons/Preview.vue'
 import Section from '@/components/Section.vue'
 import {
+  selectionDirty,
   selectionRevision,
   selectedNode,
   options,
@@ -26,7 +27,8 @@ const loading = shallowRef(false)
 const showLoading = shallowRef(false)
 const content = shallowRef<HTMLElement | null>(null)
 const loadingHeight = shallowRef(0)
-let generation: AbortController | undefined
+const generation = shallowRef<AbortController>()
+const pending = computed(() => selectionDirty.value || !!generation.value)
 let loadingTimer: ReturnType<typeof setTimeout> | undefined
 const pluginCode = computed(() => activePlugin.value?.code || undefined)
 const generationInput = computed(() => ({
@@ -48,9 +50,10 @@ const playButtonTitle = computed(() =>
 )
 
 async function updateCode() {
-  generation?.abort()
+  generation.value?.abort()
   const input = generationInput.value
   const node = input.node
+  generation.value = node ? new AbortController() : undefined
   const retainCode = node !== null && input === contentInput
   clearTimeout(loadingTimer)
   showLoading.value = false
@@ -63,14 +66,13 @@ async function updateCode() {
   }
   codeError.value = ''
 
-  if (node == null) return
-  generation = new AbortController()
-  const { signal } = generation
+  if (!node || !generation.value) return
+  const { signal } = generation.value
   if (!retainCode) {
     loadingHeight.value = content.value?.getBoundingClientRect().height ?? 0
     loading.value = true
-    loadingTimer = setTimeout(() => (showLoading.value = true), 150)
   }
+  loadingTimer = setTimeout(() => (showLoading.value = true), retainCode ? 300 : 150)
 
   const tempadComponent = selectedTemPadComponent.value
   componentCode.value = tempadComponent?.code || ''
@@ -107,7 +109,7 @@ async function updateCode() {
     }
   } finally {
     if (!signal.aborted) {
-      generation = undefined
+      generation.value = undefined
       clearTimeout(loadingTimer)
       showLoading.value = false
       loading.value = false
@@ -117,7 +119,7 @@ async function updateCode() {
 
 watch([selectionRevision, generationInput], updateCode, { immediate: true })
 onBeforeUnmount(() => {
-  generation?.abort()
+  generation.value?.abort()
   clearTimeout(loadingTimer)
 })
 
@@ -145,7 +147,7 @@ function open() {
       :style="loading ? { minHeight: `${loadingHeight}px` } : undefined"
     >
       <p class="tp-code-status" role="status">{{ showLoading ? 'Generating code…' : '' }}</p>
-      <div :aria-busy="loading">
+      <div :aria-busy="loading || showLoading">
         <p v-if="codeError" role="alert">
           {{ codeError }} <Button class="tp-code-retry" @click="updateCode">Retry</Button>
         </p>
@@ -153,13 +155,14 @@ function open() {
           v-if="componentCode"
           class="tp-code-code"
           title="Component"
+          :pending="pending"
           lang="js"
           :link="componentLink"
           :code="componentCode"
         >
           <template #actions>
             <IconButton
-              :disabled="!componentLink"
+              :disabled="pending || !componentLink"
               variant="secondary"
               :title="playButtonTitle"
               @click="open"
@@ -173,6 +176,7 @@ function open() {
           :key="name"
           class="tp-code-code"
           :title="title"
+          :pending="pending"
           :lang="lang"
           :code="code"
         />

@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   runtimeMode: { value: 'standard' } as RefLike<'standard' | 'unavailable'>,
   selection: { value: [] as SceneNode[] } as RefLike<readonly SceneNode[]>,
   selectionRevision: { value: 0 },
+  selectionDirty: { value: false },
   visibility: { value: 'visible' } as RefLike<'visible' | 'hidden'>,
   focused: { value: true } as RefLike<boolean>,
   getCanvas: vi.fn(),
@@ -71,7 +72,8 @@ vi.mock('@/ui/state', () => ({
   layoutReady: mocks.layoutReady,
   runtimeMode: mocks.runtimeMode,
   selection: mocks.selection,
-  selectionRevision: mocks.selectionRevision
+  selectionRevision: mocks.selectionRevision,
+  selectionDirty: mocks.selectionDirty
 }))
 
 vi.mock('@/utils', () => ({

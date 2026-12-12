@@ -480,6 +480,33 @@ it('refreshes relevant remote ancestors and descendants, including removed and n
   expect(generateCodeBlocksForNode).toHaveBeenCalledTimes(6)
 })
 
+it('blocks stale code from the first edit until the latest generation completes', async () => {
+  const { node, page } = fixture()
+  const host = mount(View)
+  await expect.poll(() => host.textContent).toContain('width: 100px')
+  const copy = host.querySelector<HTMLButtonElement>('.tp-code-code button[aria-label="Copy"]')!
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof generateCodeBlocksForNode>>>()
+  vi.mocked(generateCodeBlocksForNode).mockReturnValueOnce(pending.promise)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  node.width = 200
+  page.emit('nodechange')
+  await nextTick()
+  expect(copy.disabled).toBe(true)
+  await vi.advanceTimersByTimeAsync(500)
+  expect(copy.disabled).toBe(true)
+  const event = new ClipboardEvent('copy', { bubbles: true, cancelable: true })
+  host.querySelector('code')!.dispatchEvent(event)
+  expect(event.defaultPrevented).toBe(true)
+  expect(host.querySelector('[role="status"]')?.textContent).toContain('Generating')
+  node.width = 300
+  page.emit('nodechange')
+  await vi.advanceTimersByTimeAsync(110)
+  pending.resolve({ codeBlocks: [] })
+  await nextTick()
+  expect(host.textContent).toContain('width: 300px')
+  expect(copy.disabled).toBe(false)
+})
+
 it('regenerates the same selected node after explicit sync and current-page edits', async () => {
   const { node, page } = fixture()
   const host = mount(View)

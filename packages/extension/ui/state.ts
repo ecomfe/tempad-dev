@@ -156,6 +156,7 @@ export const runtimeMode = shallowRef<'standard' | 'unavailable'>('standard')
 export const layoutReady = shallowRef(false)
 export const selection = shallowRef<readonly SceneNode[]>([])
 export const selectionRevision = shallowRef(0)
+export const selectionDirty = shallowRef(false)
 // A selection can have many layers, but code, library and links describe just one.
 export const selectedNode = computed(() =>
   selection.value.length === 1 ? selection.value[0]! : null

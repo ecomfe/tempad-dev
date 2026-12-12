@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { useEventListener } from '@vueuse/core'
 import { computed, toRef, useTemplateRef, watchPostEffect } from 'vue'
 
 import { useCopy, useScrollbar } from '@/composables'
@@ -13,6 +12,7 @@ const props = defineProps<{
   title: string
   lang: string
   code: string
+  pending?: boolean
   link?: string
 }>()
 
@@ -91,41 +91,32 @@ const lineNumbers = computed(() => {
 })
 const copy = useCopy(code)
 
-function handleCopy() {
-  void copy()
-}
-
-function handleClick(event: MouseEvent) {
-  const target = event.target as Element | null
-  const token = target?.closest('.token.copyable')
-  if (token) {
-    void copy(token as HTMLElement)
-  }
-}
-
-useEventListener(content, 'keydown', (event: KeyboardEvent) => {
-  if (event.key !== 'Enter' && event.key !== ' ') return
+function copyToken(event: MouseEvent | KeyboardEvent) {
+  if ('key' in event && event.key !== 'Enter' && event.key !== ' ') return
   const token = (event.target as Element | null)?.closest<HTMLElement>('.token.copyable')
   if (!token) return
-  event.preventDefault()
-  void copy(token)
-})
+  if ('key' in event) event.preventDefault()
+  if (!props.pending) void copy(token)
+}
 </script>
 
 <template>
-  <section class="tp-code">
+  <section class="tp-code" @copy="pending && $event.preventDefault()">
     <header class="tp-row tp-row-justify tp-code-header">
       <h3 class="tp-code-title">{{ title }}</h3>
       <div class="tp-row tp-gap">
         <slot name="actions" />
-        <IconButton title="Copy" @click="handleCopy">
+        <IconButton title="Copy" :disabled="pending" @click="copy()">
           <Copy />
         </IconButton>
       </div>
     </header>
     <div class="tp-code-block">
       <div class="tp-code-line-numbers" aria-hidden="true">{{ lineNumbers }}</div>
-      <pre class="tp-code-content" ref="content"><code ref="body" @click="handleClick"/></pre>
+      <pre
+        class="tp-code-content"
+        ref="content"
+      ><code ref="body" @click="copyToken" @keydown="copyToken"/></pre>
     </div>
   </section>
 </template>
