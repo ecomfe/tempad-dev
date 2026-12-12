@@ -38,8 +38,9 @@ An alias target can belong to a different collection with independently selected
 modes. Preserve alias relationships; do not substitute the target's default mode
 or assume it shares the source collection's mode.
 
-- Map to an existing project token only when value, reference behavior,
-  semantics, and relevant mode agree. A similar name is insufficient.
+- Resolve each reference against its own root's definitions. Generated names
+  can collide or change across reads. Map to a project token only when value,
+  reference behavior, semantics, and relevant mode agree.
 - Preserve TemPad token references through the project's normal token workflow
   when that workflow can accept them.
 - Add a token only when the project already defines how and this task calls for

@@ -16,10 +16,12 @@ result and its editable structure establish whether that change served the task.
 
 ## Establish the task
 
-Use the user's exact target and constraints. For an existing design, inspect
-`get_code` and its pixels before changing the composition; use `get_structure`
-for hierarchy, geometry, stable keys, or selected native facts. Write to a known
-page directly. Create or activate a page only when the task calls for it.
+Use the user's exact target and constraints. If an existing project's behavior
+could change the design, inspect the closest available implementation.
+Before changing an existing composition, inspect `get_code` and its pixels.
+Use `get_structure` for hierarchy, geometry, stable keys, or selected native
+facts. Write to a known page directly. Create or activate a page only when
+the task calls for it.
 Infer low-consequence gaps; ask when a missing decision would materially change
 the result. Keep unrelated account, filesystem, task, and page metadata out of
 product identity and content.
@@ -73,14 +75,12 @@ retrieval fails; if none is inspectable, disclose the gap and stop. Supplied
 source pixels or implementation can satisfy this boundary; mechanical edits do
 not require unrelated research.
 
-Resolve what the person needs to recognize or change, which content and states
-carry that work, and how the interface makes their consequences perceptible.
-Choose the screen or flow, visual language, density, and scrolling model from
-that situation. Use [visual-composition.md](references/visual-composition.md)
-when forming or reconsidering a composition. Familiar structures and distinctive
-ones both need a reason in the task. Research informs an independent solution;
-it does not authorize copying a composition or placing reference pixels on the
-canvas unless the user requested that treatment.
+Identify what the person needs to recognize or change and how they will see
+the consequences. When weighing a step or control, ask what they would lose
+without it. Choose the flow, visual language, density, and scrolling model
+from that situation. Use [visual-composition.md](references/visual-composition.md)
+when forming or reconsidering a composition. Develop an independent solution.
+Copy a composition or place reference pixels on the canvas only when requested.
 
 When selecting or changing fonts, or when script coverage is uncertain, read
 [typefaces.md](references/typefaces.md) to resolve candidates and native identities.
@@ -122,11 +122,11 @@ call. Canvas HTML is a strict native-state dialect; browser CSS assumptions do
 not apply. Page-only and native-only operations omit markup. Load native
 mechanics only for the capabilities selected below.
 
-Build a materially complete representative screen, then open its PNG before
-expanding the flow or extracting resources. Judge whether the whole supports
-the intended work. When it does not, focus on the particular relationship or
-execution defect that explains the mismatch and repair it. A skeleton, resource
-board, or generated concept does not establish the real composition.
+Build a materially complete representative screen. Choose content that exposes
+how the layout handles expected variation. Open its PNG before expanding the
+flow or extracting resources. Judge whether the whole supports the intended work
+and repair the specific cause of any mismatch. A skeleton, resource board, or
+generated concept does not establish the real composition.
 
 For updates, read [editing.md](references/editing.md). Preserve the requested
 source, unrelated fields, and stable identities while updating every dependent
@@ -146,8 +146,9 @@ proves only the conditions checked.
 
 Finish when the requested experience is coherent and observed defects are
 repaired, accepted with reason, or disclosed. Report the delivered result and
-material limitations, with a Figma link to the delivered nodes. A verified Direct
-result is complete without an unsolicited component pass.
+material limitations, with a Figma link to the delivered nodes. If implementation
+will follow, carry forward any confirmed behavior the nodes alone cannot convey.
+A verified Direct result is complete without an unsolicited component pass.
 
 Call `manage_design_task` with `action: "complete"`, `taskId`, and the current `epoch`
 after the design outcome and its final verification are complete.
