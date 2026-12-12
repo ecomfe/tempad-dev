@@ -45,9 +45,11 @@ function fixture() {
   return { node, page, api, canvas }
 }
 
+let refreshAfterApply: ReturnType<typeof useSelection>
+
 const View = defineComponent({
   setup() {
-    useSelection()
+    refreshAfterApply = useSelection()
     return () => h(CodeSection)
   }
 })
@@ -102,6 +104,45 @@ it('updates code after a layer click when Figma accepts subscriptions but emits 
   layers.dispatchEvent(new MouseEvent('click', { bubbles: true }))
   await vi.advanceTimersByTimeAsync(100)
   expect(host.textContent).toContain('width: 200px; text: Other layer')
+  expect(generateCodeBlocksForNode).toHaveBeenCalledTimes(2)
+})
+
+it('follows MCP selection and edits without native events or a canvas click', async () => {
+  const { page, node } = fixture()
+  const host = mount(View)
+  await expect.poll(() => host.textContent).toContain('width: 100px')
+  const other = { id: 'other', width: 120, characters: 'Other' }
+  page.selection = [other]
+  refreshAfterApply({ mutationCount: 0 })
+  await expect.poll(() => host.textContent).toContain('width: 120px')
+  refreshAfterApply({ mutationCount: 1, rootNodeId: node.id })
+  await nextTick()
+  expect(generateCodeBlocksForNode).toHaveBeenCalledTimes(2)
+  other.width = 240
+  refreshAfterApply({ mutationCount: 1, rootNodeId: other.id })
+  await expect.poll(() => host.textContent).toContain('width: 240px')
+  other.width = 320
+  refreshAfterApply({ mutationCount: 1, rootNodeId: node.id }, true)
+  await expect.poll(() => host.textContent).toContain('width: 320px')
+  page.selection = [node, other]
+  refreshAfterApply({ mutationCount: 0 })
+  await nextTick()
+  expect(host.querySelector('code')).toBeNull()
+  expect(host.querySelector('[aria-label="Copy"]')).toBeNull()
+})
+
+it('consumes a pending native edit once when MCP synchronizes the same selection', async () => {
+  const { page, node } = fixture()
+  const host = mount(View)
+  await expect.poll(() => host.textContent).toContain('width: 100px')
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  node.width = 200
+  page.emit('nodechange')
+  refreshAfterApply({ mutationCount: 0 })
+  await nextTick()
+  await nextTick()
+  expect(host.textContent).toContain('width: 200px')
+  await vi.advanceTimersByTimeAsync(120)
   expect(generateCodeBlocksForNode).toHaveBeenCalledTimes(2)
 })
 

@@ -1165,7 +1165,8 @@ describe('composables/mcp', () => {
     Object.assign(mocks.window, { figma: api, INITIAL_OPTIONS: { editor_type: 'design' } })
     vi.stubGlobal('figma', api)
     vi.stubGlobal('location', { origin: ORIGIN, pathname: '/design/file-a/Design' })
-    const mcp = useMcp()
+    const onApplied = vi.fn()
+    const mcp = useMcp(onApplied)
     const sessionId = mcp.sessionId
     const state = bridgeState(sessionId, 'connected', null)
     if (state.type === 'mcp.state') state.payload.gatewayId = 'gateway-a'
@@ -1215,6 +1216,11 @@ describe('composables/mcp', () => {
     }
     const result = { mutationCount: 1, rootNodeId: node.id, page: { id: page.id } }
     expect(mcp.designAnchor.value).toBeNull()
+    await apply(result, 'get_structure')
+    expect(onApplied).not.toHaveBeenCalled()
+    const activated = { mutationCount: 0, page: { id: page.id } }
+    await apply(activated, 'apply_canvas', 'activate')
+    expect(onApplied).toHaveBeenCalledWith(activated, false)
     await apply(async () => {
       reportCanvasPlacement(node as unknown as SceneNode)
       expect(mcp.designAnchor.value).toBe(node)
@@ -1225,11 +1231,13 @@ describe('composables/mcp', () => {
     node.removed = false
     await apply(result, 'apply_canvas', 'update')
     expect(mcp.designAnchor.value).toBeNull()
+    onApplied.mockImplementationOnce(() => {
+      throw new Error('Inspector detached')
+    })
     await apply(result)
     expect(mcp.designAnchor.value).toBe(node)
     await apply({ ...result, mutationCount: 0 })
     await apply(new Error('Rolled back'))
-    await apply(result, 'get_structure')
     await apply(result)
     await apply({ mutationCount: 1, page: { id: page.id } })
     expect(mcp.designAnchor.value).toBe(node)

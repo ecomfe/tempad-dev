@@ -67,7 +67,9 @@ function isDesignRegion(
   )
 }
 
-export const useMcp = createSharedComposable(() => {
+type CanvasListener = (result: ApplyCanvasResult, resourcesChanged: boolean) => void
+
+export const useMcp = createSharedComposable((onApplied?: CanvasListener) => {
   const sessionId = crypto.randomUUID()
   const pageMessageBase = {
     sessionId,
@@ -379,8 +381,16 @@ export const useMcp = createSharedComposable(() => {
               : args
           handlerStarted = true
           result = await runMcpTool(name, pinnedArgs)
-          if (name === 'apply_canvas' && route?.taskId && input?.mode === 'create')
-            await recordCreatedAnchor(result, route.taskId)
+          if (name === 'apply_canvas') {
+            const applied = result as ApplyCanvasResult
+            try {
+              onApplied?.(applied, !!(input?.variableCollections || input?.styles))
+            } catch {
+              // Inspector refresh must not turn a committed write into a failed tool call.
+            }
+            if (route?.taskId && input?.mode === 'create')
+              await recordCreatedAnchor(applied, route.taskId)
+          }
         }
       }
     } catch (caught: unknown) {
@@ -550,10 +560,9 @@ export const useMcp = createSharedComposable(() => {
     }
   }
 
-  async function recordCreatedAnchor(result: unknown, taskId: string): Promise<void> {
+  async function recordCreatedAnchor(applied: ApplyCanvasResult, taskId: string): Promise<void> {
     const revision = anchorRevision
     try {
-      const applied = result as ApplyCanvasResult
       if (
         designTask.value?.taskId !== taskId ||
         designAnchor.value ||

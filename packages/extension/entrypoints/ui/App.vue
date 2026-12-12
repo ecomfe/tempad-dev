@@ -16,7 +16,7 @@ import { useFigmaAvailability, useKeyLock, useMcp, useSelection } from '@/compos
 import { layoutReady, options, runtimeMode } from '@/ui/state'
 import { getCanvas } from '@/utils'
 
-useSelection()
+const refreshAfterApply = useSelection()
 useKeyLock()
 
 const HINT_CHECK_INTERVAL = 500
@@ -47,7 +47,7 @@ const {
   needsLocalHostPermission,
   activate,
   requestLocalHostPermission
-} = useMcp()
+} = useMcp(refreshAfterApply)
 
 const isMcpConnected = computed(() => status.value === 'connected')
 

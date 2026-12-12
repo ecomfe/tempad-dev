@@ -1,3 +1,5 @@
+import type { ApplyCanvasResult } from '@tempad-dev/shared'
+
 import { useDocumentVisibility, useEventListener, useWindowFocus } from '@vueuse/core'
 import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 
@@ -336,4 +338,13 @@ export function useSelection() {
     selectionDirty.value = false
     removeNativeListeners()
   })
+
+  // Activation can silently change the selection without a document mutation.
+  return function refreshAfterApply(
+    { mutationCount, rootNodeId }: Pick<ApplyCanvasResult, 'mutationCount' | 'rootNodeId'>,
+    resourcesChanged = false
+  ) {
+    if (disposed || !layoutReady.value || runtimeMode.value !== 'standard') return
+    refresh(mutationCount > 0 && (resourcesChanged || !rootNodeId || relevantNodes.has(rootNodeId)))
+  }
 }
