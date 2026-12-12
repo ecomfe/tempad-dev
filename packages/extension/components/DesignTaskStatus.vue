@@ -231,12 +231,12 @@ onMounted(() => {
 })
 
 const projection = shallowRef<{
-  clip: ReturnType<typeof canvasClipStyle>
-  anchor: { transform: string; width: string; height: string }
-  feedback: { left: string; top: string }
+  canvas: CanvasOverlayFrame['canvas']
+  anchor: CanvasOverlayFrame['bounds']
+  x: number
+  y: number
 } | null>(null)
 let stopObserving: (() => void) | undefined
-let previous = ''
 let lastFrame: CanvasOverlayFrame | null = null
 const positionStorageKey = 'tempad-dev:design-status-position'
 const positionKey = computed(() =>
@@ -303,8 +303,8 @@ function moveDrag(position: { x: number; y: number }, event: PointerEvent) {
   const element = toolbar.value
   if (!current || event.pointerId !== current.pointerId || !frame || !projected || !element) return
   if (event.buttons === 0) return finishDrag(true)
-  const originX = parseFloat(projected.feedback.left) - offset.x * frame.zoom
-  const originY = parseFloat(projected.feedback.top) - offset.y * frame.zoom
+  const originX = projected.anchor.x
+  const originY = projected.anchor.y - toolbarOffset
   // Clamp only the drag gesture; normal pan/zoom still follows the design anchor.
   const width = parseFloat(getComputedStyle(element).getPropertyValue('--tp-toolbar-width'))
   const left = Math.max(
@@ -361,27 +361,30 @@ function updateProjection(frame: CanvasOverlayFrame | null) {
     // Native nodes may disappear while the task is still running.
   }
   hasAnchor.value = !!projected
-  const next =
-    visible.value && local.value && frame && projected && pageId === frame.pageId
-      ? {
-          clip: canvasClipStyle(frame.canvas),
-          feedback: {
-            left: `${projected.x + offset.x * frame.zoom}px`,
-            top: `${projected.y - toolbarOffset + offset.y * frame.zoom}px`
-          },
-          anchor: {
-            transform: `translate(${projected.x}px, ${projected.y}px)`,
-            width: `${projected.width}px`,
-            height: `${projected.height}px`
-          }
-        }
-      : null
-  if (!next && drag) finishDrag(false)
-  const serialized = JSON.stringify(next)
-  if (serialized !== previous) {
-    previous = serialized
-    projection.value = next
+  if (!visible.value || !local.value || !frame || !projected || pageId !== frame.pageId) {
+    if (drag) finishDrag(false)
+    projection.value = null
+    return
   }
+  const { canvas, zoom } = frame
+  const x = projected.x + offset.x * zoom
+  const y = projected.y - toolbarOffset + offset.y * zoom
+  const last = projection.value
+  if (
+    last &&
+    last.x === x &&
+    last.y === y &&
+    last.anchor.x === projected.x &&
+    last.anchor.y === projected.y &&
+    last.anchor.width === projected.width &&
+    last.anchor.height === projected.height &&
+    last.canvas.left === canvas.left &&
+    last.canvas.top === canvas.top &&
+    last.canvas.width === canvas.width &&
+    last.canvas.height === canvas.height
+  )
+    return
+  projection.value = { canvas, anchor: projected, x, y }
 }
 
 watch(
@@ -409,7 +412,6 @@ watch(
   () => {
     stopObserving?.()
     stopObserving = undefined
-    previous = ''
     // Observe independently of visibility so an unavailable anchor can recover.
     if (!dismissed.value && local.value && (active.value || taskAnchor.value)) {
       stopObserving = observeCanvasOverlay(updateProjection)
@@ -450,13 +452,17 @@ onScopeDispose(() => {
       v-if="task && local && !dismissed"
       v-show="visible && (hasAnchor ? projection : !!panelControls)"
       :class="hasAnchor ? 'tp-design-overlay' : 'tp-design-panel-controls'"
-      :style="hasAnchor ? projection?.clip : undefined"
+      :style="projection ? canvasClipStyle(projection.canvas) : undefined"
     >
       <div
         v-if="active && projection?.anchor"
         class="tp-design-anchor"
         :class="{ 'tp-design-anchor-working': executing }"
-        :style="projection.anchor"
+        :style="{
+          translate: `${projection.anchor.x}px ${projection.anchor.y}px`,
+          width: `${projection.anchor.width}px`,
+          height: `${projection.anchor.height}px`
+        }"
         aria-hidden="true"
       />
       <div
@@ -468,7 +474,7 @@ onScopeDispose(() => {
           'tp-design-collapsing': exitPhase === 'collapsing',
           'tp-design-exiting': exitPhase === 'exiting'
         }"
-        :style="projection?.feedback"
+        :style="projection ? { translate: `${projection.x}px ${projection.y}px` } : undefined"
         @dblclick="resetPosition"
       >
         <TemPadLogo
@@ -648,6 +654,8 @@ onScopeDispose(() => {
   pointer-events: auto;
 }
 .tp-design-anchored {
+  left: 0;
+  top: 0;
   cursor: default;
   touch-action: none;
   user-select: none;

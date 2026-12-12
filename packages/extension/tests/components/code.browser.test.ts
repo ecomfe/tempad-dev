@@ -33,6 +33,32 @@ it('loads packaged grammars once when Prism becomes available to displayed code'
   append.mockRestore()
 })
 
+it('preserves dimension spacing and supports keyboard and pointer copy on nested tokens', async () => {
+  vi.stubGlobal('Prism', {
+    languages: { css: {} },
+    highlight: () =>
+      '<span class="token number">1</span> <span class="token unit">px</span> ' +
+      '<span class="token number">2</span><span class="token unit">em</span> ' +
+      '<span class="token variable"><span class="token punctuation">--</span>ink</span> ' +
+      '<span class="token color">#ff0000</span>'
+  })
+  const clipboard = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+  const code = '1 px 2em --ink #ff0000'
+  const host = mount(defineComponent(() => () => h(Code, { title: 'CSS', lang: 'css', code })))
+  await nextTick()
+  expect(host.querySelector('code')!.textContent).toBe(code)
+  expect(Array.from(host.querySelectorAll('.unit'), (el) => el.textContent)).toEqual(['px', 'em'])
+  expect(host.querySelector<HTMLElement>('.chit')!.style.backgroundColor).toBe('rgb(255, 0, 0)')
+  const token = host.querySelector<HTMLElement>('.variable[role="button"]')!
+  expect(token.tabIndex).toBe(0)
+  token.querySelector<HTMLElement>('.punctuation')!.click()
+  expect(clipboard).toHaveBeenLastCalledWith('--ink')
+  clipboard.mockClear()
+  token.focus()
+  token.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  expect(clipboard).toHaveBeenCalledWith('--ink')
+})
+
 it.each([false, true])(
   'preserves code whitespace when displaying and copying (highlighted: %s)',
   async (highlighted) => {
@@ -53,7 +79,15 @@ it.each([false, true])(
       source.value = text
       await nextTick()
       expect(host.querySelector('code')!.textContent).toBe(text)
-      expect(host.querySelectorAll('.tp-code-line-number')).toHaveLength(text.split('\n').length)
+      const numbers = host.querySelector('.tp-code-line-numbers')!
+      expect(numbers.textContent).toBe(
+        text
+          .split('\n')
+          .map((_, i) => i + 1)
+          .join('\n')
+      )
+      expect(numbers.getAttribute('aria-hidden')).toBe('true')
+      expect(getComputedStyle(numbers).userSelect).toBe('none')
       host.querySelector<HTMLButtonElement>('[aria-label="Copy"]')!.click()
       await expect.poll(() => clipboard.mock.lastCall?.[0]).toBe(text)
     }

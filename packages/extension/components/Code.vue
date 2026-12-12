@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { useEventListener } from '@vueuse/core'
-import { computed, toRef, useTemplateRef } from 'vue'
+import { computed, toRef, useTemplateRef, watchPostEffect } from 'vue'
 
 import { useCopy, useScrollbar } from '@/composables'
 import { usePrismLanguages } from '@/composables/prism'
 import { transformHTML } from '@/utils/dom'
-import { escapeHTML } from '@/utils/string'
 
 import IconButton from './IconButton.vue'
 import Copy from './icons/Copy.vue'
@@ -18,6 +17,7 @@ const props = defineProps<{
 }>()
 
 const content = useTemplateRef('content')
+const body = useTemplateRef('body')
 useScrollbar(content, {
   overflow: {
     y: 'hidden'
@@ -43,45 +43,46 @@ const highlighted = computed(() => {
   void prismReady.value
   const Prism = window.Prism
   const grammar = Prism?.languages[lang.value]
-  if (!Prism || !grammar) {
-    return escapeHTML(code.value)
-  }
-
-  const html = Prism.highlight(code.value, grammar, lang.value)
-
-  return transformHTML(html, (tpl) => {
-    tpl.querySelectorAll<HTMLElement>('.token.variable, .token.constant').forEach((el) => {
-      el.setAttribute('tabindex', '0')
-      el.setAttribute('role', 'button')
-      el.classList.add('copyable')
-      el.dataset.tooltipType = 'text'
-      el.dataset.tooltip = 'Copy'
-      el.innerHTML = `<span>${el.innerHTML}</span>`
-    })
-
-    tpl.querySelectorAll('.token.number + .token.unit').forEach((el) => {
-      const prev = el.previousElementSibling!
-      if (prev.nodeType !== Node.ELEMENT_NODE || !prev.classList.contains('number')) {
-        return
-      }
-
-      const span = document.createElement('span')
-      span.className = 'token dimension'
-      el.parentNode!.insertBefore(span, el.nextSibling)
-      span.appendChild(prev)
-      span.appendChild(el)
-    })
-
-    tpl.querySelectorAll('.token.color').forEach((el) => {
-      const span = document.createElement('span')
-      span.className = 'token chit'
-      span.style.backgroundColor = el.textContent || 'transparent'
-      el.parentNode!.insertBefore(span, el)
-    })
-  })
+  return Prism && grammar ? Prism.highlight(code.value, grammar, lang.value) : null
 })
 
-const lines = computed(() => code.value.split('\n').length)
+watchPostEffect(() => {
+  const target = body.value
+  if (!target) return
+  const html = highlighted.value
+  if (html === null) {
+    target.textContent = code.value
+    return
+  }
+  target.replaceChildren(
+    transformHTML(html, (tpl) => {
+      tpl.querySelectorAll<HTMLElement>('.token.variable, .token.constant').forEach((el) => {
+        el.setAttribute('tabindex', '0')
+        el.setAttribute('role', 'button')
+        el.classList.add('copyable')
+        el.dataset.tooltipType = 'text'
+        el.dataset.tooltip = 'Copy'
+      })
+
+      tpl.querySelectorAll('.token.color').forEach((el) => {
+        const span = document.createElement('span')
+        span.className = 'token chit'
+        span.style.backgroundColor = el.textContent || 'transparent'
+        el.before(span)
+      })
+    })
+  )
+})
+
+const lineNumbers = computed(() => {
+  const source = code.value
+  let numbers = '1'
+  let line = 1
+  for (let i = source.indexOf('\n'); i !== -1; i = source.indexOf('\n', i + 1)) {
+    numbers += `\n${++line}`
+  }
+  return numbers
+})
 const copy = useCopy(code)
 
 function handleCopy() {
@@ -117,13 +118,8 @@ useEventListener(content, 'keydown', (event: KeyboardEvent) => {
       </div>
     </header>
     <div class="tp-code-block">
-      <div class="tp-code-line-numbers">
-        <div class="tp-code-line-number" v-for="i in lines" :key="i">{{ i }}</div>
-      </div>
-      <pre
-        class="tp-code-content"
-        ref="content"
-      ><code v-html="highlighted" @click="handleClick"/></pre>
+      <div class="tp-code-line-numbers" aria-hidden="true">{{ lineNumbers }}</div>
+      <pre class="tp-code-content" ref="content"><code ref="body" @click="handleClick"/></pre>
     </div>
   </section>
 </template>
@@ -170,24 +166,16 @@ useEventListener(content, 'keydown', (event: KeyboardEvent) => {
 }
 
 .tp-code-line-numbers {
-  display: flex;
-  flex-direction: column;
+  white-space: pre;
+  text-align: right;
+  user-select: none;
   min-width: 20px;
   border-radius: 2px 0 0 2px;
   flex-shrink: 0;
   margin-top: -8px;
-  padding-top: 8px;
+  padding: 8px 4px 0;
   border-right: 1px solid var(--color-border-code-well);
-}
-
-.tp-code-line-number {
-  min-width: 12px;
   color: var(--color-text-tertiary);
-  display: flex;
-  align-items: center;
-  justify-content: end;
-  padding-right: 4px;
-  padding-left: 4px;
 }
 
 .tp-code-content {
@@ -289,22 +277,15 @@ useEventListener(content, 'keydown', (event: KeyboardEvent) => {
   user-select: text;
   background: transparent;
   display: unset;
-}
-
-.tp-code-content .token.copyable > span {
   line-height: 130%;
-  background: transparent;
   border-radius: 4px;
   padding: 0 2px;
   margin: -2px;
-}
-
-.tp-code-content .token.copyable:hover > span {
-  background: color-mix(in srgb, var(--color-codevariable) 15%, transparent);
-}
-
-.tp-code-content .token.copyable {
   outline: 2px solid transparent;
+}
+
+.tp-code-content .token.copyable:hover {
+  background: color-mix(in srgb, var(--color-codevariable) 15%, transparent);
 }
 
 .tp-code-content .token.copyable:focus-visible {

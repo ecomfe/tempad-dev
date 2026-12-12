@@ -284,6 +284,13 @@ describe('canvas popover placement', () => {
 })
 
 describe('passive canvas hover retention', () => {
+  it('includes the edges of a single selection but ignores zero-area targets', () => {
+    const rect = { x: 70, y: 30, width: 24, height: 16 }
+    expect(canvasHoverContains({ x: 94, y: 46 }, [rect])).toBe(true)
+    expect(canvasHoverContains({ x: 94.01, y: 46 }, [rect])).toBe(false)
+    expect(canvasHoverContains({ x: 70, y: 46 }, [{ ...rect, width: 0 }])).toBe(false)
+  })
+
   it('retains diagonal travel to the lower-right entry without enlarging the region to a rectangle', () => {
     const areas = [
       { x: 120, y: 100, width: 120, height: 360 },

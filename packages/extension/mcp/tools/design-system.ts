@@ -752,12 +752,19 @@ function toIdentifier(value: string, fallback: string, upper: boolean): string {
   return identifier || fallback
 }
 
-function uniqueName(base: string, used: Set<string>): string {
-  let value = base
-  let suffix = 2
-  while (used.has(value)) value = `${base}${suffix++}`
-  used.add(value)
-  return value
+function uniqueName(base: string, nextSuffix: Map<string, number>): string {
+  let suffix = nextSuffix.get(base)
+  if (suffix === undefined) {
+    nextSuffix.set(base, 2)
+    return base
+  }
+  // Native names can themselves end in digits, so reserve generated names too.
+  let name: string
+  do name = `${base}${suffix++}`
+  while (nextSuffix.has(name))
+  nextSuffix.set(base, suffix)
+  nextSuffix.set(name, 2)
+  return name
 }
 
 function groupComponents(components: DescribedComponent[]): Array<{
@@ -793,7 +800,7 @@ function catalogComponentProperties(
   component: DescribedComponent
 ): Record<string, CatalogComponentProperty> {
   const properties: Record<string, CatalogComponentProperty> = {}
-  const used = new Set<string>(['class'])
+  const used = new Map([['class', 2]])
   let index = 1
   for (const [nativeName, definition] of Object.entries(component.properties ?? {})) {
     if (definition.type === 'SLOT') continue
@@ -840,14 +847,13 @@ function styleSignature(style: DescribedStyle): string {
 }
 
 function compactEntry(
-  entry: CatalogEntry
+  entry: Exclude<CatalogEntry, { kind: 'mode' }>
 ):
   | DesignSystemCatalogCollection
   | DesignSystemCatalogComponent
   | DesignSystemCatalogShader
   | DesignSystemCatalogStyle
-  | DesignSystemCatalogVariable
-  | undefined {
+  | DesignSystemCatalogVariable {
   switch (entry.kind) {
     case 'component': {
       const definition = entry.definition as DescribedComponent
@@ -954,8 +960,6 @@ function compactEntry(
         name: entry.name,
         type: entry.shaderType
       }
-    case 'mode':
-      return undefined
   }
 }
 
@@ -1068,13 +1072,15 @@ async function describeComponentDetail(entry: CatalogComponent, checkpoint: () =
     name: entry.pageName
   }
   const definition = describeComponent(component, page)
-  const componentSet = component.parent?.type === 'COMPONENT_SET' ? component.parent : null
+  const parent = component.parent
+  const componentSet = parent?.type === 'COMPONENT_SET' ? parent : null
+  const defaultId = componentSet?.defaultVariant.id
   const allVariants = componentSet
     ? componentSet.children
         .filter((node): node is ComponentNode => node.type === 'COMPONENT')
-        .toSorted((left, right) => {
-          if (left.id === componentSet.defaultVariant.id) return -1
-          if (right.id === componentSet.defaultVariant.id) return 1
+        .sort((left, right) => {
+          if (left.id === defaultId) return -1
+          if (right.id === defaultId) return 1
           return compareText(left.name, right.name)
         })
     : [component]
@@ -1085,7 +1091,7 @@ async function describeComponentDetail(entry: CatalogComponent, checkpoint: () =
     width: variant.width,
     height: variant.height,
     ...(variant.variantProperties ? { properties: variant.variantProperties } : {}),
-    ...(variant.id === componentSet?.defaultVariant.id ? { default: true } : {})
+    ...(variant.id === defaultId ? { default: true } : {})
   }))
   checkpoint()
   const anatomy = await describeComponentAnatomy(component)
@@ -1343,86 +1349,100 @@ function orderEntries(entries: CatalogEntry[]): CatalogEntry[] {
   ]
 }
 
-function buildCompactResult(
-  catalogId: string,
-  entries: CatalogEntry[],
-  warnings: string[],
-  cursor = 0
-): DesignSystemResourcesResult {
-  const selected: Array<{ kind: CatalogEntry['kind']; compact: ReturnType<typeof compactEntry> }> =
-    []
-  const remainingCounts = new Map<CatalogEntry['kind'], number>()
-  for (let index = cursor; index < entries.length; index += 1) {
-    const kind = entries[index]!.kind
-    remainingCounts.set(kind, (remainingCounts.get(kind) ?? 0) + 1)
+const catalogFields = {
+  component: 'components',
+  variable: 'variables',
+  collection: 'collections',
+  style: 'styles',
+  shader: 'shaders'
+} as const
+
+function countRemaining(positions: number[], cursor: number): number {
+  if (!cursor) return positions.length
+  let low = 0
+  let high = positions.length
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2)
+    if (positions[mid]! < cursor) low = mid + 1
+    else high = mid
   }
-  const build = (): DesignSystemResourcesResult => {
-    const result: DesignSystemResourcesResult = {
-      catalogId,
-      components: [],
-      variables: [],
-      collections: [],
-      styles: []
+  return positions.length - low
+}
+
+function buildCompactResult(catalog: DesignSystemCatalog, cursor = 0): DesignSystemResourcesResult {
+  const { id: catalogId, orderedEntries: entries, warnings } = catalog
+  const emptyPage = (): DesignSystemResourcesResult => ({
+    catalogId,
+    components: [],
+    variables: [],
+    collections: [],
+    styles: []
+  })
+  const result = emptyPage()
+  const shaders: DesignSystemCatalogShader[] = []
+  const groups = { ...result, shaders }
+
+  function omittedAt(index: number) {
+    const omitted: Record<string, number> = {}
+    for (const kind of Object.keys(catalogFields) as CatalogDisplayKind[]) {
+      const count = countRemaining(catalog.positions.get(kind) ?? [], index)
+      if (count) omitted[catalogFields[kind]] = count
     }
-    const shaders: DesignSystemCatalogShader[] = []
-    for (const { kind, compact } of selected) {
-      if (!compact) continue
-      if (kind === 'component') {
-        result.components.push(compact as DesignSystemCatalogComponent)
-      } else if (kind === 'variable') {
-        result.variables.push(compact as DesignSystemCatalogVariable)
-      } else if (kind === 'collection') {
-        result.collections.push(compact as DesignSystemCatalogCollection)
-      } else if (kind === 'style') {
-        result.styles.push(compact as DesignSystemCatalogStyle)
-      } else if (kind === 'shader') {
-        shaders.push(compact as DesignSystemCatalogShader)
+    return omitted
+  }
+  const metadata = (next: number) => ({
+    ...(next < entries.length ? { nextCursor: next, omitted: omittedAt(next) } : {}),
+    ...(warnings.length ? { warnings } : {})
+  })
+
+  // Reserve the largest possible envelope. Counts only shrink and the cursor
+  // never exceeds the catalog length. Measure the exact envelope near the limit.
+  const reserved = utf8Bytes({
+    ...emptyPage(),
+    shaders: [],
+    nextCursor: entries.length,
+    omitted: omittedAt(cursor),
+    warnings
+  })
+  let itemBytes = 0
+  let next = cursor
+  for (; next < entries.length; next++) {
+    const entry = entries[next]!
+    if (entry.kind === 'mode') continue
+    const field = catalogFields[entry.kind]
+    const group: ReturnType<typeof compactEntry>[] = groups[field]
+    const item = compactEntry(entry)
+    // Each non-first element contributes one comma inside its own JSON array.
+    itemBytes += utf8Bytes(item) + (group.length ? 1 : 0)
+    if (itemBytes + reserved > TARGET_BYTES) {
+      const envelope = {
+        ...emptyPage(),
+        ...(shaders.length || field === 'shaders' ? { shaders: [] } : {}),
+        ...metadata(next + 1)
+      }
+      if (itemBytes + utf8Bytes(envelope) > TARGET_BYTES) {
+        // A single verbose entry still gets the full delivery budget below.
+        if (next === cursor) {
+          group.push(item)
+          next++
+        }
+        break
       }
     }
-    if (shaders.length) result.shaders = shaders
-    const nextCursor = cursor + selected.length
-    const counts: Record<string, number> = Object.fromEntries(
-      (
-        [
-          ['components', 'component'],
-          ['variables', 'variable'],
-          ['collections', 'collection'],
-          ['styles', 'style'],
-          ['shaders', 'shader']
-        ] as const
-      )
-        .map(([label, kind]) => [label, remainingCounts.get(kind) ?? 0])
-        .filter(([, count]) => count)
-    )
-    if (nextCursor < entries.length) result.nextCursor = nextCursor
-    if (Object.keys(counts).length) result.omitted = counts
-    if (warnings.length) result.warnings = warnings
-    return result
+    group.push(item)
   }
-
-  for (let index = cursor; index < entries.length; index += 1) {
-    const candidate = entries[index]!
-    selected.push({ kind: candidate.kind, compact: compactEntry(candidate) })
-    remainingCounts.set(candidate.kind, remainingCounts.get(candidate.kind)! - 1)
-    if (utf8Bytes(build()) <= TARGET_BYTES) continue
-    if (selected.length > 1) {
-      selected.pop()
-      remainingCounts.set(candidate.kind, remainingCounts.get(candidate.kind)! + 1)
-    }
-    break
-  }
-  return boundCompactResult(build())
+  if (shaders.length) result.shaders = shaders
+  return boundCompactResult(Object.assign(result, metadata(next)))
 }
 
 function continueCatalog(
   catalog: DesignSystemCatalog,
   cursor: number
 ): DesignSystemResourcesResult {
-  const { id: catalogId } = catalog
   if (cursor >= catalog.orderedEntries.length) {
-    throw new Error(`Unknown design-system cursor ${cursor} in catalog ${catalogId}`)
+    throw new Error(`Unknown design-system cursor ${cursor} in catalog ${catalog.id}`)
   }
-  return buildCompactResult(catalogId, catalog.orderedEntries, catalog.warnings, cursor)
+  return buildCompactResult(catalog, cursor)
 }
 
 async function createCatalog(
@@ -1464,7 +1484,7 @@ async function createCatalog(
   const orderedStyles = sortByName(styles.map(describeStyle))
   const orderedShaders = sortByName(shaders)
   const entries: CatalogEntry[] = []
-  const componentTags = new Set<string>()
+  const componentTags = new Map<string, number>()
   for (const [index, family] of orderedComponents.entries()) {
     const component = family.item
     const baseTag = toIdentifier(
@@ -1472,7 +1492,8 @@ async function createCatalog(
       `Component${index + 1}`,
       true
     )
-    if (/^(div|span|br)$/i.test(baseTag)) componentTags.add(baseTag)
+    if (/^(div|span|br)$/i.test(baseTag) && !componentTags.has(baseTag))
+      componentTags.set(baseTag, 2)
     const tag = uniqueName(baseTag, componentTags)
     entries.push({
       kind: 'component',
@@ -1565,7 +1586,7 @@ async function createCatalog(
     orderedRefs: orderEntries(entries).map((entry) => entry.ref),
     warnings
   })
-  return buildCompactResult(catalog.id, catalog.orderedEntries, warnings)
+  return buildCompactResult(catalog)
 }
 
 const pendingCatalogs = new Map<

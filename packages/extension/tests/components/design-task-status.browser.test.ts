@@ -106,6 +106,12 @@ function overlayVisible() {
   return !!overlay && getComputedStyle(overlay).display !== 'none'
 }
 
+function toolbarPosition() {
+  const bar = document.querySelector('.tp-design-feedback')!.getBoundingClientRect()
+  const clip = document.querySelector('.tp-design-overlay')!.getBoundingClientRect()
+  return { x: bar.left - clip.left, y: bar.top - clip.top }
+}
+
 function toolbarVisible() {
   if (!overlayVisible()) return false
   const bar = document.querySelector<HTMLElement>('.tp-design-feedback')
@@ -497,21 +503,21 @@ describe('design task status and canvas overlay', () => {
     const saved = JSON.parse(window.sessionStorage.getItem('tempad-dev:design-status-position')!)
     expect(saved.x).toBeCloseTo(-40, 1)
     expect(saved.y).toBeCloseTo(50, 1)
-    const moved = { left: bar.style.left, top: bar.style.top }
+    const moved = toolbarPosition()
     for (const status of ['completed', 'active'] as const) {
       f.task.value = { ...f.initial, status, epoch: status === 'active' ? 1 : 0 }
       await nextTick()
       expect(toolbarVisible()).toBe(true)
-      expect({ left: bar.style.left, top: bar.style.top }).toEqual(moved)
+      expect(toolbarPosition()).toEqual(moved)
       expect(f.done).not.toHaveBeenCalled()
     }
     f.api.viewport.zoom = 1
     f.api.viewport.bounds.x = 0
     f.api.viewport.bounds.y = 0
-    await expect.poll(() => parseFloat(bar.style.left)).toBeCloseTo(-20, 1)
-    expect(bar.style.top).toBe('26px')
+    await expect.poll(() => toolbarPosition().x).toBeCloseTo(-20, 1)
+    expect(toolbarPosition().y).toBe(26)
     f.node.absoluteBoundingBox.x = 80
-    await expect.poll(() => parseFloat(bar.style.left)).toBeCloseTo(40, 1)
+    await expect.poll(() => toolbarPosition().x).toBeCloseTo(40, 1)
     unmountAll()
     const reopened = fixture()
     reopened.anchor.value = reopened.node as unknown as SceneNode
@@ -521,17 +527,9 @@ describe('design task status and canvas overlay', () => {
       target: { ...reopened.initial.target, sessionId: 'before-refresh' }
     }
     reopened.restored.value = true
-    await expect
-      .poll(() =>
-        parseFloat(document.querySelector<HTMLElement>('.tp-design-feedback')!.style.left)
-      )
-      .toBeCloseTo(160, 1)
-    expect(document.querySelector<HTMLElement>('.tp-design-feedback')?.style.top).toBe('216px')
+    await expect.poll(toolbarPosition).toEqual(moved)
     reopened.task.value = { ...reopened.initial, taskId: 'task-b' }
-    await expect
-      .poll(() => document.querySelector<HTMLElement>('.tp-design-feedback')?.style.left)
-      .toBe('240px')
-    expect(document.querySelector<HTMLElement>('.tp-design-feedback')?.style.top).toBe('116px')
+    await expect.poll(toolbarPosition).toEqual({ x: 240, y: 116 })
   })
 
   it.each(['capture transferred', 'release intercepted', 'Escape', 'pointercancel'] as const)(
@@ -606,19 +604,17 @@ describe('design task status and canvas overlay', () => {
     await expect.poll(toolbarVisible).toBe(true)
     const bar = document.querySelector<HTMLElement>('.tp-design-feedback')!
     bar.getAnimations().forEach((animation) => animation.finish())
-    expect(bar.style.left).toBe('160px')
-    expect(bar.style.top).toBe('216px')
+    expect(toolbarPosition()).toEqual({ x: 160, y: 216 })
     expect(bar.hasAttribute('tabindex')).toBe(false)
     expect(bar.hasAttribute('data-tooltip')).toBe(false)
     const label = bar.querySelector<HTMLElement>('.tp-design-anchor-label')!
     await userEvent.dblClick(label)
     expect(document.activeElement).not.toBe(bar)
     expect(bar.hasAttribute('data-tooltip')).toBe(false)
-    expect(bar.style.left).toBe('240px')
-    expect(bar.style.top).toBe('116px')
+    expect(toolbarPosition()).toEqual({ x: 240, y: 116 })
     await page.getByRole('button', { name: 'Stop design task', exact: true }).click()
     expect(f.stop).toHaveBeenCalledOnce()
-    expect(bar.style.left).toBe('240px')
+    expect(toolbarPosition()).toEqual({ x: 240, y: 116 })
     expect(f.api.viewport.scrollAndZoomIntoView).not.toHaveBeenCalled()
   })
 
@@ -631,8 +627,7 @@ describe('design task status and canvas overlay', () => {
     bar.getAnimations().forEach((animation) => animation.finish())
     f.api.viewport.bounds.x = 40
     f.api.viewport.bounds.y = 25
-    await expect.poll(() => bar.style.left).toBe('-40px')
-    expect(bar.style.top).toBe('-34px')
+    await expect.poll(toolbarPosition).toEqual({ x: -40, y: -34 })
     expect(toolbarVisible()).toBe(true)
     expect(bar.getBoundingClientRect().width).toBe(360)
     expect(bar.contains(document.elementFromPoint(60, 30))).toBe(false)
@@ -640,13 +635,12 @@ describe('design task status and canvas overlay', () => {
     await expect
       .poll(() => document.querySelector('.tp-design-overlay')!.getBoundingClientRect().width)
       .toBe(200)
-    expect(bar.style.left).toBe('-40px')
-    expect(bar.style.top).toBe('-34px')
+    expect(toolbarPosition()).toEqual({ x: -40, y: -34 })
     expect(bar.getBoundingClientRect().width).toBe(360)
     expect(bar.contains(document.elementFromPoint(300, 30))).toBe(false)
     f.api.viewport.bounds.y = 50
     await expect.poll(toolbarVisible).toBe(false)
-    expect(bar.style.top).toBe('-84px')
+    expect(toolbarPosition()).toEqual({ x: -40, y: -84 })
     expect(getComputedStyle(bar).display).not.toBe('none')
   })
 
@@ -734,8 +728,7 @@ describe('design task status and canvas overlay', () => {
     await expect.poll(overlayVisible).toBe(true)
     const bar = document.querySelector<HTMLElement>('.tp-design-feedback')!
     bar.getAnimations().forEach((animation) => animation.finish())
-    expect(bar.style.left).toBe('0px')
-    expect(bar.style.top).toBe('-64px')
+    expect(toolbarPosition()).toEqual({ x: 0, y: -64 })
     expect(toolbarVisible()).toBe(false)
     expect(f.panel.querySelector<HTMLButtonElement>('.tp-design-locate')!.disabled).toBe(false)
   })

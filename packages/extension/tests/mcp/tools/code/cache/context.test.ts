@@ -133,6 +133,34 @@ describe('code cache context', () => {
     expect(readTransform).toHaveBeenCalledOnce()
   })
 
+  it('caches negative and missing native values for the duration of a request', () => {
+    const mask = vi.fn(() => false)
+    const constraints = vi.fn(() => null)
+    const node = {
+      id: 'first',
+      type: 'FRAME',
+      get isMask() {
+        return mask()
+      },
+      get constraints() {
+        return constraints()
+      }
+    } as unknown as SceneNode
+    const ctx = createGetCodeCacheContext()
+    const first = getNodeSemanticsCached(node, ctx)
+    expect(mask).not.toHaveBeenCalled()
+    expect(constraints).not.toHaveBeenCalled()
+    for (let i = 0; i < 2; i++) {
+      expect(first.isMask).toBe(false)
+      expect(first.geometry.constraints).toBeNull()
+    }
+    expect(mask).toHaveBeenCalledOnce()
+    expect(constraints).toHaveBeenCalledOnce()
+    mask.mockReturnValue(true)
+    expect(getNodeSemanticsCached(node, ctx).isMask).toBe(false)
+    expect(getNodeSemanticsCached(node, createGetCodeCacheContext()).isMask).toBe(true)
+  })
+
   it('reuses text range bindings between candidate scanning and style formatting within one call', () => {
     vi.stubGlobal('__DEV__', false)
     const getRangeBoundVariable = vi.fn(

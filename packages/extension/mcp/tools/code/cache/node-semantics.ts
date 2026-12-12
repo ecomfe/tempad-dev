@@ -18,27 +18,38 @@ export function getNodeSemanticsCached(
 
   if (ctx.metrics) ctx.metrics.nodeSemanticMisses += 1
 
-  let paint: NodeSemanticSnapshot['paint'] | undefined
-  let layout: NodeSemanticSnapshot['layout'] | undefined
-  let geometry: NodeSemanticSnapshot['geometry'] | undefined
-  let isMask: boolean | undefined
-  const snapshot: NodeSemanticSnapshot = {
-    get paint() {
-      return (paint ??= readPaintSemantics(node))
-    },
-    get layout() {
-      return (layout ??= readLayoutSemantics(node))
-    },
-    get geometry() {
-      return (geometry ??= readGeometrySemantics(node))
-    },
-    get isMask() {
-      return (isMask ??= 'isMask' in node && node.isMask === true)
-    }
-  }
-
+  const snapshot = new CachedNodeSemantics(node)
   ctx.nodeSemantics.set(id, snapshot)
   return snapshot
+}
+
+// Share accessors across the tree without eagerly reading native properties.
+class CachedNodeSemantics implements NodeSemanticSnapshot {
+  readonly #node: SceneNode
+  #paint?: NodeSemanticSnapshot['paint']
+  #layout?: NodeSemanticSnapshot['layout']
+  #geometry?: CachedGeometry
+  #isMask?: boolean
+
+  constructor(node: SceneNode) {
+    this.#node = node
+  }
+
+  get paint() {
+    return (this.#paint ??= readPaintSemantics(this.#node))
+  }
+
+  get layout() {
+    return (this.#layout ??= readLayoutSemantics(this.#node))
+  }
+
+  get geometry() {
+    return (this.#geometry ??= new CachedGeometry(this.#node))
+  }
+
+  get isMask() {
+    return (this.#isMask ??= 'isMask' in this.#node && this.#node.isMask === true)
+  }
 }
 
 function readPaintSemantics(node: SceneNode): NodeSemanticSnapshot['paint'] {
@@ -75,19 +86,26 @@ function readLayoutSemantics(node: SceneNode): NodeSemanticSnapshot['layout'] {
   }
 }
 
-function readGeometrySemantics(node: SceneNode): NodeSemanticSnapshot['geometry'] {
-  let relativeTransform: Transform | null | undefined
-  let constraints: Constraints | null | undefined
-  return {
-    threeD: readFigma3d(node),
-    get relativeTransform() {
-      if (relativeTransform === undefined) relativeTransform = readRelativeTransform(node)
-      return relativeTransform
-    },
-    get constraints() {
-      if (constraints === undefined) constraints = readConstraints(node)
-      return constraints
-    }
+class CachedGeometry {
+  readonly #node: SceneNode
+  readonly threeD: NodeSemanticSnapshot['geometry']['threeD']
+  #relativeTransform?: Transform | null
+  #constraints?: Constraints | null
+
+  constructor(node: SceneNode) {
+    this.#node = node
+    this.threeD = readFigma3d(node)
+  }
+
+  get relativeTransform() {
+    if (this.#relativeTransform === undefined)
+      this.#relativeTransform = readRelativeTransform(this.#node)
+    return this.#relativeTransform
+  }
+
+  get constraints() {
+    if (this.#constraints === undefined) this.#constraints = readConstraints(this.#node)
+    return this.#constraints
   }
 }
 

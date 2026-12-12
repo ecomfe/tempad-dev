@@ -19,7 +19,8 @@ let frameId: number | undefined
 let idleTimer: ReturnType<typeof setTimeout> | undefined
 let currentFrame: CanvasOverlayFrame | null = null
 let activeUntil = 0
-let tooltipElements: HTMLElement[] | undefined
+const tooltipSelector = '[role="tooltip"]'
+let tooltipElements: Set<Element> | undefined
 let tooltipObserver: MutationObserver | undefined
 const ACTIVITY_EVENTS = [
   'pointerdown',
@@ -59,6 +60,44 @@ function onVisibilityChange() {
   }
 }
 
+function updateTooltips(records: MutationRecord[]) {
+  if (!tooltipElements) return
+  for (const record of records) {
+    if (record.type === 'attributes') {
+      const element = record.target as Element
+      if (element.matches(tooltipSelector)) tooltipElements.add(element)
+      else tooltipElements.delete(element)
+      continue
+    }
+    for (const node of record.addedNodes) {
+      if (!(node instanceof Element)) continue
+      if (node.matches(tooltipSelector)) tooltipElements.add(node)
+      if (node.firstElementChild) {
+        for (const tooltip of node.querySelectorAll(tooltipSelector)) tooltipElements.add(tooltip)
+      }
+    }
+  }
+  // Test final membership after the whole batch, including removals and moves.
+  for (const tooltip of tooltipElements) {
+    if (!document.contains(tooltip)) tooltipElements.delete(tooltip)
+  }
+}
+
+function readTooltips(): Rect[] {
+  tooltipElements ??= new Set(document.querySelectorAll(tooltipSelector))
+  const rects: Rect[] = []
+  for (const element of tooltipElements) {
+    if (
+      element.closest('tempad') ||
+      !element.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+    )
+      continue
+    const { left, top, width, height } = element.getBoundingClientRect()
+    rects.push({ x: left, y: top, width, height })
+  }
+  return rects
+}
+
 function readFrame(): CanvasOverlayFrame | null {
   try {
     const canvas = getCanvas()
@@ -76,18 +115,7 @@ function readFrame(): CanvasOverlayFrame | null {
       pageId: page.id,
       fileKey: readFigmaFileKey(api),
       selectedNode: selection.length === 1 ? selection[0]! : null,
-      tooltips: (tooltipElements ??= [
-        ...document.querySelectorAll<HTMLElement>('[role="tooltip"]')
-      ])
-        .filter(
-          (element) =>
-            !element.closest('tempad') &&
-            element.checkVisibility({ opacityProperty: true, visibilityProperty: true })
-        )
-        .map((element) => {
-          const bounds = element.getBoundingClientRect()
-          return { x: bounds.left, y: bounds.top, width: bounds.width, height: bounds.height }
-        })
+      tooltips: readTooltips()
     }
   } catch {
     return null
@@ -119,9 +147,7 @@ export function observeCanvasOverlay(
   const firstObserver = !observers.size
   if (firstObserver) {
     // Cache membership only: visibility and geometry can change without DOM mutations.
-    tooltipObserver = new MutationObserver(() => {
-      tooltipElements = undefined
-    })
+    tooltipObserver = new MutationObserver(updateTooltips)
     tooltipObserver.observe(document, {
       subtree: true,
       childList: true,
@@ -169,10 +195,7 @@ export function projectCanvasAnchor(anchor: Rect, bounds: Rect, zoom: number): R
 }
 
 /** Leave the selected frame's upper-right action area to Figma's native controls. */
-export function selectionActionBounds(frame: CanvasOverlayFrame): Rect | null {
-  const node = frame.selectedNode
-  if (!node || node.removed || !node.absoluteBoundingBox) return null
-  const rect = projectCanvasAnchor(node.absoluteBoundingBox, frame.bounds, frame.zoom)
+export function selectionActionBounds(rect: Rect | null): Rect | null {
   return rect ? { x: rect.x + rect.width + 4, y: rect.y + 4, width: 24, height: 24 } : null
 }
 
@@ -182,6 +205,17 @@ export function canvasRectsOverlap(a: Rect, b: Rect): boolean {
 
 /** The convex envelope keeps diagonal travel between a selection and its controls reachable. */
 export function canvasHoverContains(point: { x: number; y: number }, areas: Rect[]): boolean {
+  if (areas.length === 1) {
+    const { x, y, width, height } = areas[0]!
+    return (
+      width > 0 &&
+      height > 0 &&
+      point.x >= x &&
+      point.x <= x + width &&
+      point.y >= y &&
+      point.y <= y + height
+    )
+  }
   const points = areas
     .flatMap(({ x, y, width, height }) => [
       { x, y },

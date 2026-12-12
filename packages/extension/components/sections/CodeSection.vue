@@ -55,7 +55,6 @@ async function updateCode() {
   const retainCode = node !== null && input === contentInput && selection.value.length === 1
   clearTimeout(loadingTimer)
   showLoading.value = false
-  loadingHeight.value = content.value?.getBoundingClientRect().height ?? 0
   loading.value = false
   if (!retainCode) {
     contentInput = null
@@ -67,6 +66,7 @@ async function updateCode() {
 
   if (node == null || selection.value.length > 1) return
   if (!retainCode) {
+    loadingHeight.value = content.value?.getBoundingClientRect().height ?? 0
     loading.value = true
     loadingTimer = setTimeout(() => (showLoading.value = true), 150)
   }

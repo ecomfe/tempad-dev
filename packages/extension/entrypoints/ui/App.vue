@@ -12,14 +12,8 @@ import CodeSection from '@/components/sections/CodeSection.vue'
 import ErrorSection from '@/components/sections/ErrorSection.vue'
 import MetaSection from '@/components/sections/MetaSection.vue'
 import PrefSection from '@/components/sections/PrefSection.vue'
-import {
-  syncSelection,
-  useFigmaAvailability,
-  useKeyLock,
-  useMcp,
-  useSelection
-} from '@/composables'
-import { layoutReady, options, runtimeMode, selection } from '@/ui/state'
+import { useFigmaAvailability, useKeyLock, useMcp, useSelection } from '@/composables'
+import { layoutReady, options, runtimeMode } from '@/ui/state'
 import { getCanvas } from '@/utils'
 
 useSelection()
@@ -140,16 +134,6 @@ useTimeoutFn(() => {
 }, 3000)
 
 const showHint = computed(() => (idle.value || initialLock.value) && lowVisibility.value)
-
-watch(layoutReady, (ready) => {
-  if (ready) {
-    syncSelection()
-    return
-  }
-  if (selection.value.length) {
-    selection.value = []
-  }
-})
 
 function activateMcp() {
   if (needsLocalHostPermission.value) {

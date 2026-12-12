@@ -107,8 +107,12 @@ it('updates code after a layer click when Figma accepts subscriptions but emits 
 
 it('ignores unrelated changes and no-op interactions when native events are available', async () => {
   const { page, api, canvas } = fixture()
+  const selected = page.selection
+  const readSelection = vi.fn(() => selected)
+  Object.defineProperty(page, 'selection', { get: readSelection })
   const host = mount(View)
   await expect.poll(() => host.textContent).toContain('width: 100px')
+  expect(readSelection).toHaveBeenCalledOnce()
   const code = host.querySelector('.tp-code-code')
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   for (const origin of ['LOCAL', 'REMOTE']) {
@@ -128,11 +132,14 @@ it('ignores unrelated changes and no-op interactions when native events are avai
   api.emit('stylechange', { styleChanges: [{ id: 'unrelated-style' }] })
   await vi.advanceTimersByTimeAsync(120)
   for (let index = 0; index < 3; index++) {
+    readSelection.mockClear()
     canvas.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     canvas.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }))
     window.dispatchEvent(new KeyboardEvent('keyup', { key: 'a' }))
     api.emit('selectionchange')
+    expect(readSelection).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(120)
+    expect(readSelection).toHaveBeenCalledOnce()
   }
   expect(generateCodeBlocksForNode).toHaveBeenCalledOnce()
   expect(host.querySelector('.tp-code-code')).toBe(code)
@@ -355,6 +362,18 @@ it('refreshes actual editor input without native node events while ignoring TemP
   editor.dispatchEvent(new Event('input', { bubbles: true }))
   await vi.advanceTimersByTimeAsync(150)
   expect(host.textContent).toContain('width: 400px')
+})
+
+it('keeps style dependencies on frames wider than the argument limit', async () => {
+  const { node, api } = fixture()
+  Object.assign(node, {
+    children: Array(150_000).fill({ id: 'sibling' }).concat({ id: 'last', fillStyleId: 'ink' })
+  })
+  const host = mount(View)
+  await expect.poll(() => host.textContent).toContain('width: 100px')
+  node.width = 200
+  api.emit('stylechange', { styleChanges: [{ id: 'ink' }] })
+  await expect.poll(() => host.textContent).toContain('width: 200px')
 })
 
 it('does not traverse hidden code dependencies for a multiple selection', async () => {

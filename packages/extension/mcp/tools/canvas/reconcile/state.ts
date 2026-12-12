@@ -106,18 +106,19 @@ export function moveIntoParent<Child extends BaseNode>(
   state: ApplyState
 ): void {
   const sameParent = node.parent?.id === parent.id
-  if (sameParent && parent.children.indexOf(node) === index) return
+  if (sameParent && parent.children[index] === node) return
   const preceding = sameParent ? [] : parent.children.slice(0, index)
   parent.insertChild(index, node)
   // Moving out of a Group can remove that Group (and empty ancestor Groups)
   // from this parent, shifting the requested insertion slot.
   const expectedIndex = index - preceding.filter((sibling) => sibling.removed).length
-  let currentIndex = parent.children.indexOf(node)
-  if ((sameParent || expectedIndex !== index) && currentIndex !== expectedIndex) {
+  let children = parent.children
+  if ((sameParent || expectedIndex !== index) && children[expectedIndex] !== node) {
+    const currentIndex = children.indexOf(node)
     parent.insertChild(currentIndex < expectedIndex ? expectedIndex + 1 : expectedIndex, node)
-    currentIndex = parent.children.indexOf(node)
+    children = parent.children
   }
-  if (currentIndex !== expectedIndex) {
+  if (children[expectedIndex] !== node) {
     specError(`Node "${node.id}" could not be placed at child index ${expectedIndex}.`)
   }
   markMutation(state, node)

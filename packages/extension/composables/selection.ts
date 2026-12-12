@@ -18,16 +18,15 @@ function isSameSelection(next: readonly SceneNode[], current: readonly SceneNode
 function readPageSelection(api: PluginAPI | undefined) {
   try {
     const page = api?.currentPage
-    return page ? { page, nodes: page.selection } : undefined
+    return { api, page, nodes: page?.selection }
   } catch {
-    return undefined
+    return { api, page: undefined, nodes: undefined }
   }
 }
 
-export function syncSelection(refreshContent = true) {
-  const api = window.figma
-  const snapshot = readPageSelection(api)
-  if (!snapshot) {
+export function syncSelection(refreshContent = true, snapshot = readPageSelection(window.figma)) {
+  const { api, nodes: next } = snapshot
+  if (!api || !next) {
     selectionFileKey = null
     if (selection.value.length) {
       selection.value = []
@@ -35,7 +34,6 @@ export function syncSelection(refreshContent = true) {
     return
   }
   const fileKey = readFigmaFileKey(api)
-  const next = snapshot.nodes
   // Node IDs are file-local. Keep same-file wrappers stable, but never retain a
   // previous document's node (and its resources) when the selected IDs coincide.
   const changed = selectionFileKey !== fileKey || !isSameSelection(next, selection.value)
@@ -109,29 +107,35 @@ export function useSelection() {
     }
     while (pending.length) {
       const node = pending.pop()!
-      if (visited.has(node.id)) continue
-      visited.add(node.id)
-      relevantNodes.add(node.id)
+      const id = node.id
+      if (visited.has(id)) continue
+      visited.add(id)
+      relevantNodes.add(id)
       try {
-        if ('children' in node) pending.push(...node.children)
+        if ('children' in node) {
+          for (const child of node.children) pending.push(child)
+        }
+        let mixed: ('textStyleId' | 'fillStyleId')[] | undefined
         for (const field of [
+          'textStyleId',
           'fillStyleId',
           'strokeStyleId',
           'effectStyleId',
-          'gridStyleId',
-          'textStyleId'
+          'gridStyleId'
         ] as const) {
           const styleId: unknown = Reflect.get(node, field)
           if (typeof styleId === 'string') relevantStyles.add(styleId)
+          else if (
+            typeof styleId === 'symbol' &&
+            (field === 'textStyleId' || field === 'fillStyleId')
+          ) {
+            mixed ??= []
+            mixed.push(field)
+          }
         }
-        if (node.type === 'TEXT') {
-          const fields = (['textStyleId', 'fillStyleId'] as const).filter(
-            (field) => typeof node[field] === 'symbol'
-          )
-          if (fields.length) {
-            for (const segment of node.getStyledTextSegments(fields)) {
-              for (const field of fields) relevantStyles.add(segment[field])
-            }
+        if (mixed && node.type === 'TEXT') {
+          for (const segment of node.getStyledTextSegments(mixed)) {
+            for (const field of mixed) relevantStyles.add(segment[field])
           }
         }
         addDefinition(node)
@@ -229,9 +233,7 @@ export function useSelection() {
     }
   }
 
-  function syncNativeListeners() {
-    const api = layoutReady.value && runtimeMode.value === 'standard' ? window.figma : undefined
-    const page = readPageSelection(api)?.page
+  function syncNativeListeners(api: PluginAPI | undefined, page: PageNode | undefined) {
     if (api === observedApi && page === observedPage) return false
     removeNativeListeners()
     observedApi = api
@@ -254,6 +256,12 @@ export function useSelection() {
     return true
   }
 
+  function refresh(refreshContent = true) {
+    const snapshot = readPageSelection(window.figma)
+    const changedPage = syncNativeListeners(snapshot.api, snapshot.page)
+    syncSelection(refreshContent || changedPage, snapshot)
+  }
+
   function scheduleRefresh(refreshContent = false) {
     clearTimeout(refreshTimer)
     if (disposed || !layoutReady.value || runtimeMode.value !== 'standard' || !isWindowActive.value)
@@ -261,8 +269,7 @@ export function useSelection() {
     contentChanged ||= refreshContent
     // Read after Figma's event handlers and coalesce drag, typing and native batches.
     refreshTimer = setTimeout(() => {
-      const changedPage = syncNativeListeners()
-      syncSelection(contentChanged || changedPage)
+      refresh(contentChanged)
       contentChanged = false
     }, 100)
   }
@@ -271,7 +278,6 @@ export function useSelection() {
     const target = event.target as Element | null
     if (target?.closest?.('tempad')) return
     if ('key' in event && /^(Alt|Control|Meta|Shift| )$/.test(String(event.key))) return
-    syncNativeListeners()
     // Variable edits do not have a dedicated native event. Keep actual editor
     // input as a fallback without regenerating on ordinary canvas clicks.
     const edited =
@@ -302,8 +308,7 @@ export function useSelection() {
     (ready) => {
       if (ready) {
         syncTargets()
-        syncNativeListeners()
-        if (runtimeMode.value === 'standard') syncSelection()
+        if (runtimeMode.value === 'standard') refresh()
         return
       }
       clearTimeout(refreshTimer)
@@ -321,10 +326,8 @@ export function useSelection() {
   watch([runtimeMode, isWindowActive], ([mode, active]) => {
     clearTimeout(refreshTimer)
     contentChanged = false
-    syncNativeListeners()
-    if (mode !== 'standard') return
-    if (!layoutReady.value) return
-    if (active) syncSelection()
+    if (mode !== 'standard' || !layoutReady.value) removeNativeListeners()
+    else if (active) refresh()
   })
 
   watch([selection, selectionRevision], trackSelection, { immediate: true })

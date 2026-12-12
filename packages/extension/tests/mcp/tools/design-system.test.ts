@@ -299,6 +299,25 @@ describe('mcp/tools/design-system', () => {
     ).toMatchObject({ authoringKey: 'product/surface', codeSyntax: { WEB: 'var(--surface)' } })
   })
 
+  it('keeps generated suffixes distinct from native names including reserved tags', async () => {
+    stubFigma({
+      components: ['Button', 'Button', 'Button', 'Button2', 'Button2', 'Div', 'Div', 'Div2'].map(
+        (name, index) => component(String(index), name)
+      )
+    })
+    const result = await handleGetDesignSystem()
+    expect(result.components.map(({ tag }) => tag)).toEqual([
+      'Button',
+      'Button2',
+      'Button3',
+      'Button22',
+      'Button23',
+      'Div2',
+      'Div3',
+      'Div22'
+    ])
+  })
+
   it('returns one custom tag per component family', async () => {
     const set = {
       id: 'set:button',
@@ -1125,6 +1144,40 @@ describe('mcp/tools/design-system', () => {
       })
       expect(new TextEncoder().encode(JSON.stringify(result)).length).toBeLessThanOrEqual(16 * 1024)
     }
+  })
+
+  it('packs the exact byte boundary including cursors, counts, commas and the first shader', async () => {
+    stubFigma()
+    const warnings = ['界🙂"\\\n']
+    const entries = Array.from({ length: 13 }, (_, index) => ({
+      kind: 'shader' as const,
+      id: String(index),
+      ref: `h${index}`,
+      shaderType: 'effect' as const,
+      name: 's',
+      definition: {}
+    }))
+    const catalog = registerDesignSystemCatalog(entries, { warnings })
+    const expected = {
+      catalogId: catalog.id,
+      components: [],
+      variables: [],
+      collections: [],
+      styles: [],
+      shaders: entries.slice(8, 10).map(({ ref, name }) => ({ ref, name, type: 'effect' })),
+      nextCursor: 10,
+      omitted: { shaders: 3 },
+      warnings
+    }
+    const padding = 16 * 1024 - new TextEncoder().encode(JSON.stringify(expected)).length
+    entries[8]!.name += 'x'.repeat(padding)
+    expected.shaders[0]!.name = entries[8]!.name
+    expect(await handleGetDesignSystem({ catalogId: catalog.id, cursor: 8 })).toEqual(expected)
+    entries[8]!.name += 'x'
+    expect(await handleGetDesignSystem({ catalogId: catalog.id, cursor: 8 })).toMatchObject({
+      nextCursor: 9,
+      omitted: { shaders: 4 }
+    })
   })
 
   it('keeps an oversized first catalog entry reachable and continues after it', async () => {

@@ -450,12 +450,13 @@ export async function verifyAppliedNode(
       spec.figma.svg.assetKey,
       spec.figma.svg.color
     )
-    const owned = node.children.filter(isOwnedSvgChild)
-    const unexpected = node.children.filter((child) => !isOwnedSvgChild(child))
+    const children = node.children
+    const child = children[0]
     if (
       !asset ||
-      owned.length !== 1 ||
-      unexpected.length ||
+      children.length !== 1 ||
+      !child ||
+      !isOwnedSvgChild(child) ||
       node.getSharedPluginData(CANVAS_KEY_NAMESPACE, CANVAS_SVG_DIGEST_NAME) !== asset.digest ||
       node.getSharedPluginData(CANVAS_KEY_NAMESPACE, CANVAS_SVG_POLICY_NAME) !==
         SVG_POLICY_VERSION ||
@@ -464,7 +465,6 @@ export async function verifyAppliedNode(
     ) {
       applyError(`Verification failed for "${spec.key}": SVG import state does not match.`)
     }
-    const child = owned[0]!
     if (
       child.x < -0.01 ||
       child.y < -0.01 ||
@@ -488,13 +488,16 @@ export async function verifyAppliedNode(
     if (!('children' in node)) {
       applyError(`Verification failed for "${spec.key}": desired children have no container.`)
     }
-    let previous = -1
+    // Unmanaged siblings may appear anywhere between the desired nodes.
+    const siblings = node.children
+    let cursor = 0
     for (const child of childNodes) {
-      const index = node.children.findIndex((candidate) => candidate.id === child.id)
-      if (index <= previous) {
+      const id = child.id
+      while (cursor < siblings.length && siblings[cursor]!.id !== id) cursor++
+      if (cursor === siblings.length) {
         applyError(`Verification failed for "${spec.key}": desired child order does not match.`)
       }
-      previous = index
+      cursor++
     }
   }
   let nodes = 1

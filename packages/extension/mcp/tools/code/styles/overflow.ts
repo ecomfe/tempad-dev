@@ -13,6 +13,10 @@ export function applyOverflowStyles(
   if (isVectorLikeNode(node)) return style
 
   const dir = getOverflowDirection(node)
+  if (dir === 'BOTH') {
+    style.overflow ||= 'auto'
+    return style
+  }
   const overflow = getChildOverflow(node, cache)
 
   // Explicit scrolling takes precedence over clipping on that axis.
@@ -22,8 +26,6 @@ export function applyOverflowStyles(
   } else if (dir === 'VERTICAL') {
     style['overflow-y'] ||= 'auto'
     if (overflow.x) style['overflow-x'] ||= 'hidden'
-  } else if (dir === 'BOTH') {
-    style.overflow ||= 'auto'
   } else if (overflow.x || overflow.y) {
     style.overflow ||= 'hidden'
   }
@@ -31,6 +33,20 @@ export function applyOverflowStyles(
 }
 
 type OverflowInfo = { x: boolean; y: boolean }
+
+// Each transformed edge contributes independently to an axis. The minimum
+// corner includes just the negative contributions, the maximum the positive.
+function axisMin(u: number, v: number, offset: number): number {
+  return Math.min(0, u) + Math.min(0, v) + offset
+}
+
+function axisMax(u: number, v: number, offset: number): number {
+  return Math.max(0, u) + Math.max(0, v) + offset
+}
+
+function axisOverflows(u: number, v: number, offset: number, size: number): boolean {
+  return axisMin(u, v, offset) < -0.5 || axisMax(u, v, offset) > size + 0.5
+}
 
 export function getChildOverflow(
   node: SceneNode,
@@ -66,17 +82,10 @@ export function computeChildOverflow(node: SceneNode, checkpoint?: () => void): 
       // child; only geometry work can stop until that choice is established.
       if (overflow.x && overflow.y) continue
       const [[a, c, x], [b, d, y]] = transform
-      for (const [u, v] of [
-        [0, 0],
-        [child.width, 0],
-        [0, child.height],
-        [child.width, child.height]
-      ]) {
-        const left = a * u + c * v + x
-        const top = b * u + d * v + y
-        overflow.x ||= left < -0.5 || left > width + 0.5
-        overflow.y ||= top < -0.5 || top > height + 0.5
-      }
+      const w = child.width
+      const h = child.height
+      overflow.x ||= axisOverflows(a * w, c * h, x, width)
+      overflow.y ||= axisOverflows(b * w, d * h, y, height)
     }
     checkpoint?.()
     return overflow
@@ -143,18 +152,11 @@ function getLayoutBounds(node: SceneNode): LayoutBounds | null {
     if ('width' in node && 'height' in node) {
       const width = node.width
       const height = node.height
-      const points = [
-        applyTransform(transform, 0, 0),
-        applyTransform(transform, width, 0),
-        applyTransform(transform, 0, height),
-        applyTransform(transform, width, height)
-      ]
-      const xs = points.map((p) => p[0])
-      const ys = points.map((p) => p[1])
-      const minX = Math.min(...xs)
-      const maxX = Math.max(...xs)
-      const minY = Math.min(...ys)
-      const maxY = Math.max(...ys)
+      const [[a, c, x], [b, d, y]] = transform
+      const minX = axisMin(a * width, c * height, x)
+      const maxX = axisMax(a * width, c * height, x)
+      const minY = axisMin(b * width, d * height, y)
+      const maxY = axisMax(b * width, d * height, y)
       return {
         x: toDecimalPlace(minX),
         y: toDecimalPlace(minY),
@@ -184,9 +186,4 @@ function getOverflowDirection(
 
 function hasClipsContent(node: SceneNode): boolean {
   return 'clipsContent' in node && node.clipsContent === true
-}
-
-function applyTransform(transform: Transform, x: number, y: number): [number, number] {
-  const [[a, c, e], [b, d, f]] = transform
-  return [a * x + c * y + e, b * x + d * y + f]
 }

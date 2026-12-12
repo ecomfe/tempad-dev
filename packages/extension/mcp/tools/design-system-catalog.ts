@@ -92,6 +92,7 @@ export type DesignSystemCatalog = {
   scope: CatalogScope
   entries: Map<string, CatalogEntry>
   orderedEntries: CatalogEntry[]
+  positions: Map<CatalogEntry['kind'], number[]>
   tags: Map<string, CatalogComponent>
   warnings: string[]
 }
@@ -163,6 +164,15 @@ export function registerDesignSystemCatalog(
   const id = `ds_${crypto.randomUUID()}`
   const components = entries.filter((entry) => entry.kind === 'component')
   const entriesByRef = new Map(entries.map((entry) => [entry.ref, entry]))
+  // A cursor can start anywhere, including at a position no previous page returned.
+  const positions = new Map<CatalogEntry['kind'], number[]>()
+  const orderedEntries = orderedRefs.map((ref, index) => {
+    const entry = entriesByRef.get(ref)!
+    const offsets = positions.get(entry.kind)
+    if (offsets) offsets.push(index)
+    else positions.set(entry.kind, [index])
+    return entry
+  })
   const catalog = {
     componentReferences: new Map(
       components
@@ -176,7 +186,8 @@ export function registerDesignSystemCatalog(
     id,
     scope: readCatalogScope(),
     entries: entriesByRef,
-    orderedEntries: orderedRefs.map((ref) => entriesByRef.get(ref)!),
+    orderedEntries,
+    positions,
     tags: new Map(components.map((entry) => [entry.tag, entry])),
     warnings: [...warnings]
   }

@@ -74,6 +74,7 @@ it('retains identical same-selection code and its text selection without loading
   await expect.poll(() => host.querySelector('.tp-section-enter-active')).toBeNull()
   const block = host.querySelector('.tp-code-code')!
   const code = block.querySelector('code')!
+  const measure = vi.spyOn(host.querySelector('.tp-code-content')!, 'getBoundingClientRect')
   const range = document.createRange()
   range.selectNodeContents(code)
   window.getSelection()!.removeAllRanges()
@@ -83,6 +84,7 @@ it('retains identical same-selection code and its text selection without loading
   selectionRevision.value++
   await nextTick()
   await vi.advanceTimersByTimeAsync(200)
+  expect(measure).not.toHaveBeenCalled()
   expect(host.querySelector('.tp-code-code')).toBe(block)
   expect(window.getSelection()!.toString()).toBe('unchanged-code')
   expect(host.querySelector('[role="status"]')?.textContent).toBe('')

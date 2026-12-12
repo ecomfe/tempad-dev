@@ -46,14 +46,21 @@ describe('mcp/code styles overflow', () => {
 
   it('reads each native relative transform only once while preserving rotated overflow', () => {
     let transformReads = 0
+    let sizeReads = 0
     const node = {
       width: 100,
       height: 100,
       children: [
         {
           visible: true,
-          width: 20,
-          height: 10,
+          get width() {
+            sizeReads++
+            return 20
+          },
+          get height() {
+            sizeReads++
+            return 10
+          },
           get relativeTransform() {
             transformReads++
             return [
@@ -66,6 +73,35 @@ describe('mcp/code styles overflow', () => {
     } as unknown as SceneNode
     expect(computeChildOverflow(node)).toEqual({ x: true, y: false })
     expect(transformReads).toBe(1)
+    expect(sizeReads).toBe(2)
+  })
+
+  it('matches the four corners for reflections, shears and the half-pixel boundary', () => {
+    for (const a of [-1, 0, 0.75]) {
+      for (const c of [-0.5, 0, 1]) {
+        for (const x of [-0.51, -0.5, 10, 50.5, 50.51, 100.5]) {
+          const child = {
+            visible: true,
+            width: 40,
+            height: 20,
+            relativeTransform: [
+              [a, c, x],
+              [-c, a, 100 - x]
+            ]
+          }
+          const node = { width: 100, height: 100, children: [child] } as unknown as SceneNode
+          const [horizontal, vertical] = child.relativeTransform.map(([u, v, offset]) =>
+            [0, 40].some((w) =>
+              [0, 20].some((h) => {
+                const point = u! * w + v! * h + offset!
+                return point < -0.5 || point > 100.5
+              })
+            )
+          )
+          expect(computeChildOverflow(node)).toEqual({ x: horizontal, y: vertical })
+        }
+      }
+    }
   })
 
   it('returns style unchanged for missing node or node without overflowDirection', () => {

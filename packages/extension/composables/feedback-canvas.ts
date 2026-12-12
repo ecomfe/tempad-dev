@@ -111,9 +111,19 @@ export function useFeedbackCanvas(
     }
     editorMultiline.value = (elements.editorInput.value?.offsetHeight ?? 28) > 28
     commentMultiline.value = (elements.commentInput.value?.offsetHeight ?? 28) > 28
-    const { canvas } = frame
+    const { canvas, pageId, bounds, zoom } = frame
     const selected = frame.selectedNode
-    const nativeControls = selectionActionBounds(frame)
+    function project(node: SceneNode) {
+      try {
+        if (visibleNodePage(node) !== pageId) return null
+        const box = node.absoluteBoundingBox
+        return box && projectCanvasAnchor(box, bounds, zoom)
+      } catch {
+        return null
+      }
+    }
+    const selectionRect = selected && project(selected)
+    const nativeControls = selectionActionBounds(selectionRect)
     if (selected?.id !== selectedNodeId) {
       suppressedNode = null
       hoveredMarker.value = null
@@ -121,33 +131,28 @@ export function useFeedbackCanvas(
     }
     selectedNodeId = selected?.id ?? null
     const markers: Marker[] = []
-    function position(node: SceneNode, allowOffscreen = false): { x: number; y: number } | null {
-      try {
-        if (visibleNodePage(node) !== frame!.pageId || !node.absoluteBoundingBox) return null
-        const rect = projectCanvasAnchor(node.absoluteBoundingBox, frame!.bounds, frame!.zoom)
-        if (
-          !rect ||
-          (!allowOffscreen &&
-            (rect.x + rect.width < 0 ||
-              rect.y + rect.height < 0 ||
-              rect.x > canvas.width ||
-              rect.y > canvas.height))
-        )
-          return null
-        const point = { x: rect.x + rect.width + 9, y: rect.y + 28 }
-        if (allowOffscreen) return point
-        const size = 16
-        return {
-          // Align below the native 16px Agent entry, with an 8px gap.
-          x: Math.max(8, Math.min(point.x, canvas.width - size - 8)),
-          y: Math.max(8, Math.min(point.y, canvas.height - size - 8))
-        }
-      } catch {
+    function position(rect: ReturnType<typeof project>, allowOffscreen = false) {
+      if (
+        !rect ||
+        (!allowOffscreen &&
+          (rect.x + rect.width < 0 ||
+            rect.y + rect.height < 0 ||
+            rect.x > canvas.width ||
+            rect.y > canvas.height))
+      )
         return null
+      const point = { x: rect.x + rect.width + 9, y: rect.y + 28 }
+      if (allowOffscreen) return point
+      const size = 16
+      return {
+        // Align below the native 16px Agent entry, with an 8px gap.
+        x: Math.max(8, Math.min(point.x, canvas.width - size - 8)),
+        y: Math.max(8, Math.min(point.y, canvas.height - size - 8))
       }
     }
     function add(node: SceneNode, number: number | null): void {
-      const point = position(node)
+      const rect = node === selected ? selectionRect : project(node)
+      const point = position(rect)
       if (!point) return
       const size = 16
       // Nested elements can share a corner. Keep their numbered targets independently clickable.
@@ -164,10 +169,6 @@ export function useFeedbackCanvas(
           point.y = Math.max(8, point.y - 32)
         } else return
       }
-      const rect =
-        number === null && node.absoluteBoundingBox
-          ? projectCanvasAnchor(node.absoluteBoundingBox, frame!.bounds, frame!.zoom)
-          : null
       const x = pointer ? pointer.x - canvas.left : null
       const y = pointer ? pointer.y - canvas.top : null
       const wasRevealed = projection.value?.markers.some(
@@ -223,7 +224,7 @@ export function useFeedbackCanvas(
     const target =
       state.editor &&
       (markers.find((marker) => marker.nodeId === state.editor!.nodeId) ??
-        position(state.editor.node, true))
+        position(project(state.editor.node), true))
     const width = Math.max(0, Math.min(300, canvas.width - 16))
     const popup =
       target &&
