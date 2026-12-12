@@ -112,6 +112,26 @@ it('reads added and removed links when reselecting a layer', async () => {
   await expect.poll(() => host.querySelectorAll('a').length).toBe(0)
 })
 
+it('refreshes links for edits on the same layer and ignores an older response', async () => {
+  const old = deferred()
+  const read = vi
+    .fn<() => Promise<Resource[]>>()
+    .mockReturnValueOnce(old.promise)
+    .mockResolvedValue([link('Current')])
+  selection.value = [node(read)]
+  const host = mount(MetaSection)
+  await expect.poll(() => read.mock.calls.length).toBe(1)
+  selectionRevision.value++
+  await expect.element(page.getByRole('link', { name: 'Current' })).toBeVisible()
+  old.resolve([link('Stale')])
+  await old.promise
+  await nextTick()
+  expect(host.querySelector('a')?.href).toBe(link('Current').url)
+  read.mockResolvedValue([])
+  selectionRevision.value++
+  await expect.poll(() => host.querySelector('a')).toBeNull()
+})
+
 it('keeps a late response for the previous layer separate from current links', async () => {
   const old = deferred()
   const next = deferred()
