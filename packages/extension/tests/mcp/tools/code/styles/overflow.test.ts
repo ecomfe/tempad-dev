@@ -167,6 +167,25 @@ describe('mcp/code styles overflow', () => {
     })
   })
 
+  it('clips paint at rounded edges and shadows even if all child boxes fit', () => {
+    const bounds = { x: 0, y: 0, width: 120, height: 80 }
+    const node = {
+      type: 'FRAME',
+      ...bounds,
+      clipsContent: true,
+      cornerRadius: 20,
+      overflowDirection: 'NONE',
+      children: [{ ...bounds, visible: true, effects: [{ type: 'DROP_SHADOW' }] }]
+    } as unknown as FrameNode
+    expect(computeChildOverflow(node)).toEqual({ x: false, y: false })
+    expect(applyOverflowStyles({}, node)).toEqual({ overflow: 'hidden' })
+    expect(applyOverflowStyles({}, { ...node, clipsContent: false })).toEqual({})
+    expect(applyOverflowStyles({}, { ...node, overflowDirection: 'HORIZONTAL' })).toEqual({
+      'overflow-x': 'auto',
+      'overflow-y': 'hidden'
+    })
+  })
+
   it('uses hidden overflow when clipsContent is enabled and children exceed bounds', () => {
     const node = {
       type: 'FRAME',

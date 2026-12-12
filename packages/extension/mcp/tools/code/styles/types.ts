@@ -20,8 +20,6 @@ export type AutoLayoutLike = {
   paddingLeft?: number
 }
 
-export type OverflowDirection = 'NONE' | 'HORIZONTAL' | 'VERTICAL' | 'BOTH'
-
 export type LayoutBounds = {
   x: number
   y: number

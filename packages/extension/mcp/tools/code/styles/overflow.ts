@@ -2,31 +2,27 @@ import { isVectorLikeNode } from '@/mcp/semantic-tree'
 import { toDecimalPlace } from '@/utils/number'
 
 import type { GetCodeCacheContext } from '../cache'
-import type { LayoutBounds, OverflowDirection, StyleMap } from './types'
+import type { LayoutBounds, StyleMap } from './types'
 
-export function applyOverflowStyles(
-  style: StyleMap,
-  node?: SceneNode,
-  cache?: GetCodeCacheContext
-): StyleMap {
-  if (!node || !('overflowDirection' in node)) return style
-  if (isVectorLikeNode(node)) return style
+export function applyOverflowStyles(style: StyleMap, node?: SceneNode): StyleMap {
+  if (!node || isVectorLikeNode(node)) return style
 
-  const dir = getOverflowDirection(node)
+  const dir = 'overflowDirection' in node ? node.overflowDirection : undefined
   if (dir === 'BOTH') {
     style.overflow ||= 'auto'
     return style
   }
-  const overflow = getChildOverflow(node, cache)
+  // A full-size child can paint across a rounded corner or cast a shadow outside its box.
+  const clip = clipsChildren(node)
 
   // Explicit scrolling takes precedence over clipping on that axis.
   if (dir === 'HORIZONTAL') {
     style['overflow-x'] ||= 'auto'
-    if (overflow.y) style['overflow-y'] ||= 'hidden'
+    if (clip) style['overflow-y'] ||= 'hidden'
   } else if (dir === 'VERTICAL') {
     style['overflow-y'] ||= 'auto'
-    if (overflow.x) style['overflow-x'] ||= 'hidden'
-  } else if (overflow.x || overflow.y) {
+    if (clip) style['overflow-x'] ||= 'hidden'
+  } else if (clip) {
     style.overflow ||= 'hidden'
   }
   return style
@@ -169,19 +165,12 @@ function getLayoutBounds(node: SceneNode): LayoutBounds | null {
   return null
 }
 
-function getOverflowDirection(
-  node: SceneNode & { overflowDirection: unknown }
-): OverflowDirection | undefined {
-  const direction = node.overflowDirection
-  if (
-    direction === 'NONE' ||
-    direction === 'HORIZONTAL' ||
-    direction === 'VERTICAL' ||
-    direction === 'BOTH'
-  ) {
-    return direction
-  }
-  return undefined
+function clipsChildren(node: SceneNode): boolean {
+  if (!hasClipsContent(node) || !('children' in node) || !node.children.length) return false
+  const { width, height } = node
+  if (Number.isFinite(width) && Number.isFinite(height)) return width > 0 && height > 0
+  const bounds = getLayoutBounds(node)
+  return !!bounds && bounds.width > 0 && bounds.height > 0
 }
 
 function hasClipsContent(node: SceneNode): boolean {

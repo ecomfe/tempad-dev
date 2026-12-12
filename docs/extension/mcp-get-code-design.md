@@ -205,7 +205,9 @@ A stalled root or unusable shell still fails.
   - Translate fill/stretch into `align-self` and hug dimensions into `max-content`.
     Deleting a hug dimension would let CSS block/flex auto sizing stretch it to the containing box.
 - `applyOverflowStyles`:
-  - Add overflow rules based on clips/scroll.
+  - Preserve native clipping on nonempty frames even when child layout boxes fit.
+    Rounded corners and shadows affect paint independently of geometric overflow.
+    Explicit scroll axes retain their scrolling behavior.
 - Project beta `transform3d`, `transformOrigin`, and `scene3d` through a shared,
   policy-neutral helper used by UI/plugin codegen too. Keep native 3D CSS when
   present; otherwise append fixed-order Z translation and X/Y/Z rotations.

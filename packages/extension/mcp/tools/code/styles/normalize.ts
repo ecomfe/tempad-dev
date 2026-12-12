@@ -34,7 +34,7 @@ const STYLE_PIPELINE: StyleStep[] = [
   (style) => expandShorthands(style),
   (style, node, _parent, ctx) => mergeInferredAutoLayout(style, node, ctx),
   (style, node, parent, ctx) => inferResizingStyles(style, node, parent, ctx),
-  (style, node, _parent, ctx) => applyOverflowStyles(style, node, ctx)
+  applyOverflowStyles
 ]
 
 export function preprocessStyles(
