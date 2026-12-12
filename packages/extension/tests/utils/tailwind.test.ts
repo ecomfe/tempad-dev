@@ -94,6 +94,21 @@ describe('utils/tailwind cssToTailwind', () => {
     ).toBe('flex absolute overflow-hidden italic')
   })
 
+  it.each([
+    ['display', '-webkit-box', '[display:-webkit-box]'],
+    ['display', 'inline flow-root', '[display:inline_flow-root]'],
+    ['font-weight', 'lighter', '[font-weight:lighter]'],
+    ['font-weight', 'bolder', '[font-weight:bolder]'],
+    ['text-align', 'match-parent', '[text-align:match-parent]'],
+    ['object-position', 'left bottom', 'object-left-bottom'],
+    ['object-position', 'right top', 'object-right-top'],
+    ['resize', 'both', 'resize'],
+    ['order', '-9999', 'order-first'],
+    ['order', '9999', 'order-last']
+  ])('keeps %s: %s in a single Tailwind utility', (property, value, expected) => {
+    expect(cssToClassNames({ [property]: value })).toEqual([expected])
+  })
+
   it('collapses side/corner/axis/composite families', () => {
     const allEqual = cssToTailwind({
       'margin-top': '8px',

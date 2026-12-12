@@ -95,7 +95,7 @@ interface FamilyBuffer {
   corners?: Partial<Record<Corner, string>>
   axes?: Partial<Record<Axis, string>>
   composite?: Record<string, string>
-  val?: string
+  direct?: string
 }
 
 interface FormattedValue {
@@ -145,6 +145,18 @@ function formatContent(val: string): FormatterResult {
 function range(start: number, end: number) {
   return Array.from({ length: end - start + 1 }, (_, i) => (start + i).toString())
 }
+
+const POSITION_KEYWORDS: KeywordDef[] = [
+  'center',
+  'top',
+  'bottom',
+  'left',
+  'right',
+  ['left top', 'left-top'],
+  ['left bottom', 'left-bottom'],
+  ['right top', 'right-top'],
+  ['right bottom', 'right-bottom']
+]
 
 export const TAILWIND_CONFIG: Record<string, FamilyConfig> = {
   display: {
@@ -223,17 +235,7 @@ export const TAILWIND_CONFIG: Record<string, FamilyConfig> = {
     prefix: 'object',
     mode: 'direct',
     valueKind: 'any',
-    keywords: [
-      'bottom',
-      'center',
-      'left',
-      'left bottom',
-      'left top',
-      'right',
-      'right bottom',
-      'right top',
-      'top'
-    ],
+    keywords: POSITION_KEYWORDS,
     props: { v: 'object-position' }
   },
   visibility: {
@@ -368,6 +370,7 @@ export const TAILWIND_CONFIG: Record<string, FamilyConfig> = {
     prefix: 'order',
     mode: 'direct',
     valueKind: 'integer',
+    inlineNegative: true,
     keywords: [
       ['0', 'none'],
       ['-9999', 'first'],
@@ -589,7 +592,7 @@ export const TAILWIND_CONFIG: Record<string, FamilyConfig> = {
     mode: 'direct',
     valueKind: 'number',
     arbitraryType: 'weight',
-    keywords: [...keywordDefinitions(TAILWIND_FONT_WEIGHTS), 'normal', 'bold', 'lighter', 'bolder'],
+    keywords: [...keywordDefinitions(TAILWIND_FONT_WEIGHTS), 'normal', 'bold'],
     props: { v: 'font-weight' }
   },
   fontStyle: {
@@ -624,7 +627,7 @@ export const TAILWIND_CONFIG: Record<string, FamilyConfig> = {
     prefix: 'text',
     mode: 'direct',
     valueKind: 'keyword',
-    keywords: [...keywordDefinitions(TAILWIND_TEXT_ALIGN), 'start', 'end', 'match-parent'],
+    keywords: [...keywordDefinitions(TAILWIND_TEXT_ALIGN), 'start', 'end'],
     props: { v: 'text-align' }
   },
   lineHeight: {
@@ -729,19 +732,7 @@ export const TAILWIND_CONFIG: Record<string, FamilyConfig> = {
     valueKind: 'any',
     arbitraryType: 'position',
     inlineNegative: true,
-    keywords: [
-      ['center', 'center'],
-      ['top', 'top'],
-      ['bottom', 'bottom'],
-      ['left', 'left'],
-      ['right', 'right'],
-      ['left top', 'left-top'],
-      ['left bottom', 'left-bottom'],
-      ['right top', 'right-top'],
-      ['right bottom', 'right-bottom'],
-      ['50%', 'center'],
-      ['50% 50%', 'center']
-    ],
+    keywords: [...POSITION_KEYWORDS, ['50%', 'center'], ['50% 50%', 'center']],
     props: { v: 'background-position' }
   },
   backgroundSize: {
@@ -933,7 +924,6 @@ function extractValuePart(
   const rawNegative = val.startsWith('-') && !val.startsWith('--')
   const isNegative = rawNegative && !config.inlineNegative
   let inner: string = isNegative ? val.substring(1) : val
-  if (config.inlineNegative) inner = val
   let overrideIsKeyword: boolean | undefined
 
   const kind = overrideKind || config.valueKind
@@ -986,11 +976,7 @@ function coerceNumeric(value: string, kind: ValueKind): string {
 function buildClass(config: FamilyConfig, modifier: string, val: FormattedValue): string {
   const negPrefix = val.isNegative ? '-' : ''
   const base = config.prefix + modifier
-  const connector = base && !base.endsWith('-') ? '-' : ''
-
-  if (!base) {
-    return `${negPrefix}${val.text}`
-  }
+  const connector = base && val.text && !base.endsWith('-') ? '-' : ''
   return `${negPrefix}${base}${connector}${val.text}`
 }
 
@@ -1118,6 +1104,19 @@ function collapseComposite(
   return out
 }
 
+function directClass(prop: string, val: string, familyKey: string, config: DirectFamily): string {
+  // Overloaded prefixes (bg, text, font) can silently select the wrong CSS property.
+  if (
+    prop === 'background' ||
+    (prop === 'font-weight' && (val === 'lighter' || val === 'bolder')) ||
+    ((prop === 'display' || prop === 'text-align' || prop === 'background-repeat') &&
+      !KEYWORD_REGISTRY[familyKey]?.[val])
+  ) {
+    return `[${prop}:${formatArbitraryValue(val)}]`
+  }
+  return buildClass(config, '', extractValuePart(val, config, familyKey))
+}
+
 export function cssToTailwind(rawStyle: Record<string, string>): string {
   if (!rawStyle || Object.keys(rawStyle).length === 0) return ''
 
@@ -1150,7 +1149,7 @@ export function cssToTailwind(rawStyle: Record<string, string>): string {
       const axes = buf.axes || (buf.axes = {})
       axes[field] = val
     } else if (config.mode === 'direct') {
-      buf.val = val
+      buf.direct = directClass(prop, val, familyKey, config)
     } else {
       // Remaining mode is composite for PROPERTY_MAP-derived entries.
       const comp = buf.composite || (buf.composite = {})
@@ -1161,6 +1160,10 @@ export function cssToTailwind(rawStyle: Record<string, string>): string {
   const classes: string[] = []
 
   for (const [familyKey, buf] of Object.entries(buffers)) {
+    if (buf.direct) {
+      classes.push(buf.direct)
+      continue
+    }
     const config = TAILWIND_CONFIG[familyKey]
     if (!config) continue
 
@@ -1170,16 +1173,8 @@ export function cssToTailwind(rawStyle: Record<string, string>): string {
       classes.push(...collapseCorners(config, familyKey, buf.corners))
     } else if (config.mode === 'axis' && buf.axes) {
       classes.push(...collapseAxes(config, familyKey, buf.axes))
-    } else if (familyKey === 'background' && buf.val) {
-      // bg-[…] is inferred as a color or image, never a CSS background shorthand.
-      classes.push(`[background:${formatArbitraryValue(buf.val)}]`)
-    } else if (familyKey === 'backgroundRepeat' && buf.val && /\s/.test(buf.val)) {
-      // Two-axis repeat values have no bg-* utility in either Tailwind 3 or 4.
-      classes.push(`[background-repeat:${formatArbitraryValue(buf.val)}]`)
-    } else if (config.mode === 'direct' && buf.val) {
-      classes.push(buildClass(config, '', extractValuePart(buf.val, config, familyKey)))
     } else {
-      // Direct-mode buffers always have val; remaining families are composite.
+      // Remaining families are composite.
       classes.push(
         ...collapseComposite(
           config as CompositeFamily,
