@@ -309,6 +309,36 @@ describe('utils/codegen', () => {
     expect(node.getCSSAsync).toHaveBeenCalledOnce()
   })
 
+  it.each(['before', 'css', 'styles'] as const)(
+    'stops stale inspector work at the %s boundary before formatting or plugin dispatch',
+    async (phase) => {
+      const controller = new AbortController()
+      const reason = new Error('selection changed')
+      const getCSSAsync = vi.fn(async () => {
+        if (phase === 'css') controller.abort(reason)
+        return { color: 'red' }
+      })
+      mocked.resolveStylesFromNode.mockImplementation(async (style) => {
+        if (phase === 'styles') controller.abort(reason)
+        return style
+      })
+      if (phase === 'before') controller.abort(reason)
+      await expect(
+        generateCodeBlocksForNode(
+          { getCSSAsync } as unknown as SceneNode,
+          { cssUnit: 'px', rootFontSize: 16, scale: 1 },
+          'plugin-code',
+          { signal: controller.signal }
+        )
+      ).rejects.toBe(reason)
+      expect(getCSSAsync).toHaveBeenCalledTimes(phase === 'before' ? 0 : 1)
+      expect(mocked.resolveStylesFromNode).toHaveBeenCalledTimes(phase === 'styles' ? 1 : 0)
+      expect(mocked.formatNodeStyleForUi).not.toHaveBeenCalled()
+      expect(mocked.getDesignComponent).not.toHaveBeenCalled()
+      expect(mocked.requestPluginSandbox).not.toHaveBeenCalled()
+    }
+  )
+
   it.each(['preparation', 'sandbox'])(
     'stops plugin work after cancellation during %s',
     async (phase) => {

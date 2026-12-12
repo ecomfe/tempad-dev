@@ -1,10 +1,53 @@
 import { describe, expect, it } from 'vitest'
 
-import { getLayoutParent } from '@/mcp/tools/code/layout-parent'
+import { getLayoutParent, isGroupLayoutBox } from '@/mcp/tools/code/layout-parent'
 
 import { createSnapshot, createTree } from './test-helpers'
 
 describe('mcp/code layout-parent', () => {
+  it('resolves shared ancestors once, including a transparent root with no layout box', () => {
+    let reads = 0
+    const groups = Array.from({ length: 64 }, (_, i) => {
+      const group = createSnapshot({
+        id: String(i),
+        type: 'GROUP',
+        parentId: i ? String(i - 1) : undefined
+      })
+      Object.defineProperty(group.node, 'transform3d', {
+        get() {
+          reads++
+          return undefined
+        }
+      })
+      return group
+    })
+    const leaves = Array.from({ length: 64 }, (_, i) =>
+      createSnapshot({ id: 'leaf-' + i, parentId: '63' })
+    )
+    const tree = createTree([...groups, ...leaves])
+    for (const leaf of leaves) expect(getLayoutParent(tree, leaf)).toBeUndefined()
+    for (const group of groups) expect(isGroupLayoutBox(tree, group)).toBe(false)
+    expect(reads).toBe(groups.length)
+  })
+
+  it('keeps a boolean transparent but breaks group layout inheritance at its boundary', () => {
+    const frame = createSnapshot({ id: 'frame' })
+    frame.autoLayoutHint = 'inferred'
+    const group = createSnapshot({ id: 'group', type: 'GROUP', parentId: 'frame' })
+    const boolean = createSnapshot({ id: 'boolean', type: 'BOOLEAN_OPERATION', parentId: 'group' })
+    const nested = createSnapshot({ id: 'nested', type: 'GROUP', parentId: 'boolean' })
+    const leaf = createSnapshot({ id: 'leaf', parentId: 'nested' })
+    const tree = createTree([frame, group, boolean, nested, leaf])
+    expect(getLayoutParent(tree, leaf)).toBe(group)
+    expect(isGroupLayoutBox(tree, nested)).toBe(false)
+    expect(isGroupLayoutBox(tree, group)).toBe(true)
+
+    const freeform = createSnapshot({ id: 'frame' })
+    expect(getLayoutParent(createTree([freeform, group, boolean, nested, leaf]), leaf)).toBe(
+      freeform
+    )
+  })
+
   it('skips GROUP and BOOLEAN_OPERATION when resolving layout parent', () => {
     const root = createSnapshot({ id: 'root', type: 'FRAME', children: ['group'] })
     const group = createSnapshot({

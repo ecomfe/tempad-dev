@@ -2,7 +2,7 @@
 import { useDraggable, useEventListener, useWindowSize, watchDebounced } from '@vueuse/core'
 
 import { useScrollbar, VERTICAL_SCROLLBAR_OPTIONS } from '@/composables'
-import { ui } from '@/ui/figma'
+import { clampPanelWidth, ui } from '@/ui/figma'
 import { options } from '@/ui/state'
 
 const panel = useTemplateRef('panel')
@@ -31,10 +31,6 @@ let resizeState: {
   target: HTMLElement
   pointerId: number
 } | null = null
-
-function clampWidth(value: number): number {
-  return Math.max(ui.tempadPanelWidth, Math.min(ui.tempadPanelMaxWidth, value))
-}
 
 function startResize(e: PointerEvent, direction: 'left' | 'right') {
   e.preventDefault()
@@ -66,8 +62,8 @@ function onPointerMove(e: PointerEvent) {
   const deltaX = e.clientX - resizeState.startX
   const newWidth =
     resizeState.direction === 'right'
-      ? clampWidth(resizeState.startWidth + deltaX)
-      : clampWidth(resizeState.startWidth - deltaX)
+      ? clampPanelWidth(resizeState.startWidth + deltaX)
+      : clampPanelWidth(resizeState.startWidth - deltaX)
 
   if (resizeState.direction === 'left') {
     const positionDelta = panelWidth.value - newWidth

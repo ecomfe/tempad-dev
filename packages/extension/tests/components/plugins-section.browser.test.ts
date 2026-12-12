@@ -48,7 +48,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it.each(['{broken', '{"x":null}'])(
+it.each(['{broken', '[]'])(
   'offers explicit corruption recovery for %s, retains failed resets, and permits a fresh install',
   async (record) => {
     vi.spyOn(console, 'error').mockImplementation(() => {})

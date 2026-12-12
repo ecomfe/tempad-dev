@@ -30,7 +30,8 @@ export function applyAbsoluteStackingOrder(
 ): void {
   const transparentGroups = new Set<string>()
   const sharedOrderGroups = new Set<string>()
-  for (const id of [...tree.order].reverse()) {
+  for (let i = tree.order.length - 1; i >= 0; i--) {
+    const id = tree.order[i]!
     const node = tree.nodes.get(id)
     if (!node || svgRoots?.has(id)) continue
     const style = styles.get(id)
@@ -67,42 +68,42 @@ export function applyAbsoluteStackingOrder(
     )
       sharedOrderGroups.add(id)
   }
-  tree.rootIds.forEach((rootId) =>
-    visit(rootId, tree, styles, transparentGroups, sharedOrderGroups)
-  )
+  // The snapshot already has parent-before-child order. Transparent groups
+  // participate in their nearest box's paint order instead of their own.
+  for (const id of tree.order) {
+    const node = tree.nodes.get(id)
+    if (!node?.children?.length || (node.parentId && transparentGroups.has(id))) continue
+    visit(node, tree, styles, transparentGroups, sharedOrderGroups)
+  }
 }
 
 function visit(
-  nodeId: string,
+  node: NodeSnapshot,
   tree: VisibleTree,
   styles: StyleMap,
   transparentGroups: Set<string>,
   sharedOrderGroups: Set<string>
 ): void {
-  const node = tree.nodes.get(nodeId)
-  if (!node) return
-
-  let children = node.children ?? []
-  const groups: string[] = []
-  const paintChildren: string[] = []
-  const append = (id: string) => {
-    const child = tree.nodes.get(id)
-    if (child && transparentGroups.has(id)) {
-      groups.push(id)
-      child.children.forEach(append)
-    } else paintChildren.push(id)
-  }
-  children.forEach(append)
-  if (groups.length) {
-    if (children.every((id) => transparentGroups.has(id) || isAbsolute(styles.get(id)))) {
+  const nodeId = node.id
+  let children = node.children
+  if (transparentGroups.size && children.some((id) => transparentGroups.has(id))) {
+    const flatten = children.every((id) => transparentGroups.has(id) || isAbsolute(styles.get(id)))
+    const pending = children.slice().reverse()
+    children = []
+    while (pending.length) {
+      const id = pending.pop()!
+      if (!transparentGroups.has(id)) {
+        children.push(id)
+        continue
+      }
       // Boxless groups retain inheritance, DOM hints and event bubbling without
       // changing the containing block or creating an invisible pointer surface.
-      for (const id of groups) styles.set(id, { ...styles.get(id), display: 'contents' })
+      if (flatten) styles.set(id, { ...styles.get(id), display: 'contents' })
+      const nested = tree.nodes.get(id)!.children
+      for (let i = nested.length - 1; i >= 0; i--) pending.push(nested[i]!)
     }
-    // Absolute descendants paint in the outer context even when transparent
-    // group boxes must remain in flow to keep compositing siblings in place.
-    children = paintChildren
   }
+  if (children.length < 2) return
   const reverse =
     'layoutMode' in node.node &&
     node.node.layoutMode !== 'NONE' &&
@@ -110,7 +111,7 @@ function visit(
   const mixed =
     children.some((id) => isAbsolute(styles.get(id))) &&
     children.some((id) => !isAbsolute(styles.get(id)))
-  if (children.length > 1 && (mixed || reverse)) {
+  if (mixed || reverse) {
     const parentStyle = styles.get(nodeId) ?? {}
     const flexOrGrid = /^(inline-)?(flex|grid)$/.test(parentStyle.display ?? '')
     // Preserve structural groups' containing blocks. A direct transform or filter
@@ -145,6 +146,7 @@ function visit(
       !rankAll &&
       !reverse &&
       unpositionedGroups.every((id) => hasStaticStackingContext(styles.get(id)))
+    const zeroLevelGroups = shareZeroLevel ? new Set(unpositionedGroups) : undefined
     const lastFlowIndex = children.findLastIndex((id) => !isAbsolute(styles.get(id)))
     let needsIsolation = !shareNaturalOrder && (rankAll || shareZeroLevel)
     for (const [index, childId] of children.entries()) {
@@ -161,7 +163,7 @@ function visit(
           styles.set(childId, { ...style, position: 'relative' })
         continue
       }
-      if (shareZeroLevel && unpositionedGroups.includes(childId)) continue
+      if (zeroLevelGroups?.has(childId)) continue
       if (!rankAll && !shareZeroLevel && (!isAbsolute(style) || index >= lastFlowIndex)) continue
       needsIsolation = true
       if (!style || (style['z-index'] && style['z-index'] !== 'auto')) continue
@@ -186,8 +188,6 @@ function visit(
     )
       styles.set(nodeId, { ...parentStyle, isolation: 'isolate' })
   }
-
-  children.forEach((childId) => visit(childId, tree, styles, transparentGroups, sharedOrderGroups))
 }
 
 function hasStaticStackingContext(style?: Record<string, string>): boolean {

@@ -5,7 +5,8 @@ export function createPreferenceStorage(
   storage: Storage,
   locks: LockManager,
   defaults: Record<string, unknown>,
-  onError: (error: unknown) => void = console.error
+  onError: (error: unknown) => void = console.error,
+  normalize: (value: Record<string, unknown>) => Record<string, unknown> = (value) => value
 ) {
   // VueUse may reuse and mutate the supplied defaults when no saved record exists.
   const initial = JSON.stringify(defaults)
@@ -39,8 +40,9 @@ export function createPreferenceStorage(
       // A remote tab's equal value must not skip acknowledging our own edit.
       if (previous) return JSON.stringify(previous)
       const value = storage.getItem(key)
-      // Missing defaults belong to the baseline, not this tab's first edit.
-      previous = { ...read(initial), ...read(value) }
+      // Missing and malformed fields belong to the local baseline. Repairing
+      // them must not overwrite a later edit by another tab.
+      previous = normalize({ ...read(initial), ...read(value) })
       return value === null ? null : JSON.stringify(previous)
     },
     setItem(key: string, value: string) {

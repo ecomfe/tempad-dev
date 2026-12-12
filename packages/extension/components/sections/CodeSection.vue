@@ -10,7 +10,6 @@ import IconButton from '@/components/IconButton.vue'
 import Preview from '@/components/icons/Preview.vue'
 import Section from '@/components/Section.vue'
 import {
-  selection,
   selectionRevision,
   selectedNode,
   options,
@@ -27,7 +26,7 @@ const loading = shallowRef(false)
 const showLoading = shallowRef(false)
 const content = shallowRef<HTMLElement | null>(null)
 const loadingHeight = shallowRef(0)
-let generation = 0
+let generation: AbortController | undefined
 let loadingTimer: ReturnType<typeof setTimeout> | undefined
 const pluginCode = computed(() => activePlugin.value?.code || undefined)
 const generationInput = computed(() => ({
@@ -49,10 +48,10 @@ const playButtonTitle = computed(() =>
 )
 
 async function updateCode() {
-  const current = ++generation
+  generation?.abort()
   const input = generationInput.value
   const node = input.node
-  const retainCode = node !== null && input === contentInput && selection.value.length === 1
+  const retainCode = node !== null && input === contentInput
   clearTimeout(loadingTimer)
   showLoading.value = false
   loading.value = false
@@ -64,7 +63,9 @@ async function updateCode() {
   }
   codeError.value = ''
 
-  if (node == null || selection.value.length > 1) return
+  if (node == null) return
+  generation = new AbortController()
+  const { signal } = generation
   if (!retainCode) {
     loadingHeight.value = content.value?.getBoundingClientRect().height ?? 0
     loading.value = true
@@ -77,9 +78,10 @@ async function updateCode() {
 
   try {
     const result = await generateCodeBlocksForNode(node, input.config, input.pluginCode, {
-      variableDisplay: input.variableDisplay
+      variableDisplay: input.variableDisplay,
+      signal
     })
-    if (current === generation) {
+    if (!signal.aborted) {
       if (
         codeBlocks.value.length !== result.codeBlocks.length ||
         result.codeBlocks.some((block, index) => {
@@ -96,7 +98,7 @@ async function updateCode() {
       contentInput = input
     }
   } catch {
-    if (current === generation) {
+    if (!signal.aborted) {
       contentInput = null
       codeBlocks.value = []
       componentCode.value = ''
@@ -104,7 +106,8 @@ async function updateCode() {
       codeError.value = 'Code generation failed.'
     }
   } finally {
-    if (current === generation) {
+    if (!signal.aborted) {
+      generation = undefined
       clearTimeout(loadingTimer)
       showLoading.value = false
       loading.value = false
@@ -112,9 +115,9 @@ async function updateCode() {
   }
 }
 
-watch([selection, selectionRevision, generationInput], updateCode, { immediate: true })
+watch([selectionRevision, generationInput], updateCode, { immediate: true })
 onBeforeUnmount(() => {
-  generation++
+  generation?.abort()
   clearTimeout(loadingTimer)
 })
 
@@ -125,7 +128,8 @@ function open() {
 
 <template>
   <Section
-    :collapsed="!selectedNode || !(loading || componentCode || codeBlocks.length || codeError)"
+    v-if="selectedNode"
+    :collapsed="!(loading || componentCode || codeBlocks.length || codeError)"
   >
     <template #header>
       <div class="tp-code-header tp-row tp-shrink tp-gap-l">

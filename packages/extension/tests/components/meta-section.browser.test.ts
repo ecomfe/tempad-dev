@@ -11,20 +11,6 @@ vi.mock('@/composables', async () => ({
   ...(await import('@/composables/dev-resources')),
   useCopy: () => async () => {}
 }))
-vi.mock('@/ui/state', async () => {
-  const { shallowRef, computed } = await import('vue')
-  const selection = shallowRef<SceneNode[]>([])
-  const selectionRevision = shallowRef(0)
-  return {
-    selection,
-    selectionRevision,
-    selectedNode: computed(() => selection.value[0] ?? null),
-    selectedTemPadComponent: computed(() => {
-      void selectionRevision.value
-      return null
-    })
-  }
-})
 
 type Resource = { name: string; url: string }
 function node(read: () => Promise<Resource[]>): SceneNode {
@@ -66,6 +52,44 @@ it('updates the title and copied name when the same ordinary layer is renamed', 
   await nextTick()
   expect(title.textContent).toBe('Renamed layer')
   expect(title.getAttribute('data-tooltip')).toBe('Click to copy layer name: Renamed layer')
+})
+
+it('keeps the count and whole-selection zoom without showing the first layer’s links or library', async () => {
+  const zoom = vi.fn()
+  vi.stubGlobal('figma', { viewport: { scrollAndZoomIntoView: zoom } })
+  const read = vi.fn(async () => [link('Guide')])
+  const component = Object.assign(node(read), {
+    name: '🧩 Card',
+    getSharedPluginData: (_namespace: string, key: string) => {
+      if (key === 'source') return JSON.stringify({ name: 'Card', libName: 'UI Kit' })
+      if (key === 'code') return '<Card />'
+      return ''
+    },
+    findChild: () => null
+  })
+  const both = [
+    component,
+    Object.assign(
+      node(async () => []),
+      { id: 'other' }
+    )
+  ]
+  selection.value = both
+  const host = mount(MetaSection)
+  await nextTick()
+  expect(host.textContent?.trim()).toBe('2 Selected')
+  expect(read).not.toHaveBeenCalled()
+  expect(host.querySelectorAll('button')).toHaveLength(1)
+  host.querySelector<HTMLButtonElement>('[aria-label="Scroll into view"]')!.click()
+  expect(zoom).toHaveBeenCalledWith(both)
+
+  selection.value = [component]
+  await expect.element(page.getByRole('link', { name: 'Guide' })).toBeVisible()
+  expect(host.querySelector('.tp-badge')?.textContent).toBe('UI Kit')
+  selection.value = both
+  await nextTick()
+  expect(host.textContent?.trim()).toBe('2 Selected')
+  expect(host.querySelector('a, .tp-badge')).toBeNull()
 })
 
 it('reads added and removed links when reselecting a layer', async () => {

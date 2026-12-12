@@ -4,7 +4,7 @@ import { computed, shallowRef } from 'vue'
 import { getTemPadComponent } from '@/utils'
 import { logger } from '@/utils/log'
 
-import { ui } from './figma'
+import { clampPanelWidth, ui } from './figma'
 import {
   CorruptPluginStorageError,
   createPluginStorage,
@@ -49,13 +49,52 @@ const defaultOptions: Options = {
   activePluginSource: null
 }
 
+function restorePreferences(saved: Record<string, unknown>): Options {
+  const position = saved.panelPosition as Partial<Options['panelPosition']> | null
+  const { variableDisplay } = saved
+  const finite = (value: unknown, fallback: number) =>
+    typeof value === 'number' && Number.isFinite(value) ? value : fallback
+  const positive = (value: unknown, fallback: number) => {
+    const number = finite(value, fallback)
+    return number > 0 ? number : fallback
+  }
+  return {
+    ...saved,
+    minimized: saved.minimized === true,
+    prefOpen: saved.prefOpen === true,
+    deepSelectOn: saved.deepSelectOn === true,
+    measureOn: saved.measureOn === true,
+    mcpOn: saved.mcpOn === true,
+    panelPosition: {
+      left: finite(position?.left, defaultOptions.panelPosition.left),
+      top: finite(position?.top, defaultOptions.panelPosition.top),
+      width: clampPanelWidth(finite(position?.width, ui.tempadPanelWidth))
+    },
+    cssUnit: saved.cssUnit === 'rem' ? 'rem' : defaultOptions.cssUnit,
+    rootFontSize: positive(saved.rootFontSize, defaultOptions.rootFontSize),
+    scale: positive(saved.scale, defaultOptions.scale),
+    variableDisplay:
+      variableDisplay === 'resolved' || variableDisplay === 'both'
+        ? variableDisplay
+        : defaultOptions.variableDisplay,
+    activePluginSource:
+      typeof saved.activePluginSource === 'string' ? saved.activePluginSource : null
+  }
+}
+
 export const options = useStorage<Options>(
   'tempad-dev',
   defaultOptions,
-  createPreferenceStorage(localStorage, navigator.locks, defaultOptions, (error) => {
-    logger.error('Failed to persist preferences:', error)
-  }),
-  { mergeDefaults: true, listenToStorageChanges: false }
+  createPreferenceStorage(
+    localStorage,
+    navigator.locks,
+    defaultOptions,
+    (error) => {
+      logger.error('Failed to persist preferences:', error)
+    },
+    restorePreferences
+  ),
+  { listenToStorageChanges: false }
 )
 
 const pluginStorage = createPluginStorage(localStorage, navigator.locks)
@@ -113,15 +152,14 @@ export async function resetPlugins(): Promise<void> {
   if (reset) options.value.activePluginSource = null
 }
 
-if (!Number.isFinite(options.value.rootFontSize) || options.value.rootFontSize <= 0)
-  options.value.rootFontSize = 16
-if (!Number.isFinite(options.value.scale) || options.value.scale <= 0) options.value.scale = 1
-
 export const runtimeMode = shallowRef<'standard' | 'unavailable'>('standard')
 export const layoutReady = shallowRef(false)
 export const selection = shallowRef<readonly SceneNode[]>([])
 export const selectionRevision = shallowRef(0)
-export const selectedNode = computed(() => selection.value?.[0] ?? null)
+// A selection can have many layers, but code, library and links describe just one.
+export const selectedNode = computed(() =>
+  selection.value.length === 1 ? selection.value[0]! : null
+)
 export const selectedTemPadComponent = computed(() => {
   // Native nodes are mutable even while the selected IDs stay unchanged.
   void selectionRevision.value

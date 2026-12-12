@@ -38,8 +38,11 @@ it('keeps the latest selection code and does not regenerate when the panel moves
   const host = mount(CodeSection)
   selection.value = [{ id: 'first' } as SceneNode]
   await nextTick()
+  const signal = generate.mock.calls[0]![3]!.signal!
+  expect(signal.aborted).toBe(false)
   selection.value = [{ id: 'second' } as SceneNode]
   await expect.poll(() => host.textContent).toContain('latest-selection')
+  expect(signal.aborted).toBe(true)
   finishFirst(result('outdated-selection'))
   await nextTick()
   expect(host.textContent).not.toContain('outdated-selection')
@@ -47,8 +50,28 @@ it('keeps the latest selection code and does not regenerate when the panel moves
   await nextTick()
   expect(generate).toHaveBeenCalledTimes(2)
   selection.value = [selection.value[0]!, { id: 'third' } as SceneNode]
-  // Section retains its leaving DOM for the 200 ms collapse transition.
-  await expect.poll(() => host.textContent).not.toContain('latest-selection')
+  await nextTick()
+  expect(host.querySelector('section')).toBeNull()
+  expect(host.textContent).not.toContain('latest-selection')
+  generate.mockResolvedValueOnce(result('new-single-selection'))
+  selection.value = [selection.value[0]!]
+  await expect.poll(() => host.textContent).toContain('new-single-selection')
+  selection.value = []
+  await nextTick()
+  expect(host.querySelector('section')).toBeNull()
+})
+
+it('cancels outstanding work when the code section unmounts', async () => {
+  const generate = vi.mocked(generateCodeBlocksForNode)
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof generate>>>()
+  generate.mockReturnValueOnce(pending.promise)
+  mount(CodeSection)
+  selection.value = [{ id: 'busy' } as SceneNode]
+  await nextTick()
+  const signal = generate.mock.calls[0]![3]!.signal!
+  unmountAll()
+  expect(signal.aborted).toBe(true)
+  pending.reject(signal.reason)
 })
 
 it('clears stale code and exposes generation errors', async () => {

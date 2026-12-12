@@ -29,6 +29,58 @@ vi.mock('@/mcp/tools/code/styles', () => ({
 afterEach(() => vi.restoreAllMocks())
 
 describe('mcp/code collectNodeData operation counts', () => {
+  it('overlaps at most four descendant reads but processes results in tree order', async () => {
+    const started: string[] = []
+    const first = Promise.withResolvers<Record<string, string>>()
+    const snapshots = ['root', 'a', 'b', 'skip', 'c', 'd', 'e', 'f'].map((id) => {
+      const snapshot = createSnapshot({ id, parentId: id === 'root' ? undefined : 'root' })
+      snapshot.node.getCSSAsync = async () => {
+        started.push(id)
+        if (id === 'a') return first.promise
+        if (id === 'b') throw new Error('native CSS unavailable')
+        return { display: 'block' }
+      }
+      return snapshot
+    })
+    const result = collectNodeData(
+      createTree(snapshots),
+      { cssUnit: 'px', rootFontSize: 16, scale: 1 },
+      new Map(),
+      createGetCodeCacheContext(),
+      new Set(['skip'])
+    )
+    await vi.waitFor(() => expect(started).toEqual(['root', 'a', 'b', 'c', 'd']))
+    first.resolve({ display: 'flex' })
+    const { styles } = await result
+    expect([...styles.keys()]).toEqual(['root', 'a', 'c', 'd', 'e', 'f'])
+    expect(started).toEqual(['root', 'a', 'b', 'c', 'd', 'e', 'f'])
+  })
+
+  it('stops dispatching immediately if a native call cancels the remaining window', async () => {
+    const controller = new AbortController()
+    const started: string[] = []
+    const snapshots = ['root', 'first', 'second', 'third'].map((id) => {
+      const snapshot = createSnapshot({ id, parentId: id === 'root' ? undefined : 'root' })
+      snapshot.node.getCSSAsync = async () => {
+        started.push(id)
+        if (id === 'first') controller.abort(new Error('cancelled'))
+        return {}
+      }
+      return snapshot
+    })
+    const cache = createGetCodeCacheContext()
+    await expect(
+      collectNodeData(
+        createTree(snapshots),
+        { cssUnit: 'px', rootFontSize: 16, scale: 1 },
+        new Map(),
+        { ...cache, signal: controller.signal }
+      )
+    ).rejects.toThrow('cancelled')
+    expect(started).toEqual(['root', 'first'])
+    expect([...cache.rawCss.keys()]).toEqual(started)
+  })
+
   const pinned = { horizontal: 'MAX', vertical: 'MIN' }
   it.each([
     ['HORIZONTAL', 'AUTO', pinned, {}],

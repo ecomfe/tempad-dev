@@ -24,6 +24,46 @@ import {
 import { preprocessStyles, stripInertShadows } from './styles'
 import { REQUESTED_SEGMENT_FIELDS } from './text/types'
 
+const CSS_READ_WINDOW = 4
+
+// Keep the root independent for shell retries. Only native reads overlap. The
+// consumer still derives styles, registers assets and reports errors in order.
+function* readStyles(
+  tree: VisibleTree,
+  cache: GetCodeCacheContext,
+  skipIds: Set<string> | undefined,
+  textSegments: CollectedData['textSegments'],
+  assertActive: () => void
+) {
+  const pending: { snapshot: NodeSnapshot; raw: Promise<Record<string, string>> }[] = []
+  for (const id of tree.order) {
+    assertActive()
+    if (skipIds?.has(id)) continue
+    const snapshot = tree.nodes.get(id)
+    if (!snapshot) continue
+    if (!snapshot.parentId) {
+      yield* pending
+      pending.length = 0
+      assertActive()
+    }
+    const { node } = snapshot
+    if (node.type === 'TEXT') {
+      textSegments.set(id, collectTextSegments(node))
+      assertActive()
+    }
+    const raw = getRawCssCached(node, cache)
+    if (!snapshot.parentId) {
+      yield { snapshot, raw }
+      continue
+    }
+    // A later read may reject before its turn or after the consumer times out.
+    void raw.catch(() => {})
+    pending.push({ snapshot, raw })
+    if (pending.length === CSS_READ_WINDOW) yield pending.shift()!
+  }
+  yield* pending
+}
+
 export async function collectNodeData(
   tree: VisibleTree,
   config: CodegenConfig,
@@ -45,21 +85,11 @@ export async function collectNodeData(
     checkpoint?.()
   }
 
-  for (const id of tree.order) {
-    assertActive()
-    if (skipIds?.has(id)) continue
-    const snapshot = tree.nodes.get(id)
-    if (!snapshot) continue
-    const node = snapshot.node
-
-    if (node.type === 'TEXT') {
-      textSegments.set(id, collectTextSegments(node))
-      assertActive()
-    }
-
+  for (const { snapshot, raw } of readStyles(tree, cache, skipIds, textSegments, assertActive)) {
+    const { node, id } = snapshot
     try {
       // Root-specific preprocessing must never mutate the shared raw read.
-      let css = { ...(await getRawCssCached(node, cache)) }
+      let css = { ...(await raw) }
       assertActive()
       css = await resolveStylesFromNodeData(
         css,

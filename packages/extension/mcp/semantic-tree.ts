@@ -15,64 +15,45 @@ const VECTOR_LIKE_TYPES = new Set<SceneNode['type']>([
   'POLYGON'
 ])
 
-export function isVectorLikeNode(node: SceneNode): boolean {
+export function isVectorLikeNode(node: Pick<SceneNode, 'type'>): boolean {
   return VECTOR_LIKE_TYPES.has(node.type)
 }
 
-function* getVisibleChildren(node: SceneNode): Generator<SceneNode> {
-  if (!('children' in node)) return
-  for (const child of node.children) {
-    if (child.visible) yield child
+function getWrapperChild(node: SceneNode): SceneNode | undefined {
+  if (
+    !('children' in node) ||
+    node.type === 'SECTION' ||
+    ('isMask' in node && node.isMask) ||
+    hasExplicitOverflow(node) ||
+    hasExplicitAutoLayout(node) ||
+    hasPadding(node)
+  ) {
+    return undefined
   }
-}
-
-function getSingleVisibleChild(node: SceneNode): SceneNode | undefined {
-  if (!('children' in node)) return undefined
   let found: SceneNode | undefined
   for (const child of node.children) {
     if (!child.visible) continue
     if (found) return undefined
     found = child
   }
-  return found
+  return found && !hasVisibleSurface(node) ? found : undefined
 }
 
-function getWrapperChild(node: SceneNode): SceneNode | undefined {
-  const child = getSingleVisibleChild(node)
-  if (
-    !child ||
-    node.type === 'SECTION' ||
-    ('isMask' in node && node.isMask) ||
-    hasExplicitOverflow(node) ||
-    hasExplicitAutoLayout(node) ||
-    hasVisibleSurface(node) ||
-    hasPadding(node)
-  ) {
-    return undefined
-  }
-  return child
-}
-
-export function resolveSemanticTag(node: SceneNode): string {
+export function getSemanticMarkup(node: SceneNode): {
+  tag: string
+  assetKind?: 'vector' | 'image'
+} {
   if (node.type === 'TEXT') {
-    return node.characters.includes('\n') ? 'p' : 'span'
+    return { tag: node.characters.includes('\n') ? 'p' : 'span' }
   }
-
-  const assetKind = classifySemanticAsset(node)
-  if (assetKind === 'vector') return 'svg'
-  if (assetKind === 'image') return 'img'
-
-  return 'div'
-}
-
-export function classifySemanticAsset(node: SceneNode): 'vector' | 'image' | undefined {
-  if (isVectorLikeNode(node)) return 'vector'
-
-  if (node.type === 'RECTANGLE' && Array.isArray(node.fills)) {
-    if (node.fills.some(isVisibleMediaPaint)) return 'image'
+  if (isVectorLikeNode(node)) return { tag: 'svg', assetKind: 'vector' }
+  if (node.type === 'RECTANGLE') {
+    const fills = node.fills
+    if (Array.isArray(fills) && fills.some(isVisibleMediaPaint)) {
+      return { tag: 'img', assetKind: 'image' }
+    }
   }
-
-  return undefined
+  return { tag: 'div' }
 }
 
 function hasExplicitOverflow(node: SceneNode): boolean {
@@ -82,23 +63,16 @@ function hasExplicitOverflow(node: SceneNode): boolean {
 }
 
 function hasExplicitAutoLayout(node: SceneNode): boolean {
-  return 'layoutMode' in node && !!(node.layoutMode && node.layoutMode !== 'NONE')
+  const mode = 'layoutMode' in node && node.layoutMode
+  return !!mode && mode !== 'NONE'
 }
 
 function hasVisibleSurface(node: SceneNode): boolean {
-  const hasFills =
-    'fills' in node &&
-    Array.isArray(node.fills) &&
-    node.fills.some((fill) => fill.visible !== false)
-  const hasStrokes =
-    'strokes' in node &&
-    Array.isArray(node.strokes) &&
-    node.strokes.some((stroke) => stroke.visible !== false)
-  const hasVisibleEffects =
-    'effects' in node &&
-    Array.isArray(node.effects) &&
-    node.effects.some((effect) => effect.visible !== false)
-  return hasFills || hasStrokes || hasVisibleEffects
+  for (const key of ['fills', 'strokes', 'effects'] as const) {
+    const items = (node as Partial<GeometryMixin & BlendMixin>)[key]
+    if (Array.isArray(items) && items.some((item) => item.visible !== false)) return true
+  }
+  return false
 }
 
 function hasPadding(node: SceneNode): boolean {
@@ -187,22 +161,23 @@ export function suggestDepthLimit(
 ): number | undefined {
   let visibleCount = 0
   let targetDepth: number | undefined
-  // Level order identifies the target depth before the full physical tree is needed.
-  let level: Array<Iterator<SceneNode>> = [roots[Symbol.iterator]()]
+  // Keep parents, not native child arrays. An overflowing level never needs
+  // to read the next level, even for siblings visited before the cutoff.
+  let level: Array<Pick<ChildrenMixin, 'children'>> = [{ children: roots }]
 
   for (let depth = 0; level.length; depth += 1) {
-    const nextLevel: Array<Iterator<SceneNode>> = []
-    for (const siblings of level) {
-      for (let item = siblings.next(); !item.done; item = siblings.next()) {
+    const nextLevel: typeof level = []
+    for (const source of level) {
+      checkpoint?.()
+      for (const node of source.children) {
         checkpoint?.()
-        const node = item.value
         if (!node.visible) continue
         visibleCount += 1
         // A work budget must exclude the overflowing level, not cut through its siblings.
         if (nodeLimit !== undefined && visibleCount > nodeLimit) return Math.max(0, depth - 1)
         if (visibleCount === NODE_TARGET + 1) targetDepth = depth
         if (nodeLimit === undefined && visibleCount === NODE_CAP + 1) return targetDepth
-        if ('children' in node) nextLevel.push(node.children[Symbol.iterator]())
+        if ('children' in node) nextLevel.push(node)
       }
     }
     level = nextLevel
@@ -221,21 +196,23 @@ export function buildBoundedStructureOutline(
   const outlineRoots: OutlineNode[] = []
   const physicalNodes: SceneNode[] = []
 
-  // Visit exact roots first, then descendants by level. Lazy sibling iterators keep
+  // Visit exact roots first, then descendants by level. Lazy child reads keep
   // wide trees bounded without letting the first subtree displace later roots.
-  let level: Array<{ nodes: Iterable<SceneNode>; parent?: OutlineNode }> = [{ nodes: roots }]
+  let level: Array<{ source: Pick<ChildrenMixin, 'children'>; parent?: OutlineNode }> = [
+    { source: { children: roots } }
+  ]
   for (let depth = 0; level.length && observedNodes <= nodeLimit; depth += 1) {
     const nextLevel: typeof level = []
     const capped = effectiveDepthLimit !== undefined && depth >= effectiveDepthLimit
-    for (const { nodes, parent } of level) {
-      for (let node of nodes) {
+    for (const { source, parent } of level) {
+      for (let node of source.children) {
         if (!node.visible) continue
+        observedNodes += 1
+        if (observedNodes > nodeLimit) break
         if (depth > 0 && !capped) {
           let child: SceneNode | undefined
           while ((child = getWrapperChild(node))) node = child
         }
-        observedNodes += 1
-        if (observedNodes > nodeLimit) break
         physicalNodes.push(node)
         const outline: OutlineNode = {
           id: node.id,
@@ -248,7 +225,7 @@ export function buildBoundedStructureOutline(
         }
         if (parent) (parent.children ??= []).push(outline)
         else outlineRoots.push(outline)
-        if (!capped) nextLevel.push({ nodes: getVisibleChildren(node), parent: outline })
+        if (!capped && 'children' in node) nextLevel.push({ source: node, parent: outline })
       }
       if (observedNodes > nodeLimit) break
     }

@@ -80,10 +80,15 @@ export function getRawCssCached(
   ctx.checkpoint?.()
   let css = ctx.rawCss.get(node.id)
   if (!css) {
-    css = Promise.resolve().then(() => node.getCSSAsync())
+    css = readCss(node)
     ctx.rawCss.set(node.id, css)
   }
   return css
+}
+
+// Dispatch at the checkpoint, and cache synchronous throws as well as rejections.
+async function readCss(node: SceneNode): Promise<Record<string, string>> {
+  return node.getCSSAsync()
 }
 
 export function getVariableByIdFromContext(id: string, ctx: GetCodeCacheContext): Variable | null {

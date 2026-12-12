@@ -36,6 +36,7 @@ export function addVariableModeHints(
     }
   }
 
+  if (!collections.size) return
   const idsByName = new Map<string, string>()
   const ambiguous = new Set<string>()
   for (const [id, collection] of collections) {
@@ -56,10 +57,12 @@ export function addVariableModeHints(
   }
 
   const rootIds = new Set(tree.rootIds)
-  for (const snapshot of tree.nodes.values()) {
+  for (const id of tree.order) {
     checkpoint?.()
+    const snapshot = tree.nodes.get(id)
+    if (!snapshot) continue
     const node = snapshot.node
-    const modes = rootIds.has(node.id) ? node.resolvedVariableModes : node.explicitVariableModes
+    const modes = rootIds.has(id) ? node.resolvedVariableModes : node.explicitVariableModes
     checkpoint?.()
     const parts = Object.entries(modes ?? {})
       .filter(([id]) => collections.has(id))

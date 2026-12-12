@@ -75,21 +75,10 @@ it.each(['{broken', '[]', 'null'])(
 )
 
 it.each(['canonical', 'legacy'] as const)(
-  'preserves malformed %s plugin entries until explicit recovery',
+  'preserves unreadable %s plugin collections until explicit recovery',
   async (location) => {
-    const invalid = [
-      null,
-      [],
-      { x: null },
-      { x: [] },
-      { x: { name: 'x', source: 'x' } },
-      { x: { ...plugin('x'), code: 42 } },
-      { x: { ...plugin('x'), source: 'other' } },
-      { x: { ...plugin('x'), integrity: null } },
-      { x: { ...plugin('x'), resolvedUrl: false } }
-    ]
     const storage = createPluginStorage(localStorage, navigator.locks)
-    for (const plugins of invalid) {
+    for (const plugins of [null, []]) {
       localStorage.removeItem(PLUGIN_STORAGE_KEY)
       localStorage.removeItem('tempad-dev')
       const key = location === 'canonical' ? PLUGIN_STORAGE_KEY : 'tempad-dev'
@@ -108,6 +97,47 @@ it.each(['canonical', 'legacy'] as const)(
     }
   }
 )
+
+it.each(['canonical', 'legacy'] as const)(
+  'isolates individual %s entries without dropping them on migration, edits or a stale reset',
+  async (location) => {
+    const invalid = {
+      missing: null,
+      array: [],
+      incomplete: { name: 'incomplete', source: 'incomplete' },
+      wrongName: { ...plugin('wrongName'), name: 7 },
+      wrongCode: { ...plugin('wrongCode'), code: 42 },
+      mismatch: plugin('other'),
+      integrity: { ...plugin('integrity'), integrity: null },
+      url: { ...plugin('url'), resolvedUrl: false }
+    }
+    const saved = { a: plugin('a'), ...invalid, c: plugin('c') }
+    const legacy = location === 'legacy'
+    const key = legacy ? 'tempad-dev' : PLUGIN_STORAGE_KEY
+    const original = JSON.stringify(legacy ? { minimized: true, plugins: saved } : saved)
+    localStorage.setItem(key, original)
+    const storage = createPluginStorage(localStorage, navigator.locks)
+    expect(storage.read().plugins).toEqual({ a: plugin('a'), c: plugin('c') })
+    await expect(storage.resetCorruptRecord()).resolves.toBe(false)
+    expect(localStorage.getItem(key)).toBe(original)
+    await storage.migrate()
+    expect(JSON.parse(localStorage.getItem(PLUGIN_STORAGE_KEY)!)).toEqual(saved)
+    const updated = { ...plugin('a'), code: 'updated' }
+    await Promise.all([storage.save('a', updated), storage.save('c', null)])
+    expect(storage.read().plugins).toEqual({ a: updated })
+    expect(JSON.parse(localStorage.getItem(PLUGIN_STORAGE_KEY)!)).toEqual({
+      a: updated,
+      ...invalid
+    })
+    if (legacy) expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ minimized: true })
+  }
+)
+
+it('refuses to store new records that would not pass the same validation on reload', async () => {
+  const storage = createPluginStorage(localStorage, navigator.locks)
+  await expect(storage.save('a', plugin('other'))).rejects.toThrow(TypeError)
+  expect(localStorage.getItem(PLUGIN_STORAGE_KEY)).toBeNull()
+})
 
 it('keeps valid install metadata and additional stored fields through migration', async () => {
   const plugins = {

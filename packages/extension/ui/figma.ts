@@ -43,4 +43,8 @@ function sumLength(...values: (string | number)[]): number {
   }, 0)
 }
 
+export function clampPanelWidth(value: number): number {
+  return Math.max(ui.tempadPanelWidth, Math.min(ui.tempadPanelMaxWidth, value))
+}
+
 export { ui }

@@ -53,15 +53,8 @@ export function getLayoutParent(
   tree: VisibleTree,
   snapshot: NodeSnapshot
 ): NodeSnapshot | undefined {
-  let parentId = snapshot.parentId
-  while (parentId) {
-    const parent = tree.nodes.get(parentId)
-    if (!parent) return undefined
-    if (!SKIP_LAYOUT_TYPES.has(parent.node.type)) return parent
-    if (isGroupLayoutBox(tree, parent)) return parent
-    parentId = parent.parentId
-  }
-  return undefined
+  const parent = snapshot.parentId ? tree.nodes.get(snapshot.parentId) : undefined
+  return parent && layoutBoxForChildren(tree, parent)
 }
 
 export function isFlowGroup(tree: VisibleTree, snapshot: NodeSnapshot): boolean {
@@ -76,14 +69,43 @@ export function isFlowGroup(tree: VisibleTree, snapshot: NodeSnapshot): boolean 
 // Auto Layout and 3D groups need boxes, including nested groups. Other freeform
 // groups keep sharing their nearest container's coordinate system.
 export function isGroupLayoutBox(tree: VisibleTree, snapshot: NodeSnapshot): boolean {
-  if (snapshot.type !== 'GROUP') return false
-  if (hasFigma3d(readFigma3d(snapshot.node))) return true
-  let parent = snapshot.parentId ? tree.nodes.get(snapshot.parentId) : undefined
-  while (parent?.type === 'GROUP') {
-    if (hasFigma3d(readFigma3d(parent.node))) return true
+  return snapshot.type === 'GROUP' && layoutBoxForChildren(tree, snapshot) === snapshot
+}
+
+// Resolve each group once per tree, even when the first lookup starts at a leaf.
+// A transparent root has a known result (null), distinct from a cache miss.
+function layoutBoxForChildren(tree: VisibleTree, node: NodeSnapshot): NodeSnapshot | undefined {
+  if (!SKIP_LAYOUT_TYPES.has(node.type)) return node
+  const boxes = (tree.layoutBoxes ??= new Map<NodeSnapshot, NodeSnapshot | null>())
+  const cached = boxes.get(node)
+  if (cached !== undefined) return cached ?? undefined
+
+  const path: NodeSnapshot[] = []
+  let parent: NodeSnapshot | undefined = node
+  while (parent && SKIP_LAYOUT_TYPES.has(parent.type) && !boxes.has(parent)) {
+    if (parent.type === 'GROUP' && hasFigma3d(readFigma3d(parent.node))) {
+      boxes.set(parent, parent)
+      break
+    }
+    path.push(parent)
     parent = parent.parentId ? tree.nodes.get(parent.parentId) : undefined
   }
-  return !!parent && isAutoLayoutParent(parent)
+
+  let box = parent && boxes.has(parent) ? boxes.get(parent) : parent
+  for (let i = path.length - 1; i >= 0; i--) {
+    const child = path[i]!
+    // Only consecutive groups inherit a box. Booleans pass through coordinates.
+    if (
+      child.type === 'GROUP' &&
+      parent &&
+      (parent.type === 'GROUP' ? box === parent : isAutoLayoutParent(parent))
+    ) {
+      box = child
+    }
+    boxes.set(child, box ?? null)
+    parent = child
+  }
+  return box ?? undefined
 }
 
 function isAutoLayoutParent(parent: NodeSnapshot): boolean {

@@ -91,6 +91,7 @@ export type CodegenConfig = {
 }
 
 type CodegenOptions = {
+  signal?: AbortSignal
   returnDevComponent?: boolean
   componentOnly?: boolean
   variableDisplay?: VariableDisplayMode
@@ -114,14 +115,17 @@ export async function generateCodeBlocksForNode(
   opts?: CodegenOptions
 ): Promise<ResponsePayload> {
   const job = await prepareCodegenJobForNode(node, config, pluginCode, opts)
-  return await requestCodegen(job, pluginCode)
+  opts?.signal?.throwIfAborted()
+  const result = await requestCodegen(job, pluginCode)
+  opts?.signal?.throwIfAborted()
+  return result
 }
 
 export async function generateCodeBlocksForNodes(
   nodes: SceneNode[],
   config: CodegenConfig,
   pluginCode: string,
-  opts?: CodegenOptions & { signal?: AbortSignal }
+  opts?: CodegenOptions
 ): Promise<ResponsePayload[]> {
   const results: ResponsePayload[] = []
   for (const window of chunk(nodes, CODEGEN_JOB_WINDOW)) {
@@ -182,11 +186,18 @@ async function prepareCodegenJobForNode(
   pluginCode?: string,
   opts?: CodegenOptions
 ): Promise<CodegenJobPayload> {
-  const rawStyle = { ...(await (opts?.readCss ? opts.readCss(node) : node.getCSSAsync())) }
+  const signal = opts?.signal
+  signal?.throwIfAborted()
+  const css = await (opts?.readCss ? opts.readCss(node) : node.getCSSAsync())
+  signal?.throwIfAborted()
 
   // UI and plugin codegen may emit style-name vars when one CSS value safely represents the style.
+  const resolved = await resolveStylesFromNode({ ...css }, node, undefined, {
+    emitSafeStyleNameVars: true
+  })
+  signal?.throwIfAborted()
   const style = applyFigma3dStyles(
-    await resolveStylesFromNode(rawStyle, node, undefined, { emitSafeStyleNameVars: true }),
+    resolved,
     readFigma3d(node),
     'relativeTransform' in node ? node.relativeTransform : undefined
   )

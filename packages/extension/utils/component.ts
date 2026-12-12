@@ -189,6 +189,13 @@ export function stringifyComponent(
 
 const INDENT_UNIT = '  '
 
+// The smallest block emitted by stringifyBaseComponent for a non-compact div.
+// Attribute and child bytes are deliberately excluded.
+export function minimumDivBytes(depth: number, hasChildren: boolean): number {
+  const indent = depth * INDENT_UNIT.length
+  return '<div></div>'.length + indent + (hasChildren ? 2 + indent : 0)
+}
+
 export function escapeComponentText(text: string): string {
   // Entities stay literal text in both JSX and Vue, unlike their template delimiters.
   return escapeHTML(text).replace(/[{}]/g, (brace) => (brace === '{' ? '&#123;' : '&#125;'))

@@ -57,6 +57,46 @@ function node(
 afterEach(() => vi.unstubAllGlobals())
 
 describe('get_code bounded tree recovery', () => {
+  it('keeps the full tree when oversized whitespace has no styled runs and renders empty', async () => {
+    vi.stubGlobal('__DEV__', false)
+    vi.stubGlobal('figma', {
+      mixed: Symbol('mixed'),
+      variables: { getVariableById: () => null, getVariableCollectionById: () => null },
+      getStyleById: () => null
+    })
+    const blank = node('blank', 'TEXT', 0, 0)
+    Object.assign(blank, { characters: ' '.repeat(70_000), getStyledTextSegments: () => [] })
+    const result = await handleGetCode([node('root', 'FRAME', 0, 0, [blank])])
+    expect(result.code).toContain('<span')
+    expect(result.code).not.toContain('omitted direct children')
+    expect(blank.getCSSAsync).toHaveBeenCalledOnce()
+  })
+
+  it('returns a shell at the 2,000-node depth boundary without reading descendant CSS or modes', async () => {
+    vi.stubGlobal('__DEV__', false)
+    vi.stubGlobal('figma', {
+      mixed: Symbol('mixed'),
+      variables: { getVariableById: () => null, getVariableCollectionById: () => null },
+      getStyleById: () => null
+    })
+    const css = vi.fn(async () => ({}))
+    const modes = vi.fn(() => ({}))
+    let children: SceneNode[] = []
+    for (let i = 1999; i > 0; i--) {
+      const child = node(String(i), 'FRAME', 0, 0, children)
+      child.getCSSAsync = css
+      Object.defineProperty(child, 'explicitVariableModes', { get: modes })
+      children = [child]
+    }
+    const root = node('root', 'FRAME', 0, 0, children)
+    const result = await handleGetCode([root])
+    expect(result.code).toContain('omitted direct children: 1')
+    expect(result.warnings?.map((warning) => warning.type)).toEqual(['shell'])
+    expect(root.getCSSAsync).toHaveBeenCalledOnce()
+    expect(css).not.toHaveBeenCalled()
+    expect(modes).not.toHaveBeenCalled()
+  })
+
   it('retains a nested component hint instead of absorbing the instance into ancestor SVG', async () => {
     vi.stubGlobal('__DEV__', false)
     vi.stubGlobal('figma', {

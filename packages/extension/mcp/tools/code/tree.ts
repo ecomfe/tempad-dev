@@ -1,13 +1,8 @@
-import {
-  classifySemanticAsset,
-  resolveSemanticTag,
-  suggestDepthLimit,
-  summarizeComponentHint
-} from '@/mcp/semantic-tree'
+import { getSemanticMarkup, suggestDepthLimit, summarizeComponentHint } from '@/mcp/semantic-tree'
 import { toDecimalPlace } from '@/utils/number'
 
 import type { GetCodeCacheContext } from './cache'
-import type { AutoLayoutHint, DataHint, NodeSnapshot, TreeStats, VisibleTree } from './model'
+import type { AutoLayoutHint, NodeSnapshot, TreeStats, VisibleTree } from './model'
 
 import { getInferredAutoLayout } from './layout-parent'
 
@@ -30,9 +25,22 @@ export function buildVisibleTree(
   const order: string[] = []
   const rootIds: string[] = []
 
-  const visit = (node: SceneNode, depth: number, parentId?: string) => {
+  // One cursor per level preserves preorder without depending on the JS call
+  // stack or materializing an unbounded sibling list.
+  const levels: { children: readonly SceneNode[]; index: number; parent?: NodeSnapshot }[] = [
+    { children: roots, index: 0 }
+  ]
+  while (levels.length) {
+    const depth = levels.length - 1
+    const level = levels[depth]!
+    if (level.index >= level.children.length) {
+      levels.pop()
+      continue
+    }
     checkpoint?.()
-    if (!node.visible) return
+    const node = level.children[level.index++]!
+    if (!node.visible) continue
+    const parent = level.parent
     if (stats.totalNodes >= NODE_WORK_BUDGET) {
       throw new Error(
         'Code read exceeds the 2,000-node work budget. Use get_structure to select a narrower node and retry.'
@@ -42,28 +50,38 @@ export function buildVisibleTree(
     stats.totalNodes += 1
     stats.maxDepth = Math.max(stats.maxDepth, depth)
 
+    const { tag, assetKind } = getSemanticMarkup(node)
+    const width = toDecimalPlace(node.width)
+    const height = toDecimalPlace(node.height)
     const snapshot: NodeSnapshot = {
       id: node.id,
       type: node.type,
-      tag: resolveSemanticTag(node),
+      tag,
       name: node.name ?? '',
-      visible: node.visible,
-      parentId,
+      visible: true,
+      parentId: parent?.id,
+      depth,
       children: [],
       bounds: {
         x: toDecimalPlace(node.x),
         y: toDecimalPlace(node.y),
-        width: toDecimalPlace(node.width),
-        height: toDecimalPlace(node.height)
+        width,
+        height
       },
-      renderBounds: getRenderBounds(node),
-      assetKind: classifySemanticAsset(node),
+      // Only invisible text and zero-size export candidates need native render bounds.
+      renderBounds:
+        node.type === 'TEXT' || (width <= 0 && height <= 0) ? getRenderBounds(node) : undefined,
+      assetKind,
       node
     }
 
-    const dataHint = composeDataHint(node)
-    if (dataHint) snapshot.dataHint = dataHint
+    if (node.type === 'INSTANCE') {
+      const componentHint = summarizeComponentHint(node)
+      if (componentHint) snapshot.dataHint = { 'data-hint-design-component': componentHint }
+    }
 
+    const siblings = parent ? parent.children : rootIds
+    siblings.push(snapshot.id)
     nodes.set(snapshot.id, snapshot)
     order.push(snapshot.id)
 
@@ -76,27 +94,16 @@ export function buildVisibleTree(
         })
       ) {
         stats.capped = true
-        snapshot.dataHint = { ...snapshot.dataHint, 'data-hint-id': node.id }
+        snapshot.dataHint = { ...snapshot.dataHint, 'data-hint-id': snapshot.id }
       }
-      return
+      continue
     }
 
     if ('children' in node) {
-      for (const child of node.children) {
-        checkpoint?.()
-        if (!child.visible) continue
-        snapshot.children.push(child.id)
-        visit(child, depth + 1, node.id)
-      }
+      const children = node.children
+      if (children.length) levels.push({ children, index: 0, parent: snapshot })
     }
   }
-
-  roots.forEach((root) => {
-    checkpoint?.()
-    if (!root.visible) return
-    rootIds.push(root.id)
-    visit(root, 0, undefined)
-  })
 
   // Bound the snapshot before native layout inference can inspect physical descendants.
   for (const snapshot of nodes.values()) {
@@ -134,29 +141,21 @@ function resolveAutoLayoutHint(
   checkpoint?: () => void,
   cache?: GetCodeCacheContext
 ): AutoLayoutHint | undefined {
-  if ('layoutMode' in node && node.layoutMode && node.layoutMode !== 'NONE') {
-    return undefined
-  }
+  const mode = 'layoutMode' in node && node.layoutMode
+  if (mode && mode !== 'NONE') return undefined
   if (getInferredAutoLayout(node, cache, checkpoint)) {
     return 'inferred'
   }
   return undefined
 }
 
-function composeDataHint(node: SceneNode): DataHint | undefined {
-  const hints: DataHint = {}
-
-  if (node.type === 'INSTANCE') {
-    const componentHint = summarizeComponentHint(node)
-    if (componentHint) hints['data-hint-design-component'] = componentHint
-  }
-
-  return Object.keys(hints).length ? hints : undefined
-}
-
 export function addSubtreeIds(id: string, tree: VisibleTree, target: Set<string>): void {
-  const node = tree.nodes.get(id)
-  if (!node || target.has(id)) return
-  target.add(id)
-  node.children.forEach((childId) => addSubtreeIds(childId, tree, target))
+  const pending = [id]
+  while (pending.length) {
+    const current = pending.pop()!
+    const node = tree.nodes.get(current)
+    if (!node || target.has(current)) continue
+    target.add(current)
+    for (let i = node.children.length - 1; i >= 0; i--) pending.push(node.children[i]!)
+  }
 }

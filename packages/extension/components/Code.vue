@@ -43,7 +43,13 @@ const highlighted = computed(() => {
   void prismReady.value
   const Prism = window.Prism
   const grammar = Prism?.languages[lang.value]
-  return Prism && grammar ? Prism.highlight(code.value, grammar, lang.value) : null
+  if (!Prism || !grammar) return null
+  try {
+    return Prism.highlight(code.value, grammar, lang.value)
+  } catch {
+    // A broken grammar must not leave the previous layer's code on screen.
+    return null
+  }
 })
 
 watchPostEffect(() => {
@@ -179,10 +185,16 @@ useEventListener(content, 'keydown', (event: KeyboardEvent) => {
 }
 
 .tp-code-content {
+  margin: 0;
+  font: inherit;
   padding: 0 8px 8px;
   overflow-x: auto;
   user-select: text;
   cursor: text;
+}
+
+.tp-code-content code {
+  font: inherit;
 }
 
 .tp-code-content :deep(.os-scrollbar) {

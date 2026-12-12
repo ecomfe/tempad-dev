@@ -11,6 +11,7 @@ export type NodeSnapshot = {
   name: string
   visible: boolean
   parentId?: string
+  depth?: number
   children: string[]
   bounds: { x: number; y: number; width: number; height: number }
   renderBounds?: { x: number; y: number; width: number; height: number } | null
@@ -30,6 +31,7 @@ export type TreeStats = {
 export type VisibleTree = {
   rootIds: string[]
   nodes: Map<string, NodeSnapshot>
+  layoutBoxes?: Map<NodeSnapshot, NodeSnapshot | null>
   order: string[]
   stats: TreeStats
 }

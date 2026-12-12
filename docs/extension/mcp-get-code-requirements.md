@@ -77,10 +77,11 @@ This document records the requirements and hard constraints for the MCP `get_cod
   - omits all direct children for that node,
   - lists omitted child ids in an inline code comment in render order,
   - emits a lightweight `shell` warning that points agents to that inline comment.
-- Before variable scanning or collection, a bounded preflight sums descendant text in UTF-8 bytes.
-  When descendant text alone already exceeds the response budget, and no plugin/unbounded override
-  requires the full tree, `get_code` collects only the root and skips descendant variable mapping,
-  plugin resolution, asset planning/export, and full rendering.
+- Before variable scanning or collection, a bounded preflight checks the minimum bytes required
+  by retained text and block markup. Exclude text that may become vector artwork. Text alone can
+  prove overflow before asset planning. A markup proof must account for vector consolidation.
+  For proven overflow, collect only the root and skip export and full rendering. Plugin and
+  unbounded calls still require full processing.
 - Other overflow causes still use the correctness-first fallback after normal collection. The
   preflight is deliberately a proof, not an output-size guess, so it must not discard work for trees
   that may still fit.
@@ -302,7 +303,8 @@ nearest non-GROUP/BOOLEAN ancestor. Rebase offsets by the boxed group's native o
 
 ## Performance
 
-- `getCSSAsync` must be called at most once per node.
+- Call `getCSSAsync` at most once per node. Bound concurrent descendant reads and process their
+  results in tree order. Do not start another read after cancellation or the deadline.
 - `getStyledTextSegments` only for text nodes.
 - Repeated node/style/variable/text-range/vector-analysis reads should go through one request-scoped cache context instead of pass-local ad hoc caches.
 - Text-segment rendering should use that same lookup context and resolve only variable fields

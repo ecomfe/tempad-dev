@@ -2,8 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   buildBoundedStructureOutline,
-  classifySemanticAsset,
-  resolveSemanticTag,
+  getSemanticMarkup,
   suggestDepthLimit,
   summarizeComponentHint
 } from '@/mcp/semantic-tree'
@@ -115,6 +114,19 @@ describe('mcp/semantic-tree', () => {
     expect(suggestDepthLimit([createNode('FRAME', 'root', {}, branches)], undefined, 2000)).toBe(1)
   })
 
+  it('does not materialize any child arrays below the overflowing level', () => {
+    const branches = Array.from({ length: 20 }, (_, i) => {
+      const branch = createNode('FRAME', String(i))
+      Object.defineProperty(branch, 'children', {
+        get() {
+          throw new Error('read below budget')
+        }
+      })
+      return branch
+    })
+    expect(suggestDepthLimit([createNode('FRAME', 'root', {}, branches)], undefined, 20)).toBe(0)
+  })
+
   it('stops a caller-budget scan before reading the remaining wide suffix', () => {
     let visibilityReads = 0
     const children = Array.from({ length: 20_000 }, (_, index) =>
@@ -175,12 +187,13 @@ describe('mcp/semantic-tree', () => {
   })
 
   it('classifies tags, media, and component hints used by get_code', () => {
-    expect(resolveSemanticTag(createNode('TEXT', 'text', { characters: 'A\nB' }))).toBe('p')
+    expect(getSemanticMarkup(createNode('TEXT', 'text', { characters: 'A\nB' }))).toEqual({
+      tag: 'p'
+    })
     const video = createNode('RECTANGLE', 'video', {
       fills: [{ type: 'VIDEO', videoHash: 'hash', visible: true }]
     })
-    expect(classifySemanticAsset(video)).toBe('image')
-    expect(resolveSemanticTag(video)).toBe('img')
+    expect(getSemanticMarkup(video)).toEqual({ tag: 'img', assetKind: 'image' })
     const instance = createNode('INSTANCE', 'button', {
       mainComponent: { name: 'Button', parent: { type: 'COMPONENT_SET', name: 'Button Group' } },
       componentProperties: {
@@ -310,7 +323,7 @@ describe('mcp/semantic-tree', () => {
     expect(outline.observedNodes).toBe(241)
     expect(outline.roots[0]?.children).toHaveLength(239)
     expect(outline.roots[0]?.children?.at(-1)?.id).toBe('238')
-    expect(visibilityReads).toBeLessThan(500)
+    expect(visibilityReads).toBe(240)
   })
 
   it('preserves an exact root even when it is a sparse wrapper', () => {
@@ -331,7 +344,7 @@ describe('mcp/semantic-tree', () => {
 
     expect(ids(outline.roots)).toEqual([['wrapper', [['9999', []]]]])
     expect(outline.observedNodes).toBe(2)
-    expect(visibilityReads).toBe(10_001)
+    expect(visibilityReads).toBe(10_000)
   })
 
   it('reserves all selected roots before a wide first subtree consumes the node cap', () => {

@@ -28,6 +28,18 @@ function node(
 }
 
 describe('mcp/code/assets plan', () => {
+  it('keeps mask-only subtrees structural unless a sibling supplies artwork', () => {
+    const nodes = new Map([
+      ['root', node('root', { children: ['mask-group', 'rect'] })],
+      ['mask-group', node('mask-group', { children: ['mask'] })],
+      ['mask', node('mask', { type: 'TEXT', isMask: true })],
+      ['rect', node('rect', { type: 'RECTANGLE' })]
+    ])
+    const tree = { nodes, order: [...nodes.keys()] } as unknown as VisibleTree
+    expect(planAssets(tree).vectorRoots).toEqual(new Set(['root']))
+    expect(planAssets(tree, new Set(['rect'])).vectorRoots).toEqual(new Set())
+  })
+
   it('exports boolean operations once without exporting their operands', () => {
     const tree = {
       order: ['boolean', 'operand'],

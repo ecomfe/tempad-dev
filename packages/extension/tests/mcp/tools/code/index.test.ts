@@ -241,7 +241,7 @@ describe('mcp/code handleGetCode', () => {
       expect(mocks.exportVectorAssets).not.toHaveBeenCalled()
       expect(mocks.collectNodeData).toHaveBeenCalledTimes(stage === 'plan' ? 1 : 2)
       // The final collection belongs exclusively to the root-only fallback.
-      expect(mocks.collectNodeData.mock.calls.at(-1)?.[4]).toEqual(new Set(['child']))
+      expect(mocks.collectNodeData.mock.calls.at(-1)?.[0].order).toEqual(['root'])
       expect(mocks.renderTree).not.toHaveBeenCalled()
     }
   )
@@ -316,11 +316,11 @@ describe('mcp/code handleGetCode', () => {
       expect(result.warnings?.map(({ type }) => type)).toEqual(['shell'])
       expect(result.literalClusters).toBeUndefined()
       expect(mocks.collectNodeData).toHaveBeenLastCalledWith(
-        tree,
+        { ...tree, order: ['root'] },
         expect.any(Object),
         expect.any(Map),
         expect.any(Object),
-        new Set(['a', 'b']),
+        new Set(),
         expect.any(Map),
         new Set(),
         expect.any(Function)
@@ -804,11 +804,11 @@ describe('mcp/code handleGetCode', () => {
       }
     )
     expect(mocks.collectNodeData).toHaveBeenCalledWith(
-      tree,
+      { ...tree, order: ['root'] },
       expect.any(Object),
       expect.any(Map),
       expect.any(Object),
-      new Set(['copy']),
+      new Set(),
       expect.any(Map),
       new Set(),
       expect.any(Function)

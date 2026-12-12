@@ -32,21 +32,15 @@ function parseRecord(value: string | null): Record<string, unknown> {
   throw new CorruptPluginStorageError()
 }
 
-function readPlugins(value: unknown): PluginRecord {
-  if (
-    !isRecord(value) ||
-    Object.entries(value).some(
-      ([source, plugin]) =>
-        !isRecord(plugin) ||
-        plugin.source !== source ||
-        typeof plugin.name !== 'string' ||
-        typeof plugin.code !== 'string' ||
-        (plugin.integrity !== undefined && typeof plugin.integrity !== 'string') ||
-        (plugin.resolvedUrl !== undefined && typeof plugin.resolvedUrl !== 'string')
-    )
+function isPlugin(source: string, plugin: unknown): plugin is PluginData {
+  return (
+    isRecord(plugin) &&
+    plugin.source === source &&
+    typeof plugin.name === 'string' &&
+    typeof plugin.code === 'string' &&
+    (plugin.integrity === undefined || typeof plugin.integrity === 'string') &&
+    (plugin.resolvedUrl === undefined || typeof plugin.resolvedUrl === 'string')
   )
-    throw new CorruptPluginStorageError()
-  return value as PluginRecord
 }
 
 export function createPluginStorage(storage: Storage, locks: LockManager) {
@@ -62,32 +56,44 @@ export function createPluginStorage(storage: Storage, locks: LockManager) {
     }
   }
 
-  function read() {
+  // Writes must use the entire stored object, including entries this version
+  // cannot load. Only an explicit edit of the same source can replace one.
+  function readRecord() {
     const stored = storage.getItem(PLUGIN_STORAGE_KEY)
-    if (stored !== null) return { plugins: readPlugins(parseRecord(stored)), legacy: false }
+    if (stored !== null) return { plugins: parseRecord(stored), legacy: false }
     const preferences = parseRecord(storage.getItem(PREFERENCE_STORAGE_KEY))
     if (Object.hasOwn(preferences, 'plugins')) {
-      return { plugins: readPlugins(preferences.plugins), legacy: true }
+      if (!isRecord(preferences.plugins)) throw new CorruptPluginStorageError()
+      return { plugins: preferences.plugins, legacy: true }
     }
-    return { plugins: {} as PluginRecord, legacy: false }
+    return { plugins: {}, legacy: false }
+  }
+
+  function read() {
+    const { plugins: stored, legacy } = readRecord()
+    const plugins: PluginRecord = Object.create(null)
+    for (const [source, plugin] of Object.entries(stored)) {
+      if (isPlugin(source, plugin)) plugins[source] = plugin
+    }
+    return { plugins, legacy }
   }
 
   async function migrate() {
     return locks.request(PLUGIN_STORAGE_KEY, () => {
-      const current = read()
+      const current = readRecord()
       if (current.legacy) storage.setItem(PLUGIN_STORAGE_KEY, JSON.stringify(current.plugins))
       if (storage.getItem(PLUGIN_STORAGE_KEY) !== null) removeLegacyBackup()
     })
   }
 
   async function save(source: string, plugin: PluginData | null) {
+    if (plugin !== null && !isPlugin(source, plugin)) throw new TypeError('Invalid plugin data.')
     // A fresh read alone is not atomic across renderer processes. Serialize the
     // complete mutation, including legacy migration, with the origin's Web Lock.
     return locks.request(PLUGIN_STORAGE_KEY, () => {
-      const current = read()
-      const next = { ...current.plugins }
-      if (plugin) next[source] = plugin
-      else delete next[source]
+      const current = readRecord()
+      const next = plugin ? { ...current.plugins, [source]: plugin } : current.plugins
+      if (!plugin) delete next[source]
       try {
         storage.setItem(PLUGIN_STORAGE_KEY, JSON.stringify(next))
       } catch (error) {
@@ -104,7 +110,7 @@ export function createPluginStorage(storage: Storage, locks: LockManager) {
   async function resetCorruptRecord() {
     return locks.request(PLUGIN_STORAGE_KEY, () => {
       try {
-        read()
+        readRecord()
         // Another tab may have recovered the record while this action was queued.
         return false
       } catch (error) {

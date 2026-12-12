@@ -60,11 +60,16 @@ A stalled root or unusable shell still fails.
      node visits and layout inference calls, without treating hidden layers as visible output nodes.
 
 2. **Preflight the response budget**
-   - Sum descendant text using UTF-8 bytes and stop as soon as it alone exceeds the inline budget.
+   - Sum UTF-8 bytes of descendant text, excluding masks and native vector subtrees that may
+     become artwork and blank literals that may render empty. Stop as soon as the text alone
+     exceeds the inline budget.
+   - If the node count and maximum depth allow a structural overflow, reuse the asset plan to
+     count only retained block `div` tags, their indentation and mandatory line breaks.
+     The coarse depth bound can trigger this check but cannot select a shell.
    - Disable the early shell path for plugin output and unbounded debug calls because those modes
      require full-tree semantics.
-   - When the preflight proves overflow, scan variables and collect styles for the root only, skip
-     asset planning/export and full rendering, then emit the existing shell contract.
+   - When the preflight proves overflow, visit only the root for variables, styles and mode hints.
+     Keep child geometry for the ordered omission comment. Skip export and full rendering.
 
 3. **Create request-scoped lookup context**
    - Create a `GetCodeCacheContext` near the existing variable cache.
@@ -80,7 +85,9 @@ A stalled root or unusable shell still fails.
 
 5. **Collect data**
    - `collectNodeData()`
-     - `getCSSAsync()` once per node (skipped nodes are excluded).
+     - Read root CSS independently for shell recovery, then keep at most four descendant
+       `getCSSAsync()` calls outstanding. Exclude skipped nodes and reuse request-local promises.
+       Consume in tree order so native completion order cannot affect styles, assets or warnings.
      - `getStyledTextSegments()` for text nodes.
      - Resolve fill/stroke style-backed CSS through shared lookup readers instead of issuing new ad hoc style/variable lookups per pass.
      - Project supported variable-backed properties to canonical CSS references using that node's
@@ -480,9 +487,8 @@ The request context is threaded through:
   paragraphs repeat indentation after soft breaks without indenting automatic wrapped lines.
   Ordinary text with zero paragraph geometry retains compact output.
 - Asset export is planned and executed once.
-- A descendant-text preflight can bypass descendant collection and all asset work when UTF-8 text
-  alone proves the response cannot fit. Tests assert that it short-circuits before scanning the rest
-  of a large synthetic tree.
+- Text overflow bypasses asset planning. Structural overflow reuses the normal plan and skips
+  descendant collection and export. Tests cover a full-depth chain and its single-SVG counterpart.
 - Plugin inputs are prepared four at a time, then sent in batches of at most 32 jobs with at most
   four sandbox Workers active.
 - Independent vector roots export in bounded batches of two; SVG and asset ordering remains the

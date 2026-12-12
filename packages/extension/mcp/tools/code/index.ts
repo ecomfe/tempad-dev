@@ -279,11 +279,11 @@ async function generateCode({
   const stamp = trace?.stamp ?? (() => {})
   const traceInfo: TraceInfo | undefined = trace ? { now, stamp } : undefined
   const { config, pluginCode } = tokenContext
+  const getAssetPlan = () => (assetPlan.current ??= planAssets(tree, undefined, cache))
   if (forceShell) {
     // A vector container may depend on masks or compositing across its children.
     // Reuse the full read's plan, including plugin overrides, whenever available.
-    assetPlan.current ??= planAssets(tree, undefined, cache)
-    if (assetPlan.current.vectorRoots.has(rootId)) throw new CodeDeadlineExceededError()
+    if (getAssetPlan().vectorRoots.has(rootId)) throw new CodeDeadlineExceededError()
   }
   const maxResultBytes = runtimeOptions.unbounded
     ? Number.MAX_SAFE_INTEGER
@@ -295,6 +295,7 @@ async function generateCode({
         maxResultBytes,
         pluginEnabled: !!pluginCode,
         unbounded: !!runtimeOptions.unbounded,
+        getAssetPlan,
         checkpoint
       })
   const earlyShell = forceShell || budgetPreflight?.kind === 'shell'
@@ -325,22 +326,22 @@ async function generateCode({
   t = now()
   const plan = earlyShell
     ? { vectorRoots: new Set<string>(), skippedIds: new Set<string>() }
-    : planAssets(tree, pluginSkipped, cache)
+    : (assetPlan.current ?? planAssets(tree, pluginSkipped, cache))
   if (!earlyShell) assetPlan.current = plan
   stamp('plan-assets', t)
 
   const assetRegistry = new Map<string, AssetDescriptor>()
-  const skipIds = earlyShell
-    ? new Set(tree.order.filter((id) => id !== rootId))
-    : buildSkipIds(plan.skippedIds, pluginSkipped)
+  // Retain child geometry for shell ordering, but visit only the root in every
+  // collection, sanitization and mode-hint pass.
+  const workTree = earlyShell ? { ...tree, order: tree.rootIds } : tree
   t = now()
   checkpoint?.()
   const collected = await collectNodeData(
-    tree,
+    workTree,
     config,
     assetRegistry,
     cache,
-    skipIds,
+    buildSkipIds(plan.skippedIds, pluginSkipped),
     nodeVariableIds,
     plan.vectorRoots,
     checkpoint
@@ -354,7 +355,7 @@ async function generateCode({
   }
 
   const { layout: layoutStyles } = prepareStyles({
-    tree,
+    tree: workTree,
     styles: collected.styles,
     vectorRoots: plan.vectorRoots,
     cache,
@@ -370,7 +371,7 @@ async function generateCode({
   checkpoint?.()
   stamp('export-assets', t)
 
-  const nodeMap = buildNodeMap(collected.nodes)
+  const nodeMap = earlyShell ? new Map([[rootId, nodes[0]!]]) : buildNodeMap(collected.nodes)
   const ctx: RenderContext = {
     signal: cache.signal,
     styles: collected.styles,
@@ -393,7 +394,7 @@ async function generateCode({
   const baseInput: Omit<PipelineInput, 'mode'> = {
     checkpoint,
     rootId,
-    tree,
+    tree: workTree,
     ctx,
     collected,
     vectorRoots: plan.vectorRoots,
