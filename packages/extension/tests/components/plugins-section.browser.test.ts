@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { userEvent } from 'vitest/browser'
 import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 
 vi.mock('@/utils/codegen', async (original) => ({
@@ -110,6 +111,16 @@ it('identifies corruption discovered during installation without replacing the i
   expect(localStorage.getItem('tempad-dev-plugins')).toBe('{broken')
   expect(host.querySelector('.tp-plugins-reset')).not.toBeNull()
   expect(options.value.activePluginSource).toBeNull()
+})
+
+it('tabs through Update before Remove without hovering the plugin', async () => {
+  plugins.value = { [source]: previous }
+  const host = mount(PluginsSection)
+  host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.focus()
+  for (const name of ['Update', 'Remove']) {
+    await userEvent.keyboard('{Tab}')
+    expect(document.activeElement?.getAttribute('aria-label')).toBe(name)
+  }
 })
 
 it('cancels an update when another tab removes its plugin before the download finishes', async () => {
