@@ -1,6 +1,8 @@
 import type { OutlineNode } from '@tempad-dev/shared'
 
 import { isVisibleMediaPaint } from '@/mcp/media'
+import { CANVAS_NODE_KEY_NAME, readAuthoringKey } from '@/mcp/tools/canvas/identity'
+import { hasCustomOrigin, hasFigma3d, readFigma3d } from '@/utils/figma-3d'
 import { toPascalCase } from '@/utils/string'
 
 const NODE_CAP = 2048
@@ -22,8 +24,11 @@ export function isVectorLikeNode(node: Pick<SceneNode, 'type'>): boolean {
 function getWrapperChild(node: SceneNode): SceneNode | undefined {
   if (
     !('children' in node) ||
-    node.type === 'SECTION' ||
-    ('isMask' in node && node.isMask) ||
+    (node.type !== 'FRAME' && node.type !== 'GROUP') ||
+    ('clipsContent' in node && node.clipsContent) ||
+    node.isMask ||
+    node.rotation ||
+    node.opacity < 1 ||
     hasExplicitOverflow(node) ||
     hasExplicitAutoLayout(node) ||
     hasPadding(node)
@@ -36,7 +41,13 @@ function getWrapperChild(node: SceneNode): SceneNode | undefined {
     if (found) return undefined
     found = child
   }
-  return found && !hasVisibleSurface(node) ? found : undefined
+  if (!found || hasVisibleSurface(node)) return
+  // Keep addressable or transformed parents at every outline depth.
+  if (readAuthoringKey(node, CANVAS_NODE_KEY_NAME)) return
+  const spatial = readFigma3d(node)
+  if (hasFigma3d(spatial) || (spatial.transformOrigin && hasCustomOrigin(spatial.transformOrigin)))
+    return
+  return found
 }
 
 export function getSemanticMarkup(node: SceneNode): {

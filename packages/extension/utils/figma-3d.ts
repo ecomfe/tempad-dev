@@ -21,6 +21,15 @@ export function readFigma3d(node: SceneNode): Figma3dProperties {
   }
 }
 
+export function hasCustomOrigin(origin: CanvasTransformOrigin): boolean {
+  return (
+    origin.x.unit !== 'PERCENT' ||
+    origin.x.value !== 50 ||
+    origin.y.unit !== 'PERCENT' ||
+    origin.y.value !== 50
+  )
+}
+
 export function hasFigma3d(properties: Figma3dProperties): boolean {
   return (
     (!!properties.transform3d && properties.transform3d.type !== 'NONE') || !!properties.scene3d

@@ -247,6 +247,21 @@ describe('mcp/semantic-tree', () => {
     }
   )
 
+  it.each([
+    { getSharedPluginData: () => 'managed' },
+    { clipsContent: true },
+    { rotation: 45 },
+    { opacity: 0.5 },
+    { transform3d: { type: 'FREEFORM' } },
+    { transformOrigin: { x: { unit: 'PIXELS', value: 0 }, y: { unit: 'PIXELS', value: 0 } } }
+  ])('retains a wrapper with meaningful state %j', (state) => {
+    const wrapper = createNode('FRAME', 'wrapper', state, [createNode('TEXT', 'label')])
+    const root = createNode('FRAME', 'root', {}, [wrapper])
+    expect(ids(buildBoundedStructureOutline([root], undefined, 240).roots)).toEqual([
+      ['root', [['wrapper', [['label', []]]]]]
+    ])
+  })
+
   it('observes one node beyond the bounded prefix to prove truncation', () => {
     const roots = Array.from({ length: 260 }, (_, index) =>
       createNode('RECTANGLE', `sibling-${index}`)

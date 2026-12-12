@@ -28,6 +28,26 @@ afterEach(() => {
 })
 
 describe('canvas 3D transforms', () => {
+  it('keeps a single-child group addressable when expanding a native outline', async () => {
+    const fixture = createFixture()
+    const created = await handleApplyCanvas({
+      mode: 'create',
+      markup:
+        '<div data-key="root" class="flex w-80 h-60"><div data-key="group" class="w-fit h-fit"><div data-key="child" class="absolute left-0 top-0 w-10 h-10"/></div></div>',
+      native: { group: { figma: { group: true, transform3d } } }
+    })
+    const root = fixture.getNode(created.rootNodeId!)
+    // Native groups have no frame fill. The general node fake supplies one.
+    Object.assign(fixture.getNode(created.nodeIdsByKey.group!), { fills: [] })
+    for (const depth of [1, 2, undefined]) {
+      expect(handleGetStructure([root], depth, true).roots[0]?.children?.[0]).toMatchObject({
+        id: created.nodeIdsByKey.group,
+        authoringKey: 'group',
+        native: { transform3d }
+      })
+    }
+  })
+
   it('creates, reads, preserves, updates, and clears 3D state without changing layout', async () => {
     const fixture = createFixture()
     const native = {
