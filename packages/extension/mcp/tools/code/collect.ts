@@ -13,7 +13,7 @@ import type { GetCodeCacheContext } from './cache'
 import type { CollectedData, NodeSnapshot, VisibleTree } from './model'
 
 import { hasMediaFills, replaceMediaUrlsWithAssets } from './assets'
-import { getNodeSemanticsCached, getPaintsFromState, getRawCssCached } from './cache'
+import { getNodeSemanticsCached, getRawCssCached } from './cache'
 import {
   getLayoutParent,
   hasClippedOverflow,
@@ -293,8 +293,8 @@ function createNodePaintStyleInput(snapshot: NodeSnapshot, cache: GetCodeCacheCo
   return {
     fillStyleId: semantics.paint.fillStyleId,
     strokeStyleId: semantics.paint.strokeStyleId,
-    fills: getPaintsFromState(semantics.paint.fillsState),
-    strokes: getPaintsFromState(semantics.paint.strokesState),
+    fills: semantics.fills,
+    strokes: semantics.strokes,
     dimensions:
       Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0
         ? { width, height }

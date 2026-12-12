@@ -1,14 +1,9 @@
-import { isRenderablePaint } from '@/utils/figma-paint'
+import { getNodePaints, isRenderablePaint } from '@/utils/figma-paint'
 
 import type { GetCodeCacheContext } from '../cache'
 import type { NodeSnapshot, VisibleTree } from '../model'
 
-import {
-  getNodeSemanticsCached,
-  getPaintsFromState,
-  hasRenderableStrokes,
-  hasVisibleEffects
-} from '../cache'
+import { getNodeSemanticsCached, hasRenderableStrokes, hasVisibleEffects } from '../cache'
 import { type PaintChannel, resolveSolidPaintChannel, resolveStylePaintChannel } from './paint'
 
 const PAINT_KINDS = ['fills', 'strokes'] as const
@@ -106,7 +101,7 @@ function collectPaintChannels(
         : semantics.paint.strokesState
 
   if (paintsState?.kind === 'unsupported') return null
-  const paints = paintsState == null ? readLivePaints(node, kind) : getPaintsFromState(paintsState)
+  const paints = semantics ? semantics[kind] : getNodePaints(node, kind)
   if (paints == null) return []
   if (kind === 'strokes' && !(semantics?.paint.hasRenderableStroke ?? hasRenderableStrokes(node))) {
     return []
@@ -125,15 +120,6 @@ function collectPaintChannels(
   }
 
   return channels
-}
-
-function readLivePaints(
-  node: SceneNode,
-  kind: (typeof PAINT_KINDS)[number]
-): Paint[] | ReadonlyArray<Paint> | null {
-  if (!(kind in node)) return null
-  const paints = (node as { fills?: unknown; strokes?: unknown })[kind]
-  return Array.isArray(paints) ? paints : null
 }
 
 function isMaskNode(node: SceneNode): boolean {

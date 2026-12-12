@@ -14,6 +14,9 @@ export type PaintArrayState =
 
 export type NodeSemanticSnapshot = {
   isMask: boolean
+  boundVariables: SceneNode['boundVariables']
+  fills: readonly Paint[] | null
+  strokes: readonly Paint[] | null
   paint: {
     fillsState: PaintArrayState
     strokesState: PaintArrayState

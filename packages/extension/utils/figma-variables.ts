@@ -160,6 +160,10 @@ export function collectNodeVariableIds(
   return ids
 }
 
+export function getNodeBindings(node: SceneNode, readers: FigmaLookupReaders) {
+  return readers.getBoundVariables ? readers.getBoundVariables(node) : node.boundVariables
+}
+
 export function collectNodeVariableIdsInto(
   node: SceneNode,
   ids: Set<string>,
@@ -167,11 +171,7 @@ export function collectNodeVariableIdsInto(
   checkpoint?: () => void
 ): void {
   checkpoint?.()
-  collectVariableIdsFromValue(
-    (node as { boundVariables?: unknown }).boundVariables,
-    ids,
-    checkpoint
-  )
+  collectVariableIdsFromValue(getNodeBindings(node, readers), ids, checkpoint)
   checkpoint?.()
   collectPaintOrEffectVariableIds((node as { fills?: unknown }).fills, ids, checkpoint)
   checkpoint?.()
@@ -267,12 +267,7 @@ export function resolveTextNodeVariableId(
     readers
   )
   checkpoint?.()
-  return (
-    styleId ??
-    getSingleVariableId(
-      (node as { boundVariables?: Record<string, unknown> }).boundVariables?.[field]
-    )
-  )
+  return styleId ?? getSingleVariableId(getNodeBindings(node, readers)?.[field])
 }
 
 export function resolveTextSegmentVariable(

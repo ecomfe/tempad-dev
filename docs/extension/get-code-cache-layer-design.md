@@ -67,6 +67,7 @@ are cached by node, start/end and field; direct readers may omit that optional h
 It preserves:
 
 - paint arrays as `missing | unsupported | array`
+- native node bindings shared by candidate discovery, styles and vector analysis
 - fill/stroke style ids
 - derived booleans such as visible fill/stroke, renderable stroke, image fill, visible effects
 - explicit layout fields
@@ -74,7 +75,9 @@ It preserves:
 - geometry fields needed by positioning helpers
 
 The important part is that unsupported values stay unsupported.
-The cache records what Figma returned; it does not synthesize alternate semantics.
+The cache keeps the original paints. Its fill and stroke accessors supply missing
+solid colors' variable bindings only when node aliases align with every paint
+slot. Direct paint bindings take precedence.
 Paint, layout and geometry load independently. Inferred layout and clipped overflow
 store only completed results. Each scan receives the current attempt's checkpoint
 so a shell or later root can safely reuse a snapshot after a full read times out.
@@ -83,13 +86,13 @@ so a shell or later root can safely reuse a snapshot after a full read times out
 
 `PaintStyleSummary` stores:
 
-- raw style paints
+- native style paints with any unambiguous indexed bindings
 - visible paint count
 - single visible paint
 - single visible solid paint
 
 It intentionally does not cache gradient strings by `styleId` alone.
-Gradients still depend on the current node size and are resolved at the call site from cached raw paints plus the current width/height.
+Gradients depend on the current node size and are resolved at the call site from cached paints plus the current width/height.
 
 ### Vector analysis
 

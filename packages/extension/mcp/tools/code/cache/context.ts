@@ -1,6 +1,8 @@
-import { isRenderablePaint } from '@/utils/figma-paint'
+import { getStylePaints, isRenderablePaint } from '@/utils/figma-paint'
 
 import type { CacheMetrics, GetCodeCacheContext, PaintStyleSummary } from './types'
+
+import { getNodeSemanticsCached } from './node-semantics'
 
 function createDefaultMetrics(): CacheMetrics {
   return {
@@ -48,6 +50,7 @@ export function createGetCodeCacheContext(
     vectorAnalysis: new Map(),
     metrics: options?.metrics ? createDefaultMetrics() : undefined,
     readers: {
+      getBoundVariables: (node) => getNodeSemanticsCached(node, ctx).boundVariables,
       getStyleById: (id) => getStyleByIdFromContext(id, ctx),
       getVariableById: (id) => getVariableByIdFromContext(id, ctx),
       getRangeBoundVariable: (node, start, end, field) => {
@@ -127,9 +130,8 @@ export function getPaintStyleCached(
 
   incrementMetric(ctx.metrics, 'paintStyleMisses')
 
-  const style = getStyleByIdFromContext(styleId, ctx)
-  const paints = style && 'paints' in style ? style.paints : undefined
-  if (!Array.isArray(paints)) {
+  const paints = getStylePaints(getStyleByIdFromContext(styleId, ctx))
+  if (!paints) {
     ctx.paintStyles.set(styleId, null)
     return null
   }

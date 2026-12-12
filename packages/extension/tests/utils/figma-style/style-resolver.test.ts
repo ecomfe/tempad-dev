@@ -82,6 +82,43 @@ describe('figma/style-resolver paint precedence', () => {
     ).toEqual(expected)
   })
 
+  it('keeps the direct paint alias when an indexed binding disagrees', async () => {
+    const paint: SolidPaint = {
+      ...solidPaint({ r: 1, g: 0, b: 0 }),
+      boundVariables: { color: { type: 'VARIABLE_ALIAS', id: 'direct' } }
+    }
+    installFigmaMocks({
+      variables: { direct: { name: 'Direct' } as Variable, other: { name: 'Other' } as Variable }
+    })
+    const result = await resolveStylesFromNodeData(
+      { color: '#F00' },
+      { fills: [paint], fillVariableBindings: [{ id: 'other' }] }
+    )
+    expect(result.color).toBe('var(--Direct, #F00)')
+  })
+
+  it.each(['node', 'style'])(
+    'ignores a compact %s binding list when the owning paint is unknown',
+    async (source) => {
+      const paints = [
+        solidPaint({ r: 1, g: 0, b: 0 }),
+        { ...solidPaint({ r: 0, g: 0, b: 1 }), visible: false }
+      ]
+      const bindings = [{ id: 'other' }]
+      installFigmaMocks({
+        variables: { other: { name: 'Other' } as Variable },
+        styles: { paint: paintStyle(paints, { paints: bindings }) }
+      })
+      const result = await resolveStylesFromNodeData(
+        { background: '#F00' },
+        source === 'style'
+          ? { fillStyleId: 'paint' }
+          : { fills: paints, fillVariableBindings: bindings }
+      )
+      expect(result).toEqual({ 'background-color': '#F00' })
+    }
+  )
+
   it.each(['node', 'style'])(
     'uses indexed %s base bindings below images without changing foreground scalar bindings',
     async (source) => {

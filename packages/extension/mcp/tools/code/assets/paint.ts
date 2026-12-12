@@ -1,5 +1,5 @@
 import { formatHexAlpha } from '@/utils/css'
-import { isRenderablePaint } from '@/utils/figma-paint'
+import { getStylePaints, isRenderablePaint } from '@/utils/figma-paint'
 import { getVariableCssExpr } from '@/utils/figma-variables'
 
 import type { GetCodeCacheContext } from '../cache'
@@ -51,11 +51,8 @@ export function resolveStylePaintChannel(
       return resolveSolidPaintChannel(summary.singleVisibleSolidPaint, ctx)
     }
 
-    const style = figma.getStyleById(styleId)
-    if (!style || !('paints' in style) || !Array.isArray(style.paints)) return null
-
-    const visible = style.paints.filter(isRenderablePaint)
-    if (visible.length !== 1) return null
+    const visible = getStylePaints(figma.getStyleById(styleId))?.filter(isRenderablePaint)
+    if (visible?.length !== 1) return null
     const [paint] = visible
     if (paint?.type !== 'SOLID') return null
 

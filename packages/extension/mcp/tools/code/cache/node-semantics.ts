@@ -1,6 +1,6 @@
 import { isVisibleMediaPaint } from '@/mcp/media'
 import { readFigma3d } from '@/utils/figma-3d'
-import { isRenderablePaint } from '@/utils/figma-paint'
+import { isRenderablePaint, withPaintBindings } from '@/utils/figma-paint'
 
 import type { GetCodeCacheContext, NodeSemanticSnapshot, PaintArrayState } from './types'
 
@@ -30,6 +30,9 @@ class CachedNodeSemantics implements NodeSemanticSnapshot {
   #layout?: NodeSemanticSnapshot['layout']
   #geometry?: CachedGeometry
   #isMask?: boolean
+  #bindings?: SceneNode['boundVariables'] | null
+  #fills?: readonly Paint[] | null
+  #strokes?: readonly Paint[] | null
 
   constructor(node: SceneNode) {
     this.#node = node
@@ -49,6 +52,23 @@ class CachedNodeSemantics implements NodeSemanticSnapshot {
 
   get isMask() {
     return (this.#isMask ??= 'isMask' in this.#node && this.#node.isMask === true)
+  }
+
+  get boundVariables() {
+    if (this.#bindings === undefined) this.#bindings = this.#node.boundVariables ?? null
+    return this.#bindings ?? undefined
+  }
+
+  get fills() {
+    if (this.#fills === undefined)
+      this.#fills = boundPaints(this.paint.fillsState, this.boundVariables?.fills)
+    return this.#fills
+  }
+
+  get strokes() {
+    if (this.#strokes === undefined)
+      this.#strokes = boundPaints(this.paint.strokesState, this.boundVariables?.strokes)
+    return this.#strokes
   }
 }
 
@@ -109,8 +129,11 @@ class CachedGeometry {
   }
 }
 
-export function getPaintsFromState(state: PaintArrayState): readonly Paint[] | null {
-  return state.kind === 'array' ? state.paints : null
+function boundPaints(
+  state: PaintArrayState,
+  bindings?: readonly VariableAlias[]
+): readonly Paint[] | null {
+  return state.kind === 'array' ? withPaintBindings(state.paints, bindings) : null
 }
 
 function readPaintArrayState(node: SceneNode, key: 'fills' | 'strokes'): PaintArrayState {

@@ -11,18 +11,18 @@ import type {
   PaintVariableBindings
 } from './types'
 
+import { normalizeFigmaVarName, replaceVarFunctions, splitByTopLevelComma } from '../css'
 import {
-  formatHexAlpha,
-  normalizeFigmaVarName,
-  replaceVarFunctions,
-  splitByTopLevelComma
-} from '../css'
-import { getBackgroundColorPaint, getCssPaintLayers, getPaintResolutionSize } from '../figma-paint'
-import { getVariableCssName, resolveVariableAlias } from '../figma-variables'
+  getBackgroundColorPaint,
+  getCssPaintLayers,
+  getPaintResolutionSize,
+  getStylePaints,
+  withPaintBindings
+} from '../figma-paint'
 import {
   resolveBackgroundFillFromPaints,
   resolveGradientFromPaints,
-  resolveSolidFromPaints
+  resolveSolidPaint
 } from './gradient'
 
 const BG_URL_RE = /url\(/i
@@ -39,7 +39,6 @@ type ResolvedPaintValue = {
 }
 type PaintSource = {
   paints: PaintList
-  bindings?: PaintVariableBindings
   name?: string
 }
 export type ResolveStyleOptions = {
@@ -48,10 +47,6 @@ export type ResolveStyleOptions = {
 
 function hasStyleId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0
-}
-
-function isPaintStyle(style: BaseStyle | null): style is PaintStyle {
-  return !!style && 'paints' in style && Array.isArray(style.paints)
 }
 
 function isVisibleSolidPaint(paint: Paint | null | undefined): paint is SolidPaint {
@@ -72,52 +67,16 @@ function getSingleVisibleSolidPaint(paints: PaintList): SolidPaint | null {
   return visibleSolid
 }
 
-function getIndexedVariableBinding(bindings: PaintVariableBindings, index: number): unknown {
-  if (!Array.isArray(bindings)) return null
-  const binding = bindings[index]
-  if (Array.isArray(binding)) return binding[0] ?? null
-  return binding ?? null
-}
-
-function resolveBoundSolidPaint(
-  paint: SolidPaint,
-  index: number,
-  bindings: PaintVariableBindings,
-  readers: FigmaLookupReaders
-): string | null {
-  const binding = getIndexedVariableBinding(bindings, index)
-  const variable =
-    binding && typeof binding === 'object'
-      ? resolveVariableAlias(binding as { id?: unknown }, readers)
-      : null
-  if (!variable) return null
-
-  return `var(${getVariableCssName(variable)}, ${formatHexAlpha(paint.color, paint.opacity)})`
-}
-
-function resolveSolidPaintWithBindings(
-  paint: SolidPaint,
-  index: number,
-  bindings: PaintVariableBindings,
-  readers: FigmaLookupReaders
-): string | null {
-  return (
-    resolveBoundSolidPaint(paint, index, bindings, readers) ??
-    resolveSolidFromPaints([paint], readers)
-  )
-}
-
 function resolvePaintValueFromPaints(
   paints: PaintList,
   size?: PaintResolutionSize,
-  readers: FigmaLookupReaders = DEFAULT_READERS,
-  bindings?: PaintVariableBindings
+  readers: FigmaLookupReaders = DEFAULT_READERS
 ): ResolvedPaintValue | null {
   if (!paints) return null
   const layers = getCssPaintLayers(paints)
   const front = layers[0]
   if (!front) return null
-  const { paint, index } = front
+  const { paint } = front
   // Scalar channels cannot represent lower paints showing through a composited front layer.
   // Keep native CSS there; background layers are resolved separately without flattening.
   if (
@@ -129,7 +88,7 @@ function resolvePaintValueFromPaints(
     return null
   }
   if (isVisibleSolidPaint(paint)) {
-    const solidColor = resolveSolidPaintWithBindings(paint, index, bindings, readers)
+    const solidColor = resolveSolidPaint(paint, readers)
     return solidColor ? { solidColor } : null
   }
   const gradient = resolveGradientFromPaints([paint], size, readers)
@@ -166,12 +125,11 @@ function getPaintStyleSource(
 
   try {
     const style = readers.getStyleById(styleId)
-    if (!isPaintStyle(style)) return null
+    const paints = getStylePaints(style)
+    if (!paints) return null
     return {
-      paints: style.paints,
-      name: typeof style.name === 'string' ? style.name : undefined,
-      bindings: (style as { boundVariables?: { paints?: PaintVariableBindings } }).boundVariables
-        ?.paints
+      paints,
+      name: typeof style?.name === 'string' ? style.name : undefined
     }
   } catch (error) {
     console.warn(`Failed to resolve ${kind} style:`, error)
@@ -186,19 +144,23 @@ function getEffectivePaintSource(
   kind: 'fill' | 'stroke',
   readers: FigmaLookupReaders = DEFAULT_READERS
 ): PaintSource {
-  return getPaintStyleSource(styleId, kind, readers) ?? { paints, bindings }
+  return (
+    getPaintStyleSource(styleId, kind, readers) ?? {
+      paints: paints && withPaintBindings(paints, bindings)
+    }
+  )
 }
 
 function createNodePaintStyleInput(node: SceneNode): NodePaintStyleInput {
-  const boundVariables = (node as { boundVariables?: Record<string, unknown> }).boundVariables
+  const boundVariables = node.boundVariables
 
   return {
     fillStyleId: 'fillStyleId' in node ? node.fillStyleId : null,
     strokeStyleId: 'strokeStyleId' in node ? node.strokeStyleId : null,
     fills: 'fills' in node && Array.isArray(node.fills) ? node.fills : null,
     strokes: 'strokes' in node && Array.isArray(node.strokes) ? node.strokes : null,
-    fillVariableBindings: boundVariables?.fills as PaintVariableBindings | undefined,
-    strokeVariableBindings: boundVariables?.strokes as PaintVariableBindings | undefined,
+    fillVariableBindings: boundVariables?.fills,
+    strokeVariableBindings: boundVariables?.strokes,
     dimensions: getPaintResolutionSize(node)
   }
 }
@@ -358,8 +320,7 @@ export async function resolveStylesFromNodeData(
   const resolvedFillBase = resolvePaintValueFromPaints(
     effectiveFillPaints,
     input.dimensions,
-    readers,
-    effectiveFillSource.bindings
+    readers
   )
   const safeFillStyleNameVarExpr = getSafePaintStyleNameVarExpr(
     effectiveFillSource,
@@ -382,13 +343,7 @@ export async function resolveStylesFromNodeData(
   if (imageBackground && imageBackground !== processed.background && effectiveFillPaints) {
     const base = getBackgroundColorPaint(effectiveFillPaints)
     const baseColor = base
-      ? (safeFillStyleNameVarExpr ??
-        resolveSolidPaintWithBindings(
-          base.paint,
-          base.index,
-          effectiveFillSource.bindings,
-          readers
-        ))
+      ? (safeFillStyleNameVarExpr ?? resolveSolidPaint(base.paint, readers))
       : null
     if (baseColor) {
       processed['background-color'] = baseColor
@@ -400,9 +355,7 @@ export async function resolveStylesFromNodeData(
     ? null
     : resolveBackgroundFillFromPaints(effectiveFillPaints, input.dimensions, readers, {
         background: processed.background,
-        resolveSolidPaint: (paint, readers, index) =>
-          safeFillStyleNameVarExpr ??
-          resolveSolidPaintWithBindings(paint, index, effectiveFillSource.bindings, readers)
+        resolveSolidPaint: safeFillStyleNameVarExpr ? () => safeFillStyleNameVarExpr : undefined
       })
   const appliedResolvedBackgroundFill = applyResolvedBackgroundFill(
     processed,
@@ -449,8 +402,7 @@ export async function resolveStylesFromNodeData(
   const resolvedStrokeBase = resolvePaintValueFromPaints(
     effectiveStrokeSource.paints,
     input.dimensions,
-    readers,
-    effectiveStrokeSource.bindings
+    readers
   )
   const safeStrokeStyleNameVarExpr = getSafePaintStyleNameVarExpr(
     effectiveStrokeSource,

@@ -19,10 +19,37 @@ import {
 import { getInferredAutoLayout } from '@/mcp/tools/code/layout-parent'
 import { cleanFigmaSpecificStyles } from '@/mcp/tools/code/styles/background'
 import { collectCandidateVariableIds } from '@/mcp/tools/token/candidates'
-import { TEXT_VARIABLE_FIELDS } from '@/utils/figma-variables'
+import { collectNodeVariableIds, TEXT_VARIABLE_FIELDS } from '@/utils/figma-variables'
 import { formatNodeStyleForMcp } from '@/utils/variable-output'
 
 describe('code cache context', () => {
+  it('shares native bindings across reads without mutating paints or reusing a previous request', () => {
+    const paint = Object.freeze({ type: 'SOLID', color: { r: 0, g: 0, b: 1 } })
+    const paints = Object.freeze([paint])
+    const read = vi
+      .fn()
+      .mockReturnValueOnce({ fills: [{ type: 'VARIABLE_ALIAS', id: 'first' }] })
+      .mockReturnValueOnce(undefined)
+    const node = {
+      id: 'icon',
+      type: 'VECTOR',
+      fills: paints,
+      get boundVariables() {
+        return read()
+      }
+    } as unknown as SceneNode
+    const cache = createGetCodeCacheContext()
+    expect(collectNodeVariableIds(node, cache.readers)).toEqual(new Set(['first']))
+    const { fills } = getNodeSemanticsCached(node, cache)
+    expect(fills).toMatchObject([{ boundVariables: { color: { id: 'first' } } }])
+    expect(getNodeSemanticsCached(node, cache).fills).toBe(fills)
+    expect(read).toHaveBeenCalledTimes(1)
+    const fresh = getNodeSemanticsCached(node, createGetCodeCacheContext())
+    expect(fresh.fills).toBe(paints)
+    expect(fresh.boundVariables).toBeUndefined()
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
   it.each(['throw', 'reject'] as const)(
     'shares a failed native CSS %s only within the current request',
     async (failure) => {

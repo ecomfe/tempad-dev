@@ -11,7 +11,9 @@ import {
 import {
   getBackgroundColorPaint,
   getCssPaintLayers,
+  getNodePaints,
   getPaintResolutionSize,
+  getStylePaints,
   isRenderablePaint
 } from '@/utils/figma-paint'
 import {
@@ -27,7 +29,7 @@ import { getVariableCssExpr } from '@/utils/figma-variables'
 import type { GetCodeCacheContext } from '../cache'
 import type { StyleMap } from './types'
 
-import { getNodeSemanticsCached, getPaintStyleCached, getPaintsFromState } from '../cache'
+import { getNodeSemanticsCached, getPaintStyleCached } from '../cache'
 
 const BG_URL_RE = /url\(/i
 
@@ -46,7 +48,7 @@ export function cleanFigmaSpecificStyles(
   if (!node) return style
 
   const processed = style
-  const fills = getNodeFills(node, ctx)
+  const fills = ctx ? getNodeSemanticsCached(node, ctx).fills : getNodePaints(node, 'fills')
   const styleFillPaints = getFillStylePaints(node, ctx)
   const activeFillPaints = styleFillPaints ?? fills
   const gradientSize = getPaintResolutionSize(node)
@@ -132,18 +134,6 @@ function getFillStyleId(node: SceneNode, ctx?: GetCodeCacheContext): string | nu
   return typeof styleId === 'string' && styleId.length > 0 ? styleId : null
 }
 
-function getNodeFills(node: SceneNode, ctx?: GetCodeCacheContext): ReadonlyArray<Paint> | null {
-  if (ctx) return getPaintsFromState(getNodeSemanticsCached(node, ctx).paint.fillsState)
-  if ('fills' in node && Array.isArray(node.fills)) {
-    return node.fills
-  }
-  return null
-}
-
-function isPaintStyle(style: BaseStyle | null): style is PaintStyle {
-  return !!style && 'paints' in style && Array.isArray(style.paints)
-}
-
 function isSolidPaint(paint: Paint): paint is SolidPaint {
   return paint.type === 'SOLID'
 }
@@ -176,9 +166,7 @@ function getFillStylePaints(
   }
 
   try {
-    const style = figma.getStyleById(styleId)
-    if (!isPaintStyle(style)) return null
-    return style.paints
+    return getStylePaints(figma.getStyleById(styleId))
   } catch {
     return null
   }
@@ -194,7 +182,7 @@ function resolveSolidPaintColor(
   if (bound && typeof bound === 'object' && 'id' in bound && bound.id) {
     try {
       const variable = readers.getVariableById(bound.id)
-      if (variable) return getVariableCssExpr(variable)
+      if (variable) return getVariableCssExpr(variable, readers.variableNames)
     } catch {
       // noop
     }

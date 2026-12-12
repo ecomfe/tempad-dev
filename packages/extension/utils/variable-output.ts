@@ -5,6 +5,7 @@ import { normalizeCustomPropertyName, replaceVarFunctions, transformCssValue } f
 import {
   collectNodeVariableIds,
   disambiguateVariableNames,
+  getNodeBindings,
   getSingleVariableId,
   getVariableCodeSyntax,
   getVariableCssExpr,
@@ -250,7 +251,7 @@ function applyBoundFields(
   format: VariableFormatter,
   readers: FigmaLookupReaders
 ): void {
-  const bindings = (node as { boundVariables?: Record<string, unknown> }).boundVariables
+  const bindings: Record<string, unknown> | undefined = getNodeBindings(node, readers)
   if (!bindings) return
 
   for (const [field, props] of Object.entries(fields)) {

@@ -12,7 +12,7 @@ import { nestedCssToClassNames } from '@/utils/tailwind'
 import type { GetCodeCacheContext } from '../cache'
 import type { StyleMap, StyleStep } from './types'
 
-import { getNodeSemanticsCached, getPaintsFromState } from '../cache'
+import { getNodeSemanticsCached } from '../cache'
 import { cleanFigmaSpecificStyles } from './background'
 import { inferResizingStyles, mergeInferredAutoLayout } from './layout'
 import { applyOverflowStyles } from './overflow'
@@ -58,7 +58,7 @@ export function stripInertShadows(
 
 function hasRenderableFill(node: SceneNode, ctx?: GetCodeCacheContext): boolean {
   const fills = ctx
-    ? getPaintsFromState(getNodeSemanticsCached(node, ctx).paint.fillsState)
+    ? getNodeSemanticsCached(node, ctx).fills
     : 'fills' in node && Array.isArray(node.fills)
       ? node.fills
       : null

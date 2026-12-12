@@ -39,7 +39,10 @@ function fixture(syntax: string, type: Variable['resolvedType'] = 'COLOR') {
         id,
         name: id === 'collection' ? 'Theme' : id,
         defaultModeId: 'mode',
-        modes: [{ modeId: 'mode', name: 'Default' }]
+        modes: [
+          { modeId: 'mode', name: 'Default' },
+          ...(id === 'ink' ? [{ modeId: 'night', name: 'Night' }] : [])
+        ]
       })
     },
     getImageByHash: () => ({
@@ -157,6 +160,102 @@ it.each([false, true])(
     expect(siblings.tokens).toEqual(result.tokens)
   }
 )
+
+function accentFixture() {
+  fixture('')
+  const red = { r: 1, g: 0, b: 0, a: 1 }
+  const blue = { r: 0, g: 0, b: 1, a: 1 }
+  const green = { r: 0, g: 1, b: 0, a: 1 }
+  vi.spyOn(figma.variables, 'getVariableById').mockImplementation((id) => {
+    const valuesByMode = id === 'ink' ? { mode: blue, night: green } : { mode: red }
+    return {
+      id,
+      name: 'Accent',
+      variableCollectionId: id,
+      resolvedType: 'COLOR',
+      valuesByMode,
+      resolveForConsumer: (node: SceneNode) => ({
+        value:
+          node.resolvedVariableModes?.[id] === 'night' ? valuesByMode.night : valuesByMode.mode,
+        resolvedType: 'COLOR'
+      })
+    } as unknown as Variable
+  })
+  return {
+    ink: { color: blue, boundVariables: { color: { type: 'VARIABLE_ALIAS', id: 'ink' } } },
+    surface: { color: red, boundVariables: { color: { type: 'VARIABLE_ALIAS', id: 'surface' } } }
+  }
+}
+
+it('re-reads the changed consumer mode without changing its peers or the definitions', async () => {
+  const { ink, surface } = accentFixture()
+  const children = [ink, ink, surface].map((paint, index) =>
+    frame(
+      `tile-${index}`,
+      { background: 'var(--Accent)' },
+      {
+        fills: [{ type: 'SOLID', ...paint }],
+        resolvedVariableModes: { ink: 'mode', surface: 'mode' }
+      }
+    )
+  )
+  const root = frame('group', { display: 'flex' }, { children, layoutMode: 'HORIZONTAL' })
+  for (const child of children) Object.assign(child, { parent: root })
+  const before = await handleGetCode([root], 'jsx', true)
+  expect(before.code.match(/bg-\[#[A-F0-9]+\]/g)).toEqual(['bg-[#00F]', 'bg-[#00F]', 'bg-[#F00]'])
+  Object.assign(children[0]!, { resolvedVariableModes: { ink: 'night', surface: 'mode' } })
+  const after = await handleGetCode([root], 'jsx', true)
+  expect(after.code.match(/bg-\[#[A-F0-9]+\]/g)).toEqual(['bg-[#0F0]', 'bg-[#00F]', 'bg-[#F00]'])
+  expect(after.tokens).toEqual(before.tokens)
+})
+
+it.each([false, true])(
+  'distinguishes same-name fill and stroke bindings (node bindings=%s)',
+  async (nodeBindings) => {
+    const { ink, surface } = accentFixture()
+    const root = frame(
+      'box',
+      { background: 'var(--Accent)', border: '1px solid var(--Accent)' },
+      {
+        fills: [{ type: 'SOLID', ...(nodeBindings ? { color: surface.color } : surface) }],
+        strokes: [{ type: 'SOLID', ...(nodeBindings ? { color: ink.color } : ink) }],
+        strokeWeight: 1,
+        ...(nodeBindings
+          ? {
+              boundVariables: {
+                fills: [surface.boundVariables.color],
+                strokes: [ink.boundVariables.color]
+              }
+            }
+          : {})
+      }
+    )
+    const refs = await handleGetCode([root], 'jsx', false)
+    expect(refs.code).toContain('bg-(--Accent-2)')
+    expect(refs.code).toContain('var(--Accent-1)')
+    const resolved = await handleGetCode([root], 'jsx', true)
+    expect(resolved.code).toContain('bg-[#F00]')
+    expect(resolved.code).toContain('[border:1px_solid_#00F]')
+  }
+)
+
+it('does not assign a compact binding list to an unrelated paint', async () => {
+  const { ink, surface } = accentFixture()
+  const root = frame(
+    'box',
+    { background: '#F00' },
+    {
+      fills: [
+        { type: 'SOLID', color: surface.color },
+        { type: 'SOLID', ...ink, visible: false }
+      ],
+      boundVariables: { fills: [ink.boundVariables.color] }
+    }
+  )
+  const result = await handleGetCode([root])
+  expect(result.code).toContain('bg-[#F00]')
+  expect(result.tokens).toBeUndefined()
+})
 
 it('keeps a token-like asset URL and quoted font family literal through final codegen', async () => {
   fixture('image', 'FLOAT')

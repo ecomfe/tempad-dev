@@ -123,7 +123,7 @@ export function resolveSolidFromPaints(
   return paint && isSolidPaint(paint) ? resolveSolidPaint(paint, readers) : null
 }
 
-function resolveSolidPaint(
+export function resolveSolidPaint(
   solidPaint: SolidPaint,
   readers: FigmaLookupReaders = DEFAULT_READERS
 ): string | null {
@@ -136,7 +136,7 @@ function resolveSolidPaint(
       const variable = readers.getVariableById(bound.id)
       if (variable) {
         const fallback = formatHexAlpha(solidPaint.color, solidPaint.opacity)
-        const cssVarName = getVariableCssName(variable)
+        const cssVarName = getVariableCssName(variable, readers.variableNames)
         return `var(${cssVarName}, ${fallback})`
       }
     } catch {
