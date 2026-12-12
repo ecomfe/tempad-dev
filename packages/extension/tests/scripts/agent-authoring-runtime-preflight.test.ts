@@ -395,6 +395,7 @@ describe('agent authoring runtime preflight', () => {
   it('parses enabled Codex plugins and requires the generated TemPad cachebuster', () => {
     const plugins = parseEnabledPlugins(
       [
+        'Marketplace `tempad-dev-dev`',
         'tempad-dev-dev@tempad-dev-dev  installed, enabled  0.1.2+codex.2  /repo/.dev/plugins/tempad-dev-dev',
         'documents@openai-primary-runtime  installed, enabled  26.826.1  /plugins/documents',
         'pdf@openai-primary-runtime  not installed                 /plugins/pdf'
@@ -409,5 +410,8 @@ describe('agent authoring runtime preflight', () => {
     expect(evaluateTempadPluginIdentity('0.1.2+codex.2', []).issues[0]?.code).toBe(
       'TEMPAD_PLUGIN_NOT_ENABLED'
     )
+    expect(
+      evaluateTempadPluginIdentity('0.1.2+codex.2', [...plugins, ...plugins]).issues[0]?.code
+    ).toBe('TEMPAD_PLUGIN_NOT_ENABLED')
   })
 })

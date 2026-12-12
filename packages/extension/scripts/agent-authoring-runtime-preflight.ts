@@ -19,8 +19,8 @@ import {
 const execFileAsync = promisify(execFile)
 const defaultRepoRoot = fileURLToPath(new URL('../../../', import.meta.url))
 const defaultCodexAppPath = '/Applications/ChatGPT.app'
-const tempadPluginId = 'tempad-dev-dev@tempad-dev-dev'
 const tempadPluginName = 'tempad-dev-dev'
+const tempadPluginId = `${tempadPluginName}@${tempadPluginName}`
 const monthIndexes = new Map(
   ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].map(
     (month, index) => [month, index]
@@ -550,10 +550,15 @@ async function listEnabledPlugins(codexExecutable: string): Promise<EnabledPlugi
       )
     }
   }
-  const { stdout } = await execFileAsync(codexExecutable, ['plugin', 'list'], {
-    encoding: 'utf8',
-    maxBuffer: 16 * 1024 * 1024
-  })
+  // Listing unrelated remote marketplaces can stall the local runtime check.
+  const { stdout } = await execFileAsync(
+    codexExecutable,
+    ['plugin', 'list', '--marketplace', tempadPluginName],
+    {
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024
+    }
+  )
   return parseEnabledPlugins(stdout)
 }
 
