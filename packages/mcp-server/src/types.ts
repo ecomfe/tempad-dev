@@ -26,7 +26,7 @@ export interface AssetRecord {
   hash: string
   filePath: string
   mimeType: string
-  size: number
+  readonly size: number
   uploadedAt: number
   lastAccess: number
   metadata?: {

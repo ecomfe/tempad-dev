@@ -31,6 +31,7 @@ import type { CodeLanguage, RenderContext } from './render'
 import type { PluginComponent } from './render/plugin'
 import type { StyleVarResolver } from './tokens'
 
+import { READ_RESPONSE_RESERVE_MS } from '../../read-deadline'
 import { currentCodegenConfig } from '../config'
 import { collectCandidateVariableIds } from '../token/candidates'
 import { createTokenReadContext } from '../token/context'
@@ -222,24 +223,21 @@ export async function handleGetCode(
       checkpoint
     })
   const root = tree.nodes.get(rootId)
-  if (
-    runtimeOptions.unbounded ||
-    (!root?.children.length && !tree.stats.capped) ||
-    root?.assetKind === 'vector'
-  ) {
-    return generate()
-  }
+  if (runtimeOptions.unbounded) return generate()
 
-  // Leave time to return the parent shell before the Hub's default hard timeout.
+  // Even a single native read can stall. Leave time for a terminal response
+  // so the page and Hub can release the operation without a tab reload.
+  const canSplit = root?.assetKind !== 'vector' && (!!root?.children.length || tree.stats.capped)
+  const workMs = canSplit ? fullTimeoutMs : MCP_GET_CODE_TIMEOUT_MS - READ_RESPONSE_RESERVE_MS
   try {
-    return await withCodeDeadline(
-      fullTimeoutMs - (performance.now() - startedAt),
-      (signal, checkpoint) => generate(signal, false, checkpoint)
+    return await withCodeDeadline(workMs - (performance.now() - startedAt), (signal, checkpoint) =>
+      generate(signal, false, checkpoint)
     )
   } catch (error) {
     if (
-      !(error instanceof CodeDeadlineExceededError) &&
-      !(error instanceof PluginSandboxError && error.code === 'timeout')
+      !canSplit ||
+      (!(error instanceof CodeDeadlineExceededError) &&
+        !(error instanceof PluginSandboxError && error.code === 'timeout'))
     )
       throw error
     return withCodeDeadline(MCP_GET_CODE_TIMEOUT_MS / 6, (signal, checkpoint) =>

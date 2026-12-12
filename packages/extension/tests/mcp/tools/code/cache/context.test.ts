@@ -16,6 +16,7 @@ import {
   getNodeSemanticsCached,
   getRawCssCached
 } from '@/mcp/tools/code/cache'
+import { getInferredAutoLayout } from '@/mcp/tools/code/layout-parent'
 import { cleanFigmaSpecificStyles } from '@/mcp/tools/code/styles/background'
 import { collectCandidateVariableIds } from '@/mcp/tools/token/candidates'
 import { TEXT_VARIABLE_FIELDS } from '@/utils/figma-variables'
@@ -93,15 +94,14 @@ describe('code cache context', () => {
     )
     expect(readInferredLayout).not.toHaveBeenCalled()
     nodes.forEach((node) => {
-      const semantics = getNodeSemanticsCached(node, ctx)
-      const inferred = semantics.layout.inferredAutoLayout
+      const inferred = getInferredAutoLayout(node, ctx)
       expect(inferred?.layoutMode).toMatch(/^(HORIZONTAL|VERTICAL)$/)
-      expect(semantics.layout.inferredAutoLayout).toBe(inferred)
+      expect(getInferredAutoLayout(node, ctx)).toBe(inferred)
     })
     expect(readInferredLayout).toHaveBeenCalledTimes(nodes.length)
 
     expect(ctx.metrics).toMatchObject({
-      nodeSemanticHits: nodes.length,
+      nodeSemanticHits: 0,
       nodeSemanticMisses: nodes.length
     })
   })

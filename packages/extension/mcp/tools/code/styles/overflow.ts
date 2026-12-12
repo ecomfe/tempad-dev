@@ -1,49 +1,51 @@
 import { isVectorLikeNode } from '@/mcp/semantic-tree'
 import { toDecimalPlace } from '@/utils/number'
 
+import type { GetCodeCacheContext } from '../cache'
 import type { LayoutBounds, OverflowDirection, StyleMap } from './types'
 
 export function applyOverflowStyles(
   style: StyleMap,
   node?: SceneNode,
-  cachedOverflow?: OverflowInfo
+  cache?: GetCodeCacheContext
 ): StyleMap {
   if (!node || !('overflowDirection' in node)) return style
   if (isVectorLikeNode(node)) return style
 
   const dir = getOverflowDirection(node)
-  const next = style
-  const hasOverflow = (prop: 'overflow' | 'overflow-x' | 'overflow-y') => !!next[prop]
-  const overflowInfo = cachedOverflow ?? computeChildOverflow(node)
+  const overflow = getChildOverflow(node, cache)
 
-  // Explicit scroll settings take precedence.
-  if (dir && dir !== 'NONE') {
-    if (dir === 'HORIZONTAL') {
-      if (!hasOverflow('overflow-x')) next['overflow-x'] = 'auto'
-      if (hasClipsContent(node) && overflowInfo.y) {
-        if (!hasOverflow('overflow-y')) next['overflow-y'] = 'hidden'
-      }
-    } else if (dir === 'VERTICAL') {
-      if (!hasOverflow('overflow-y')) next['overflow-y'] = 'auto'
-      if (hasClipsContent(node) && overflowInfo.x) {
-        if (!hasOverflow('overflow-x')) next['overflow-x'] = 'hidden'
-      }
-    } else {
-      if (!hasOverflow('overflow')) next.overflow = 'auto'
-      // clipsContent is satisfied by scrolling on both axes.
-    }
-    return next
+  // Explicit scrolling takes precedence over clipping on that axis.
+  if (dir === 'HORIZONTAL') {
+    style['overflow-x'] ||= 'auto'
+    if (overflow.y) style['overflow-y'] ||= 'hidden'
+  } else if (dir === 'VERTICAL') {
+    style['overflow-y'] ||= 'auto'
+    if (overflow.x) style['overflow-x'] ||= 'hidden'
+  } else if (dir === 'BOTH') {
+    style.overflow ||= 'auto'
+  } else if (overflow.x || overflow.y) {
+    style.overflow ||= 'hidden'
   }
-
-  // No explicit scroll; only add hidden when clipsContent is on AND children overflow.
-  if (hasClipsContent(node) && (overflowInfo.x || overflowInfo.y)) {
-    if (!hasOverflow('overflow')) next.overflow = 'hidden'
-  }
-
-  return next
+  return style
 }
 
 type OverflowInfo = { x: boolean; y: boolean }
+
+export function getChildOverflow(
+  node: SceneNode,
+  cache?: GetCodeCacheContext,
+  checkpoint = cache?.checkpoint
+): OverflowInfo {
+  checkpoint?.()
+  const cached = cache?.childOverflow.get(node)
+  if (cached) return cached
+  const overflow = hasClipsContent(node)
+    ? computeChildOverflow(node, checkpoint)
+    : { x: false, y: false }
+  cache?.childOverflow.set(node, overflow)
+  return overflow
+}
 
 export function computeChildOverflow(node: SceneNode, checkpoint?: () => void): OverflowInfo {
   checkpoint?.()

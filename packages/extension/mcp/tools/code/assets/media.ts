@@ -2,7 +2,7 @@ import type { AssetDescriptor } from '@tempad-dev/shared'
 
 import type { CodegenConfig } from '@/utils/codegen'
 
-import { ensureAssetUploaded } from '@/mcp/assets'
+import { assetConnectionSignal, ensureAssetUploaded } from '@/mcp/assets'
 import { detectImageMime, isVisibleMediaPaint } from '@/mcp/media'
 import { BG_URL_RE, parseBackgroundShorthand, splitByTopLevelComma } from '@/utils/css'
 import { getCssPaintLayers } from '@/utils/figma-paint'
@@ -14,6 +14,12 @@ import type { GetCodeCacheContext } from '../cache'
 import { getNodeSemanticsCached } from '../cache'
 
 type MediaFillAsset = { type: 'IMAGE' | 'VIDEO'; asset?: AssetDescriptor; tileSize?: string }
+
+interface MediaOptions {
+  cache?: Pick<GetCodeCacheContext, 'imageAssets' | 'imageSizes'>
+  videoPreviewAssetHashes?: Set<string>
+  assertActive?: () => void
+}
 
 const IMAGE_SIZE_TIMEOUT_MS = 1000
 
@@ -29,22 +35,12 @@ export async function replaceMediaUrlsWithAssets(
   node: SceneNode,
   config: CodegenConfig,
   assetRegistry: Map<string, AssetDescriptor>,
-  videoPreviewAssetHashes?: Set<string>,
-  imageBytesCache = new Map<string, Promise<Uint8Array>>(),
-  imageSizesCache: GetCodeCacheContext['imageSizes'] = new Map(),
-  assertActive?: () => void
+  options: MediaOptions = {}
 ): Promise<Record<string, string>> {
-  assertActive?.()
+  options.assertActive?.()
   if (!style['background-color'] && !style['background-image'] && !style.background) return style
-  const fills = await collectMediaFillAssets(
-    node,
-    assetRegistry,
-    imageBytesCache,
-    imageSizesCache,
-    videoPreviewAssetHashes,
-    assertActive
-  )
-  assertActive?.()
+  const fills = await collectMediaFillAssets(node, assetRegistry, options)
+  options.assertActive?.()
   const placeholderUrl = getPlaceholderUrl(node, config)
   const sharedImageAsset = getSharedImageAsset(fills)
   const result = { ...style }
@@ -146,15 +142,14 @@ function getPlaceholderUrl(node: SceneNode, config: CodegenConfig): string {
 async function collectMediaFillAssets(
   node: SceneNode,
   assetRegistry: Map<string, AssetDescriptor>,
-  imageBytesCache: Map<string, Promise<Uint8Array>>,
-  imageSizesCache: GetCodeCacheContext['imageSizes'],
-  videoPreviewAssetHashes?: Set<string>,
-  assertActive?: () => void
+  { cache, videoPreviewAssetHashes, assertActive }: MediaOptions
 ): Promise<MediaFillAsset[]> {
   if (!('fills' in node)) return []
   const fills = Array.isArray(node.fills) ? (node.fills as Paint[]) : null
   if (!fills?.length) return []
 
+  const imageAssets = cache?.imageAssets ?? new Map()
+  const imageSizes = cache?.imageSizes ?? new Map()
   const imageHashes = collectMediaHashes(fills, (fill) =>
     fill.type === 'IMAGE' ? fill.imageHash : null
   )
@@ -199,17 +194,12 @@ async function collectMediaFillAssets(
     const hash = fill.imageHash
     if (!hash) continue
     try {
-      const bytes = await loadImageBytes(hash, imageBytesCache)
-      assertActive?.()
-      const asset = {
-        ...(await ensureAssetUploaded(bytes, detectImageMime(bytes) ?? 'application/octet-stream')),
-        figmaImageHash: hash
-      }
+      const asset = await getImageAsset(hash, imageAssets, assertActive)
       assertActive?.()
       // Figma CSS can round the Tile period; only native bytes share these intrinsic dimensions.
       let tileSize: string | undefined
       if (fill.scaleMode === 'TILE') {
-        tileSize = await getTileSize(fill, hash, imageSizesCache, sizeBudget)
+        tileSize = await getTileSize(fill, hash, imageSizes, sizeBudget)
       }
       assertActive?.()
       registerAsset(assetRegistry, asset)
@@ -302,21 +292,26 @@ function registerAsset(registry: Map<string, AssetDescriptor>, asset: AssetDescr
   registry.set(asset.hash, merged)
 }
 
-function loadImageBytes(
+async function getImageAsset(
   hash: string,
-  imageBytesCache: Map<string, Promise<Uint8Array>>
-): Promise<Uint8Array> {
-  let promise = imageBytesCache.get(hash)
-  if (!promise) {
-    const image = figma.getImageByHash(hash)
-    if (!image) {
-      throw new Error(`Unable to resolve image for hash ${hash}.`)
-    }
-    promise = image.getBytesAsync().catch((error) => {
-      imageBytesCache.delete(hash)
-      throw error
-    })
-    imageBytesCache.set(hash, promise)
+  cache: GetCodeCacheContext['imageAssets'],
+  assertActive?: () => void
+): Promise<AssetDescriptor> {
+  const cached = cache.get(hash)
+  if (cached && !cached.connection.aborted) return cached.asset
+  const image = figma.getImageByHash(hash)
+  if (!image) throw new Error(`Unable to resolve image for hash ${hash}.`)
+  const connection = assetConnectionSignal()
+  const bytes = await image.getBytesAsync()
+  assertActive?.()
+  connection.throwIfAborted()
+  const asset = {
+    ...(await ensureAssetUploaded(bytes, detectImageMime(bytes) ?? 'application/octet-stream')),
+    figmaImageHash: hash
   }
-  return promise
+  assertActive?.()
+  connection.throwIfAborted()
+  // Keep the small descriptor across roots, never the native image buffer or a failed read.
+  cache.set(hash, { connection, asset })
+  return asset
 }

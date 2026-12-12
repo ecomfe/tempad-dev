@@ -58,6 +58,7 @@ async function importRuntime() {
 }
 
 afterEach(() => {
+  vi.useRealTimers()
   mocks.selection.value = []
   vi.clearAllMocks()
   vi.unstubAllGlobals()
@@ -422,6 +423,34 @@ describe('mcp/runtime', () => {
       results: [{ nodeId: 'first', result: screenshot }]
     })
     expect(mocks.runGetScreenshot).toHaveBeenNthCalledWith(2, roots[1])
+  })
+
+  it('releases a cold page load before the Hub deadline and ignores its late completion', async () => {
+    const runtime = await importRuntime()
+    vi.useFakeTimers()
+    const pending = Promise.withResolvers<void>()
+    const page = {
+      id: '0:2',
+      children: [],
+      selection: [],
+      getSharedPluginData: vi.fn(() => ''),
+      loadAsync: vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(undefined)
+    }
+    vi.stubGlobal('figma', { root: { children: [page] }, currentPage: { id: '0:1' } })
+    const read = () => runtime.MCP_TOOL_HANDLERS.get_structure({ pageId: page.id })
+    const failed = vi.fn()
+    const original = read().catch(failed)
+    await vi.advanceTimersByTimeAsync(42_000)
+    expect(failed).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining('timed out') })
+    )
+    await original
+    await read()
+    pending.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(page.loadAsync).toHaveBeenCalledTimes(2)
+    expect(mocks.runGetStructure).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('reads an exact page by managed key without changing the active page', async () => {

@@ -260,11 +260,14 @@ are private, mount-dependent, and unstable. They are not a correctness dependenc
 TemPad Dev never calls the UI store's synchronous `getState()` path and never treats names from that
 index as sufficient design-system evidence.
 
-`get_design_system` never calls `loadAllPagesAsync()` or proactively loads a page for discovery.
+Default discovery skips inaccessible pages. An explicit `pageId` loads only the requested page.
 When the rewritten runtime reports its exact transient Figma-connection timeout, local resource and
-font reads load only `currentPage` and retry the same idempotent operation once. Other page loading
-remains a write concern when `apply_canvas` explicitly targets a different page or must prove that
-an explicit node/variable deletion has no surviving cross-page consumer.
+font reads load only `currentPage` and retry the same idempotent operation once.
+
+Concurrent catalog reads in the same file and page scope share a 42-second discovery attempt.
+Timeout releases the pending entry and prevents late native results from registering a catalog.
+Font and exact component lookups have a 12-second budget. Each limit leaves three seconds for
+delivery before the default Hub deadline. The page cannot cancel an in-flight Figma API call.
 
 This boundary is intentional. Component names are explicit knowledge, but their practical design
 meaning is carried by valid variants, exposed properties, layout, nested instances, slots, and

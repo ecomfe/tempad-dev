@@ -35,17 +35,22 @@ npx -y @tempad-dev/mcp@2.0.1 --migrate-runtime 1.0.5
 
 ### 工具超时
 
-所有值均以毫秒为单位。设置有效的 `TEMPAD_MCP_TOOL_TIMEOUT` 后，下表中的专用超时默认使用该值，也可分别覆盖。
+超时值须为正整数，单位为毫秒。超出运行时计时器范围的值会回退到默认值。设置有效的 `TEMPAD_MCP_TOOL_TIMEOUT` 后，下表中的专用超时默认使用该值，也可分别覆盖。
 
 | 变量                                   |   默认值 | 作用                                                                               |
 | -------------------------------------- | -------: | ---------------------------------------------------------------------------------- |
 | `TEMPAD_MCP_TOOL_TIMEOUT`              |  `15000` | 常规调用，包括读取节点和选区结构                                                   |
 | `TEMPAD_MCP_GET_CODE_TIMEOUT`          |  `30000` | `get_code`                                                                         |
+| `TEMPAD_MCP_GET_SCREENSHOT_TIMEOUT`    |  `63000` | `get_screenshot` 的 Hub 等待上限。扩展允许每个节点最多耗时 60 秒。                 |
 | `TEMPAD_MCP_GET_DESIGN_SYSTEM_TIMEOUT` |  `45000` | `get_design_system` 首次资源发现。续页、精确引用、字体和页面列表读取使用常规超时。 |
 | `TEMPAD_MCP_PAGE_STRUCTURE_TIMEOUT`    |  `45000` | 指定页面 ID 或 key 的 `get_structure`，可能需要先加载页面                          |
 | `TEMPAD_MCP_APPLY_CANVAS_TIMEOUT`      | `120000` | `apply_canvas` 慢调用告警阈值。达到两倍时，Hub 会报告结果未知。                    |
 
-写入结果未知时，继续写入前须确认操作结束或恢复会话，并成功读取受影响的文件。读取结果须包含至少一个结构根节点或代码结果，或通过 `get_structure` 读取指定页面的快照，空页面也有效。`CANVAS_APPLY_FAILED` 也要求读回，因为回滚未经确认，Undo 边界内的失败以及旧版扩展返回的此类错误同样如此。`CANVAS_APPLY_ABORTED` 表示写入前准备失败，可以直接继续任务。读回要求在 Hub 重启后仍然有效。请先检查画布，避免重放写入。
+`get_code` 和 `get_screenshot` 未指定单个 `nodeId` 时，Hub 会为批量处理额外预留 10 秒。延长 Hub 超时不会改变扩展自身的读取时限。扩展最多等待 42 秒加载页面或发现资源，查询字体或指定组件详情最多等待 12 秒。
+
+Figma 标签页隐藏时，PNG 导出可能延迟。截图卡住时，可以在请求结束前切回 Figma。如果已经超时，保持标签页可见再重试。
+
+写入结果未知时，须先确认操作结束或恢复会话，再发起新的读取，成功读回受影响的文件后才能继续写入。读取结果须包含至少一个结构根节点或代码结果，或通过 `get_structure` 读取指定页面的快照，空页面也有效。`CANVAS_APPLY_FAILED` 也要求读回，因为回滚未经确认，Undo 边界内的失败以及旧版扩展返回的此类错误同样如此。`CANVAS_APPLY_ABORTED` 表示写入前准备失败，可以直接继续任务。读回要求在 Hub 重启后仍然有效。请先检查画布，避免重放写入。
 
 ### 运行时计时
 

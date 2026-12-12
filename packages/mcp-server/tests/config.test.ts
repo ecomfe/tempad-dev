@@ -9,6 +9,7 @@ import {
   MCP_MAX_PAYLOAD_BYTES,
   MCP_PORT_CANDIDATES,
   MCP_GET_CODE_TIMEOUT_MS,
+  MCP_GET_SCREENSHOT_TIMEOUT_MS,
   MCP_GET_DESIGN_SYSTEM_TIMEOUT_MS,
   MCP_TOOL_TIMEOUT_MS
 } from '@tempad-dev/shared'
@@ -19,6 +20,7 @@ import { getMcpServerConfig, getRuntimeTimingConfig } from '../src/config'
 const ENV_KEYS = [
   'TEMPAD_MCP_TOOL_TIMEOUT',
   'TEMPAD_MCP_GET_CODE_TIMEOUT',
+  'TEMPAD_MCP_GET_SCREENSHOT_TIMEOUT',
   'TEMPAD_MCP_GET_DESIGN_SYSTEM_TIMEOUT',
   'TEMPAD_MCP_PAGE_STRUCTURE_TIMEOUT',
   'TEMPAD_MCP_APPLY_CANVAS_TIMEOUT',
@@ -58,9 +60,11 @@ describe('mcp-server/config getMcpServerConfig', () => {
       wsPortCandidates: [...MCP_PORT_CANDIDATES],
       toolTimeoutMs: MCP_TOOL_TIMEOUT_MS,
       getCodeTimeoutMs: MCP_GET_CODE_TIMEOUT_MS,
+      getScreenshotTimeoutMs: MCP_GET_SCREENSHOT_TIMEOUT_MS,
       getDesignSystemTimeoutMs: MCP_GET_DESIGN_SYSTEM_TIMEOUT_MS,
       pageStructureTimeoutMs: 45000,
       applyCanvasTimeoutMs: MCP_APPLY_CANVAS_TIMEOUT_MS,
+      maxToolWaitMs: 2 * MCP_APPLY_CANVAS_TIMEOUT_MS,
       maxPayloadBytes: MCP_MAX_PAYLOAD_BYTES,
       autoActivateGraceMs: MCP_AUTO_ACTIVATE_GRACE_MS,
       maxAssetSizeBytes: MCP_MAX_ASSET_BYTES,
@@ -75,6 +79,7 @@ describe('mcp-server/config getMcpServerConfig', () => {
   it('parses valid positive and non-negative integer overrides', () => {
     process.env.TEMPAD_MCP_TOOL_TIMEOUT = '22000'
     process.env.TEMPAD_MCP_GET_CODE_TIMEOUT = '45000'
+    process.env.TEMPAD_MCP_GET_SCREENSHOT_TIMEOUT = '65000'
     process.env.TEMPAD_MCP_GET_DESIGN_SYSTEM_TIMEOUT = '48000'
     process.env.TEMPAD_MCP_PAGE_STRUCTURE_TIMEOUT = '50000'
     process.env.TEMPAD_MCP_APPLY_CANVAS_TIMEOUT = '90000'
@@ -92,9 +97,11 @@ describe('mcp-server/config getMcpServerConfig', () => {
       wsPortCandidates: [...MCP_PORT_CANDIDATES],
       toolTimeoutMs: 22000,
       getCodeTimeoutMs: 45000,
+      getScreenshotTimeoutMs: 65000,
       getDesignSystemTimeoutMs: 48000,
       pageStructureTimeoutMs: 50000,
       applyCanvasTimeoutMs: 90000,
+      maxToolWaitMs: 180000,
       maxPayloadBytes: 64,
       autoActivateGraceMs: 3333,
       maxAssetSizeBytes: 9999,
@@ -109,6 +116,7 @@ describe('mcp-server/config getMcpServerConfig', () => {
   it('falls back for invalid env values', () => {
     process.env.TEMPAD_MCP_TOOL_TIMEOUT = '-1'
     process.env.TEMPAD_MCP_GET_CODE_TIMEOUT = '0'
+    process.env.TEMPAD_MCP_GET_SCREENSHOT_TIMEOUT = 'invalid'
     process.env.TEMPAD_MCP_GET_DESIGN_SYSTEM_TIMEOUT = '-2'
     process.env.TEMPAD_MCP_PAGE_STRUCTURE_TIMEOUT = 'invalid'
     process.env.TEMPAD_MCP_APPLY_CANVAS_TIMEOUT = 'nope'
@@ -124,9 +132,11 @@ describe('mcp-server/config getMcpServerConfig', () => {
       wsPortCandidates: [...MCP_PORT_CANDIDATES],
       toolTimeoutMs: MCP_TOOL_TIMEOUT_MS,
       getCodeTimeoutMs: MCP_GET_CODE_TIMEOUT_MS,
+      getScreenshotTimeoutMs: MCP_GET_SCREENSHOT_TIMEOUT_MS,
       getDesignSystemTimeoutMs: MCP_GET_DESIGN_SYSTEM_TIMEOUT_MS,
       pageStructureTimeoutMs: 45000,
       applyCanvasTimeoutMs: MCP_APPLY_CANVAS_TIMEOUT_MS,
+      maxToolWaitMs: 2 * MCP_APPLY_CANVAS_TIMEOUT_MS,
       maxPayloadBytes: MCP_MAX_PAYLOAD_BYTES,
       autoActivateGraceMs: MCP_AUTO_ACTIVATE_GRACE_MS,
       maxAssetSizeBytes: MCP_MAX_ASSET_BYTES,
@@ -138,10 +148,33 @@ describe('mcp-server/config getMcpServerConfig', () => {
     })
   })
 
+  it('covers both canvas wait periods and the extra batch read budget', () => {
+    process.env.TEMPAD_MCP_APPLY_CANVAS_TIMEOUT = '200000'
+    expect(getMcpServerConfig().maxToolWaitMs).toBe(400000)
+    process.env.TEMPAD_MCP_GET_SCREENSHOT_TIMEOUT = '450000'
+    expect(getMcpServerConfig().maxToolWaitMs).toBe(460000)
+    process.env.TEMPAD_MCP_GET_CODE_TIMEOUT = '500000'
+    expect(getMcpServerConfig().maxToolWaitMs).toBe(510000)
+  })
+
+  it('rejects truncated and overflowing timers before they can become immediate timeouts', () => {
+    process.env.TEMPAD_MCP_TOOL_TIMEOUT = '500ms'
+    process.env.TEMPAD_MCP_APPLY_CANVAS_TIMEOUT = '1073741824'
+    process.env.TEMPAD_MCP_GET_CODE_TIMEOUT = '2147483647'
+    process.env.TEMPAD_MCP_GET_SCREENSHOT_TIMEOUT = '2.5'
+    expect(getMcpServerConfig()).toMatchObject({
+      toolTimeoutMs: MCP_TOOL_TIMEOUT_MS,
+      applyCanvasTimeoutMs: MCP_APPLY_CANVAS_TIMEOUT_MS,
+      getCodeTimeoutMs: MCP_GET_CODE_TIMEOUT_MS,
+      getScreenshotTimeoutMs: MCP_GET_SCREENSHOT_TIMEOUT_MS
+    })
+  })
+
   it('uses the general override as each specialized timeout fallback', () => {
     process.env.TEMPAD_MCP_TOOL_TIMEOUT = '22000'
 
     expect(getMcpServerConfig().getCodeTimeoutMs).toBe(22000)
+    expect(getMcpServerConfig().getScreenshotTimeoutMs).toBe(22000)
     expect(getMcpServerConfig().getDesignSystemTimeoutMs).toBe(22000)
     expect(getMcpServerConfig().pageStructureTimeoutMs).toBe(22000)
     expect(getMcpServerConfig().applyCanvasTimeoutMs).toBe(22000)

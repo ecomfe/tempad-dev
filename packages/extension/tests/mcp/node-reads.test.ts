@@ -184,7 +184,8 @@ describe('node reads', () => {
 
   it('stops starting more roots when the batch work window is exhausted', async () => {
     installNodes(['a', 'b'])
-    vi.spyOn(Date, 'now').mockReturnValueOnce(0).mockReturnValue(10_000)
+    vi.spyOn(Date, 'now').mockReturnValueOnce(100_000).mockReturnValue(0)
+    vi.spyOn(performance, 'now').mockReturnValueOnce(0).mockReturnValue(10_000)
     const result = await readNodeBatch(
       resolveReadTargets().targets,
       async (node) => code(node.id),

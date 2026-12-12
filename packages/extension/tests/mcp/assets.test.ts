@@ -1,4 +1,4 @@
-import { MCP_MAX_ASSET_BYTES, TEMPAD_MCP_ERROR_CODES } from '@tempad-dev/shared'
+import { MCP_ASSET_TTL_MS, MCP_MAX_ASSET_BYTES, TEMPAD_MCP_ERROR_CODES } from '@tempad-dev/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/utils/log', () => ({
@@ -17,6 +17,7 @@ import {
   setAssetDownloader,
   setAssetUploader
 } from '@/mcp/assets'
+import { bytesToBase64, sha256Hex } from '@/mcp/encoding'
 import { logger } from '@/utils/log'
 
 const DIGEST_BYTES = new Uint8Array(Array.from({ length: 32 }, (_, index) => index))
@@ -42,6 +43,7 @@ afterEach(() => {
   setAssetDownloader(null)
   setAssetUploader(null)
   vi.unstubAllGlobals()
+  vi.useRealTimers()
 })
 
 describe('mcp/assets', () => {
@@ -78,6 +80,57 @@ describe('mcp/assets', () => {
       bytes: new Uint8Array([1, 2, 3]),
       mimeType: 'image/png'
     })
+  })
+
+  it('evicts the least recently used bytes while keeping pending transfers joinable', async () => {
+    const pending = Promise.withResolvers<{ base64: string; mimeType: string; size: number }>()
+    const hash = await sha256Hex(Uint8Array.of(1))
+    const bytes = new Uint8Array(MCP_MAX_ASSET_BYTES)
+    const downloader = vi.fn(async (key: string) => {
+      if (key === hash) return pending.promise
+      return { base64: bytesToBase64(bytes), mimeType: 'image/png', size: bytes.length }
+    })
+    setAssetDownloader(downloader)
+    const joined = downloadAsset(hash)
+    const keys = []
+    for (let index = 0; index < 5; index++) {
+      bytes[0] = index
+      keys.push(await sha256Hex(bytes))
+      if (index === 4) await downloadAsset(keys[0]!)
+      await downloadAsset(keys[index]!)
+    }
+    expect(downloadAsset(hash)).toBe(joined)
+    pending.resolve({ base64: 'AQ==', mimeType: 'image/png', size: 1 })
+    await downloadAsset(keys[0]!)
+    expect(downloader).toHaveBeenCalledTimes(6)
+    bytes[0] = 1
+    await downloadAsset(keys[1]!)
+    expect(downloader).toHaveBeenCalledTimes(7)
+    await joined
+  })
+
+  it('also bounds the number of tiny downloads and upload receipts', async () => {
+    const upload = vi.fn().mockResolvedValue(undefined)
+    setAssetUploader(upload)
+    const payloads = new Map<string, Uint8Array>()
+    const downloader = vi.fn(async (hash: string) => ({
+      base64: bytesToBase64(payloads.get(hash)!),
+      mimeType: 'image/png',
+      size: 2
+    }))
+    setAssetDownloader(downloader)
+    for (let index = 0; index <= 1024; index++) {
+      const bytes = Uint8Array.of(index >> 8, index)
+      const { hash } = await ensureAssetUploaded(bytes, 'image/png')
+      if (index <= 256) {
+        payloads.set(hash, bytes)
+        await downloadAsset(hash)
+      }
+    }
+    const { hash } = await ensureAssetUploaded(Uint8Array.of(0, 0), 'image/png')
+    await downloadAsset(hash)
+    expect(upload).toHaveBeenCalledTimes(1026)
+    expect(downloader).toHaveBeenCalledTimes(258)
   })
 
   it('rejects unavailable or invalid downloads without caching failures', async () => {
@@ -206,7 +259,6 @@ describe('mcp/assets', () => {
     setAssetUploader(uploadMock)
     setAssetConnection('http://assets.local')
 
-    // Subarray forces a copy path in toArrayBuffer.
     const bytes = new Uint8Array([0, 7, 8, 9]).subarray(1)
     const firstPromise = ensureAssetUploaded(bytes, 'image/svg+xml')
     const secondPromise = ensureAssetUploaded(bytes, 'image/svg+xml')
@@ -218,6 +270,21 @@ describe('mcp/assets', () => {
 
     const [first, second] = await Promise.all([firstPromise, secondPromise])
     expect(first).toEqual(second)
+  })
+
+  it('does not reuse a receipt indefinitely after the Hub can expire its file', async () => {
+    vi.useFakeTimers()
+    mockCryptoDigest()
+    const upload = vi.fn().mockResolvedValue(undefined)
+    setAssetUploader(upload)
+    const bytes = Uint8Array.of(1)
+    await ensureAssetUploaded(bytes, 'image/png')
+    vi.advanceTimersByTime(MCP_ASSET_TTL_MS - 1)
+    await ensureAssetUploaded(bytes, 'image/png')
+    expect(upload).toHaveBeenCalledOnce()
+    vi.advanceTimersByTime(1)
+    await ensureAssetUploaded(bytes, 'image/png')
+    expect(upload).toHaveBeenCalledTimes(2)
   })
 
   it('does not let a pre-reset upload mark a newer generation as complete', async () => {

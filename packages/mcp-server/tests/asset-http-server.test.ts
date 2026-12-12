@@ -17,6 +17,7 @@ type StoreMock = {
 function createStoreMock(): AssetStore & StoreMock {
   return {
     list: vi.fn(() => []),
+    storedBytes: vi.fn(() => 0),
     has: vi.fn(() => false),
     get: vi.fn(),
     upsert: vi.fn(),
@@ -137,6 +138,7 @@ describe('asset-http-server', () => {
         body
       })
       expect(uploaded.status).toBe(201)
+      expect(store.list).not.toHaveBeenCalled()
       await vi.waitFor(() => expect(activity).toHaveBeenCalledTimes(2))
       const downloaded = await fetch(url)
       expect(downloaded.status).toBe(200)
@@ -467,6 +469,7 @@ describe('asset-http-server', () => {
 
   it('rejects uploads that would exceed the aggregate asset quota', async () => {
     const store = createStoreMock()
+    store.storedBytes.mockReturnValue(5)
     store.list.mockReturnValue([
       {
         hash: '1111111111111111111111111111111111111111111111111111111111111111',
@@ -517,6 +520,7 @@ describe('asset-http-server', () => {
     const other = { ...old, hash: '3'.repeat(64) }
     const records = new Map([current, old, other].map((record) => [record.hash, record]))
     store.list.mockImplementation(() => [...records.values()])
+    store.storedBytes.mockImplementation(() => records.size * old.size)
     store.has.mockImplementation((hash) => records.has(hash))
     store.remove.mockImplementation((hash) => records.delete(hash))
     const bytes = Buffer.from('quota')

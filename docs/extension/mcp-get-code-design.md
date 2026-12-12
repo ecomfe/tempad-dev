@@ -28,7 +28,7 @@ the deadline wrapper does not recheck elapsed time after success or discard comp
 Synchronous checkpoints cover depth selection, tree traversal (including hidden siblings), descendant-text budget preflight,
 candidate-variable scans, and collection between nodes and after text, CSS, style, and media reads.
 They also run within physical-child overflow scans, per-field text-variable reads, and nested
-binding/paint scans, including overflow work during semantic-cache population. Group flow and
+binding/paint scans. Group flow and
 vector positioning reuse the tree's existing inferred-layout hint without rescanning children.
 Token alias resolution and plugin naming batches receive the current attempt's checkpoint;
 shared token caches retain data without capturing an expired full-generation deadline.
@@ -43,8 +43,9 @@ or shell retries. An exhausted node wait budget still reuses settled cache entri
 for pending ones or starting new dimension reads. Stalled reads retain native CSS dimensions.
 An incomplete tree fails without a shell; a completed tree can use the
 fallback even when its last getter exhausts the full-generation budget. Checkpoints cannot interrupt
-a single native getter or cancel in-flight Figma API calls. Actual leaf and vector roots retain their full-only
-generation path after bounded tree construction; unbounded debug calls bypass these time limits.
+a single native getter or cancel in-flight Figma API calls. Actual leaf and vector roots use
+full generation only. Their 27-second budget includes tree construction and leaves three seconds
+for delivery under the default Hub deadline. Unbounded debug calls bypass these time limits.
 A root whose descendants were depth-capped still receives the deadline even with no retained children.
 A stalled root or unusable shell still fails.
 

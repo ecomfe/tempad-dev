@@ -4,22 +4,6 @@ import { isRenderablePaint } from '@/utils/figma-paint'
 
 import type { GetCodeCacheContext, NodeSemanticSnapshot, PaintArrayState } from './types'
 
-import { getInferredAutoLayout } from '../layout-parent'
-import { computeChildOverflow } from '../styles/overflow'
-
-export function getChildOverflowCached(
-  node: SceneNode,
-  ctx: GetCodeCacheContext,
-  checkpoint = ctx.checkpoint
-): { x: boolean; y: boolean } {
-  checkpoint?.()
-  const cached = ctx.childOverflow.get(node)
-  if (cached) return cached
-  const overflow = computeChildOverflow(node, checkpoint)
-  ctx.childOverflow.set(node, overflow)
-  return overflow
-}
-
 export function getNodeSemanticsCached(
   node: SceneNode,
   ctx: GetCodeCacheContext
@@ -43,7 +27,7 @@ export function getNodeSemanticsCached(
       return (paint ??= readPaintSemantics(node))
     },
     get layout() {
-      return (layout ??= readLayoutSemantics(node, ctx))
+      return (layout ??= readLayoutSemantics(node))
     },
     get geometry() {
       return (geometry ??= readGeometrySemantics(node))
@@ -73,31 +57,10 @@ function readPaintSemantics(node: SceneNode): NodeSemanticSnapshot['paint'] {
   }
 }
 
-function readLayoutSemantics(
-  node: SceneNode,
-  ctx: GetCodeCacheContext
-): NodeSemanticSnapshot['layout'] {
-  const layoutMode = readLayoutMode(node)
-  const clipsContent = 'clipsContent' in node && node.clipsContent === true
-  let overflow: NodeSemanticSnapshot['layout']['childOverflow'] | undefined
-  let inferred: NodeSemanticSnapshot['layout']['inferredAutoLayout'] | undefined
+function readLayoutSemantics(node: SceneNode): NodeSemanticSnapshot['layout'] {
   return {
-    layoutMode,
-    clipsContent,
-    get childOverflow() {
-      return (overflow ??= clipsContent
-        ? getChildOverflowCached(node, ctx)
-        : { x: false, y: false })
-    },
-    get clippedOverflow() {
-      return clipsContent && layoutMode === 'NONE' && (this.childOverflow.x || this.childOverflow.y)
-    },
-    get inferredAutoLayout() {
-      if (inferred === undefined) {
-        inferred = getInferredAutoLayout(node, this.clippedOverflow, ctx.checkpoint)
-      }
-      return inferred
-    },
+    layoutMode: readLayoutMode(node),
+    clipsContent: 'clipsContent' in node && node.clipsContent === true,
     itemSpacing: readNumericLayoutValue(node, 'itemSpacing'),
     primaryAxisAlignItems: readStringLayoutValue(node, 'primaryAxisAlignItems'),
     counterAxisAlignItems: readStringLayoutValue(node, 'counterAxisAlignItems'),

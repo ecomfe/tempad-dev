@@ -1,8 +1,10 @@
 import { hasFigma3d, readFigma3d } from '@/utils/figma-3d'
 
+import type { GetCodeCacheContext } from './cache'
 import type { NodeSnapshot, VisibleTree } from './model'
 
-import { computeChildOverflow } from './styles/overflow'
+import { getNodeSemanticsCached } from './cache'
+import { getChildOverflow } from './styles/overflow'
 
 const SKIP_LAYOUT_TYPES = new Set<SceneNode['type']>(['GROUP', 'BOOLEAN_OPERATION'])
 
@@ -10,27 +12,41 @@ const SKIP_LAYOUT_TYPES = new Set<SceneNode['type']>(['GROUP', 'BOOLEAN_OPERATIO
 // flex padding: negative offsets and the clipping viewport would be lost.
 export function hasClippedOverflow(
   node: SceneNode,
-  overflow?: { x: boolean; y: boolean },
-  checkpoint?: () => void
+  cache?: GetCodeCacheContext,
+  checkpoint = cache?.checkpoint
 ): boolean {
-  if (!('clipsContent' in node) || !node.clipsContent || node.layoutMode !== 'NONE') return false
-  const result = overflow ?? computeChildOverflow(node, checkpoint)
+  if (!('layoutMode' in node) || node.layoutMode !== 'NONE') return false
+  const result = getChildOverflow(node, cache, checkpoint)
   return result.x || result.y
 }
 
 export function getInferredAutoLayout(
   node: SceneNode,
-  clippedOverflow?: boolean,
-  checkpoint?: () => void
+  cache?: GetCodeCacheContext,
+  checkpoint = cache?.checkpoint
 ): InferredAutoLayoutResult | null {
   checkpoint?.()
-  if (
-    !('inferredAutoLayout' in node) ||
-    (clippedOverflow ?? hasClippedOverflow(node, undefined, checkpoint))
-  )
-    return null
+  if (!('inferredAutoLayout' in node)) return null
+  // Only data crosses attempts. The current scan owns its deadline, including on retry.
+  const cached = cache?.inferredLayouts.get(node.id)
+  if (cached !== undefined) return cached
+  const clipped = hasClippedOverflow(node, cache, checkpoint)
   checkpoint?.()
-  return node.inferredAutoLayout
+  const layout = clipped ? null : node.inferredAutoLayout
+  cache?.inferredLayouts.set(node.id, layout)
+  return layout
+}
+
+export function resolveParentLayoutMode(parent?: SceneNode, cache?: GetCodeCacheContext) {
+  if (!parent) return
+  const mode = cache
+    ? getNodeSemanticsCached(parent, cache).layout.layoutMode
+    : 'layoutMode' in parent
+      ? parent.layoutMode
+      : undefined
+  if (mode && mode !== 'NONE') return mode
+  const inferred = getInferredAutoLayout(parent, cache)?.layoutMode
+  if (inferred && inferred !== 'NONE') return inferred
 }
 
 export function getLayoutParent(

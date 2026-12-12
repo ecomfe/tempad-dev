@@ -360,7 +360,6 @@ it
       sessionId: 'session'
     })
     current.tasks.stop(record.task.taskId, 'cancelled', { sessionId: 'session', turnId: 'turn' })
-    current.tasks.requireFileRead(session.fileKey, true)
     current.tasks.saveExecutions([
       {
         id: 'uncertain-write',

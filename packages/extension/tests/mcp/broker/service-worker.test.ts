@@ -2,6 +2,7 @@ import type { PageToBridgeMessage, ToolCallMessage } from '@tempad-dev/shared'
 
 import {
   MCP_MAX_ASSET_BYTES,
+  MCP_TOOL_TIMEOUT_MS,
   TEMPAD_MCP_BROWSER_PROTOCOL_VERSION,
   TEMPAD_MCP_BROWSER_SOURCE,
   TEMPAD_MCP_ERROR_CODES,
@@ -1870,7 +1871,7 @@ describe('mcp/broker/service-worker', () => {
     await flushMicrotasks()
 
     expect(fetchMock).toHaveBeenCalledWith(`http://127.0.0.1:9000/assets/${ASSET_HASH}`, {
-      body: expect.any(Blob),
+      body: new Uint8Array([1, 2, 3]),
       headers: {
         'Content-Type': 'image/png',
         'X-Asset-Height': '20',
@@ -1880,17 +1881,15 @@ describe('mcp/broker/service-worker', () => {
       method: 'POST',
       signal: expect.any(AbortSignal)
     })
-    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
-    await expect((init.body as Blob).arrayBuffer()).resolves.toEqual(
-      new Uint8Array([1, 2, 3]).buffer
+    await vi.waitFor(() =>
+      expect(session.postMessage).toHaveBeenCalledWith({
+        requestId: 'upload-1',
+        sessionId: 'session-1',
+        source: TEMPAD_MCP_BROWSER_SOURCE,
+        type: 'mcp.assetUploadResult',
+        version: TEMPAD_MCP_BROWSER_PROTOCOL_VERSION
+      })
     )
-    expect(session.postMessage).toHaveBeenLastCalledWith({
-      requestId: 'upload-1',
-      sessionId: 'session-1',
-      source: TEMPAD_MCP_BROWSER_SOURCE,
-      type: 'mcp.assetUploadResult',
-      version: TEMPAD_MCP_BROWSER_PROTOCOL_VERSION
-    })
   })
 
   it.each([
@@ -2103,6 +2102,34 @@ describe('mcp/broker/service-worker', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(hubClient.stop).toHaveBeenCalledTimes(1)
     expect(session.port.disconnect).toHaveBeenCalledOnce()
+  })
+
+  it('aborts stalled HTTP transfers when the page stops waiting even if the session stays open', async () => {
+    vi.useFakeTimers()
+    const delayed = Promise.withResolvers<Response>()
+    const fetchMock = vi.fn<typeof fetch>().mockReturnValue(delayed.promise)
+    vi.stubGlobal('fetch', fetchMock)
+    const broker = new McpServiceWorkerBroker(
+      createHubClient({ assetServerUrl: 'http://127.0.0.1:9000' })
+    )
+    const page = createPort('https://www.figma.com/design/abc/File')
+    broker.handlePort(page.port)
+    page.message(pageMessage('mcp.enable'))
+    await vi.advanceTimersByTimeAsync(0)
+    page.postMessage.mockClear()
+    page.message(assetUpload())
+    page.message(assetDownload())
+    const signals = fetchMock.mock.calls.map(([, init]) => init!.signal!)
+    expect(signals).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(MCP_TOOL_TIMEOUT_MS - 1)
+    expect(signals.every((signal) => !signal.aborted)).toBe(true)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(signals.every((signal) => signal.aborted)).toBe(true)
+    delayed.resolve(new Response(null, { status: 201 }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(
+      page.postMessage.mock.calls.flat().filter((event) => event.type.startsWith('mcp.asset'))
+    ).toEqual([])
   })
 
   it('does not forward or reply to asset requests for a different or unknown session', () => {

@@ -168,9 +168,11 @@ export async function startHub(
     wsPortCandidates,
     toolTimeoutMs,
     getCodeTimeoutMs,
+    getScreenshotTimeoutMs,
     getDesignSystemTimeoutMs,
     pageStructureTimeoutMs,
     applyCanvasTimeoutMs,
+    maxToolWaitMs,
     maxPayloadBytes,
     maxExtensionConnections,
     autoActivateGraceMs,
@@ -949,18 +951,7 @@ export async function startHub(
       let readTarget: { fileKey: string; taskId?: string } | undefined
       try {
         noteActivity()
-        activeCalls.set(
-          activity,
-          Date.now() +
-            Math.max(
-              toolTimeoutMs,
-              getCodeTimeoutMs,
-              getDesignSystemTimeoutMs,
-              pageStructureTimeoutMs,
-              applyCanvasTimeoutMs * 2
-            ) +
-            MCP_NODE_READ_BATCH_WORK_BUDGET_MS
-        )
+        activeCalls.set(activity, Date.now() + maxToolWaitMs)
         extra.signal.throwIfAborted()
         const ownerId = await agentClients.owner(
           connectionId,
@@ -977,8 +968,10 @@ export async function startHub(
         if (explicitSessionId) delete (parsedArgs as Record<string, unknown>).sessionId
         if (taskId) designTasks.assertEpoch(taskId, ownerId, taskEpoch)
         let timeoutMs = toolTimeoutMs
-        if (tool.name === 'get_code') {
-          timeoutMs = getCodeTimeoutMs
+        if (tool.name === 'get_code' || tool.name === 'get_screenshot') {
+          timeoutMs = tool.name === 'get_code' ? getCodeTimeoutMs : getScreenshotTimeoutMs
+          if (!getRecordProperty(parsedArgs, 'nodeId'))
+            timeoutMs += MCP_NODE_READ_BATCH_WORK_BUDGET_MS
         } else if (
           tool.name === 'get_design_system' &&
           getRecordProperty(parsedArgs, 'scope') !== 'fonts' &&
@@ -993,12 +986,6 @@ export async function startHub(
           timeoutMs = pageStructureTimeoutMs
         } else if (isCanvasWrite) {
           timeoutMs = applyCanvasTimeoutMs
-        }
-        if (
-          (tool.name === 'get_code' || tool.name === 'get_screenshot') &&
-          !getRecordProperty(parsedArgs, 'nodeId')
-        ) {
-          timeoutMs += MCP_NODE_READ_BATCH_WORK_BUDGET_MS
         }
         activeCalls.set(activity, Date.now() + timeoutMs * (isCanvasWrite ? 2 : 1))
         const { extension: activeExt, session } = resolveDesignRoute(
@@ -1028,7 +1015,6 @@ export async function startHub(
           )
         }
 
-        designTasks.checkOperation(ownerId, session, taskId, isCanvasWrite)
         const registration = register<Result>(activeExt.id, timeoutMs, {
           waitForDefinitiveResult: isCanvasWrite,
           signal: extra.signal
@@ -1068,9 +1054,11 @@ export async function startHub(
             isCanvasWrite,
             taskEpoch
           )
-          // Save before dispatch: even a crash or a subsequent disk failure must
-          // leave the original file fenced until its state is read.
-          if (isCanvasWrite) readGeneration = designTasks.requireFileRead(session.fileKey, true)
+          // reserve() persists the write and its readback marker in the same snapshot.
+          readGeneration = designTasks.fileReadGeneration(
+            session.fileKey,
+            isCanvasWrite ? requestId : undefined
+          )
           activeExt.ws.send(JSON.stringify(message))
           dispatched = true
         } catch (error) {
@@ -1085,14 +1073,14 @@ export async function startHub(
           designTasks.finishOperation(requestId, activeExt.id)
           reject(requestId, activeExt.id, coerceToolError(error))
         }
-        log.info(
-          { tool: tool.name, req: registration.requestId, extId: activeExt.id },
-          'Forwarded tool call.'
-        )
+        if (dispatched) {
+          log.info({ tool: tool.name, req: requestId, extId: activeExt.id }, 'Forwarded tool call.')
+        }
 
         // Consumer cancellation and transport failures end only this wait. The
         // operation remains fenced until its definitive result or document loss.
         const payload = await registration.promise.catch((error: unknown) => {
+          if (!isCanvasWrite || readGeneration === undefined) throw error
           const code = getRecordProperty(error, 'code')
           // Other errors can arrive after mutation and cannot release the readback fence.
           const safeFailure =
@@ -1103,8 +1091,7 @@ export async function startHub(
             (designTasks.isOperationPending(registration.requestId) ||
               getRecordProperty(error, 'name') === 'AbortError' ||
               !safeFailure)
-          if (readGeneration !== undefined && !unknownOutcome)
-            designTasks.acknowledgeFileRead(session.fileKey, readGeneration)
+          if (!unknownOutcome) designTasks.acknowledgeFileRead(session.fileKey, readGeneration)
           throw error
         })
         if (taskId && isCanvasWrite) {
@@ -1121,13 +1108,17 @@ export async function startHub(
             if (typeof pageId === 'string') designTasks.updatePage(taskId, pageId)
           }
         }
-        const readEvidence = hasCanvasReadEvidence(tool.name, payload)
         const response = createToolResponse(tool, payload, { runtime })
-        if (!response.isError && readGeneration !== undefined)
-          designTasks.acknowledgeFileRead(session.fileKey, readGeneration)
-        if (!response.isError && readEvidence) {
-          if (taskId) designTasks.acknowledgeRead(taskId, ownerId, taskEpoch)
-          designTasks.acknowledgeFileRead(session.fileKey)
+        if (!response.isError && readGeneration !== undefined) {
+          if (isCanvasWrite) {
+            designTasks.acknowledgeFileRead(session.fileKey, readGeneration)
+          } else if (
+            hasCanvasReadEvidence(tool.name, payload) &&
+            readGeneration === designTasks.fileReadGeneration(session.fileKey)
+          ) {
+            if (taskId) designTasks.acknowledgeRead(taskId, ownerId, taskEpoch)
+            designTasks.acknowledgeFileRead(session.fileKey, readGeneration)
+          }
         }
         const final = withCanvasReadNotice(tool.name, response, readTarget)
         return present(final, final !== response)

@@ -115,6 +115,7 @@ type StoreMock = {
 function createStoreMock(): AssetStore & StoreMock {
   return {
     list: vi.fn(() => []),
+    storedBytes: vi.fn(() => 0),
     has: vi.fn(() => false),
     get: vi.fn(),
     upsert: vi.fn(),

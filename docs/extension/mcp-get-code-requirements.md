@@ -90,7 +90,8 @@ This document records the requirements and hard constraints for the MCP `get_cod
   Preserve a completed full or shell result if it finishes before an overdue timer runs; do not
   discard it or schedule another attempt solely because the elapsed budget has passed.
   Reuse request-scoped CSS reads and stop scheduling descendant work after the deadline. Actual leaf and
-  vector roots and unbounded debug reads retain full reads. Containers planned as a single vector
+  vector roots get up to 27 seconds for a full read without a shell. Explicit unbounded debug
+  reads remain exempt. Containers planned as a single vector
   asset must not fall back to a shell, which could break masks or compositing across children.
   A depth-capped root with no retained children still obeys the deadline; it is not an actual leaf.
 

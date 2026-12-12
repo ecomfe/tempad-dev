@@ -4,7 +4,7 @@ import type { GetCodeCacheContext } from '../cache'
 import type { AutoLayoutLike, StyleMap } from './types'
 
 import { getNodeSemanticsCached } from '../cache'
-import { getInferredAutoLayout } from '../layout-parent'
+import { getInferredAutoLayout, resolveParentLayoutMode } from '../layout-parent'
 
 export function mergeInferredAutoLayout(
   expandedStyle: StyleMap,
@@ -107,50 +107,21 @@ export function inferResizingStyles(
   return next
 }
 
-function resolveParentLayoutMode(
-  parent?: SceneNode,
-  ctx?: GetCodeCacheContext
-): AutoLayoutLike['layoutMode'] | undefined {
-  if (!parent) return undefined
-  const semantics = ctx ? getNodeSemanticsCached(parent, ctx) : null
-  if (semantics?.layout.layoutMode && semantics.layout.layoutMode !== 'NONE') {
-    return semantics.layout.layoutMode
-  }
-  if (!semantics && 'layoutMode' in parent) {
-    const layoutMode = parent.layoutMode
-    if (layoutMode && layoutMode !== 'NONE') return layoutMode
-  }
-  const inferred = semantics ? semantics.layout.inferredAutoLayout : getInferredAutoLayout(parent)
-  if (inferred?.layoutMode && inferred.layoutMode !== 'NONE') {
-    return inferred.layoutMode
-  }
-  return undefined
-}
-
 function getAutoLayoutSource(
   node: SceneNode,
   ctx?: GetCodeCacheContext
 ): AutoLayoutLike | undefined {
   const semantics = ctx ? getNodeSemanticsCached(node, ctx) : null
-  const inferred = semantics ? semantics.layout.inferredAutoLayout : getInferredAutoLayout(node)
   const layoutMode =
     semantics?.layout.layoutMode ?? ('layoutMode' in node ? node.layoutMode : undefined)
 
-  if (layoutMode !== undefined && layoutMode !== null) {
-    if (layoutMode && layoutMode !== 'NONE') {
-      if (semantics) return buildAutoLayoutSource(layoutMode, semantics)
-      return readLiveAutoLayoutSource(node, layoutMode)
-    }
-    // Fallback to inferred auto layout when Figma CSS doesn’t emit layout props
-    if (inferred && inferred.layoutMode && inferred.layoutMode !== 'NONE') {
-      return inferred
-    }
+  if (layoutMode && layoutMode !== 'NONE') {
     return semantics
       ? buildAutoLayoutSource(layoutMode, semantics)
       : readLiveAutoLayoutSource(node, layoutMode)
   }
 
-  return inferred ?? undefined
+  return getInferredAutoLayout(node, ctx) ?? undefined
 }
 
 function getResizingSource(

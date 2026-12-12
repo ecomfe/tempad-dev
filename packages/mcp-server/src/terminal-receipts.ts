@@ -26,7 +26,7 @@ export class TerminalReceipts {
     }
   }
 
-  private save(pending = this.pending, abandoned = this.abandoned): void {
+  private save(pending: Map<string, ReceiptRecord>, abandoned = this.abandoned): void {
     this.persist?.(
       [...pending.values()]
         .filter((record) => record.write)
@@ -57,13 +57,8 @@ export class TerminalReceipts {
     }
     if (!record.write || record.revision !== revision)
       throw new Error('The execution block changed. Inspect --runtime-status again.')
-    const pending = new Map(this.pending)
-    pending.delete(id)
     const { write: _write, ...execution } = record
-    const abandoned = [...this.abandoned, { ...execution, abandonedAt: Date.now() }]
-    this.save(pending, abandoned)
-    this.pending.delete(id)
-    this.abandoned = abandoned
+    this.remove(record, [...this.abandoned, { ...execution, abandonedAt: Date.now() }])
     return record
   }
 
@@ -124,8 +119,7 @@ export class TerminalReceipts {
       write,
       handoff: supported && !!extension.runtime?.durableTerminalReceipts
     }
-    const pending = new Map(this.pending).set(requestId, record)
-    if (write) this.save(pending)
+    if (write) this.save(new Map(this.pending).set(requestId, record))
     this.pending.set(requestId, record)
     return supported ? receipt : undefined
   }
@@ -139,10 +133,13 @@ export class TerminalReceipts {
       this.completed.delete(this.completed.keys().next().value!)
   }
 
-  private remove(record: ReceiptRecord): void {
-    const pending = new Map(this.pending)
-    pending.delete(record.id)
-    if (record.write) this.save(pending)
+  private remove(record: ReceiptRecord, abandoned = this.abandoned): void {
+    if (record.write) {
+      const pending = new Map(this.pending)
+      pending.delete(record.id)
+      this.save(pending, abandoned)
+      this.abandoned = abandoned
+    }
     this.pending.delete(record.id)
   }
 

@@ -6,9 +6,9 @@ import {
 } from '@/mcp/semantic-tree'
 import { toDecimalPlace } from '@/utils/number'
 
+import type { GetCodeCacheContext } from './cache'
 import type { AutoLayoutHint, DataHint, NodeSnapshot, TreeStats, VisibleTree } from './model'
 
-import { type GetCodeCacheContext, getChildOverflowCached } from './cache'
 import { getInferredAutoLayout } from './layout-parent'
 
 const NODE_WORK_BUDGET = 2000
@@ -137,18 +137,7 @@ function resolveAutoLayoutHint(
   if ('layoutMode' in node && node.layoutMode && node.layoutMode !== 'NONE') {
     return undefined
   }
-  let clippedOverflow: boolean | undefined
-  if (
-    cache &&
-    'inferredAutoLayout' in node &&
-    'clipsContent' in node &&
-    node.clipsContent &&
-    node.layoutMode === 'NONE'
-  ) {
-    const overflow = getChildOverflowCached(node, cache, checkpoint)
-    clippedOverflow = overflow.x || overflow.y
-  }
-  if (getInferredAutoLayout(node, clippedOverflow, checkpoint)) {
+  if (getInferredAutoLayout(node, cache, checkpoint)) {
     return 'inferred'
   }
   return undefined

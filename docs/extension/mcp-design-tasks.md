@@ -110,16 +110,23 @@ Begin and resume publish a new lease only after its snapshot is saved. If a resu
 be saved, retain the previous status, epoch, result, and readiness; storage recovery can then retry
 the same resume without having exposed an active lease that would disappear on restart.
 
-Before dispatching a canvas write, the Hub persists a generation-scoped readback marker.
+Before dispatching a canvas write, the Hub saves the execution and its generation-scoped
+readback marker in one snapshot.
 If saving fails, no write is dispatched and the previous marker is retained. A definitive
 success, rejected dispatch, or confirmed pre-write failure clears only that operation's
 generation. A lost result or failed mutation attempt retains the marker across Hub restarts,
-Stop, and new tasks. Once no operation remains pending, a fresh `get_structure` or
+Stop, and new tasks. A qualifying read must start after the previous execution settles
+and complete against the same file generation. A late receipt or document replacement
+cannot qualify an already running read. A fresh `get_structure` or
 `get_code` result with a surviving node, or an exact `get_structure` page snapshot, clears
 the file marker. An empty page snapshot is valid; empty selection, failed-node-only
 results, screenshots, and resource catalogs are not. Task resume/reconnection separately
 requires a usable read by the current task owner; another task's read cannot satisfy that
 lease's `needsRead` requirement.
+
+Operator recovery saves the retired execution and its inactive task lease together.
+If storage fails, the original lease and any pending Stop remain in force. The Hub
+publishes the new revision only after the save succeeds.
 
 Expired task IDs cannot be queried or resumed. The Hub retains a small fence per affected
 file so an old tab cannot recreate a removed task or bypass a previous Stop with taskless

@@ -21,6 +21,7 @@ import {
 import type { GetCodeRuntimeOptions } from './tools/code'
 
 import { canvasAbortedError, coerceToolErrorPayload, createCodedError } from './errors'
+import { loadPageForRead } from './figma-readiness'
 import { readNodeBatch, resolveReadTargets, singleReadTarget } from './node-reads'
 import { handleApplyCanvas } from './tools/canvas'
 import { pageById, pageSnapshot, pagesByKey } from './tools/canvas/identity'
@@ -113,7 +114,7 @@ async function handleGetStructure(args?: GetStructureParametersInput): Promise<G
       pageId ? `Page "${pageId}" does not exist.` : `Page key "${pageKey}" does not exist.`
     )
   }
-  if (page.id !== figma.currentPage.id) await page.loadAsync()
+  if (page.id !== figma.currentPage.id) await loadPageForRead(page)
   return runGetStructure([...page.children], depth, options?.native, pageSnapshot(page))
 }
 

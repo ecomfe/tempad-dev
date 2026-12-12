@@ -3,13 +3,13 @@
   "guidanceEpoch": 2,
   "guidanceReview": {
     "version": "2.1.0",
-    "sourceHash": "abd4b8ffd95a40c28e99d1a66ead1763646774eeee8e305df3345b815eb8010e",
+    "sourceHash": "6c29ccfca8a72656530102e2c1d3cc4eb562076ee3fa3cd666c789989e1bdaae",
     "decision": "compatible",
     "baseline": {
       "version": "2.0.1",
       "integrity": "sha512-TwSfcFJkTPIFVFe9LXADi3L4SPRaXJvhspLqzqK5zpZBUw+NRMNSZw/K+EYy7QR642zBJCV/0T21l9OH6T7oeQ=="
     },
-    "rationale": "The Hub continues to serve the 2.0.1 tool schemas, result payloads and guidance to existing connections. The new public CLI presents the same payload as JSON text to its own sessions. Switching the Hub does not replace a connected CLI. The ws patch and cross-spawn security update preserve the transport, tool guidance, and persisted state contracts."
+    "rationale": "The Hub continues to serve the 2.0.1 tool schemas, result payloads and guidance to existing connections. The new public CLI presents the same payload as JSON text to its own sessions. Switching the Hub does not replace a connected CLI. The ws patch and cross-spawn security update preserve the transport, tool guidance, and persisted state contracts. The longer screenshot deadline accepts the same requests and results from supported extensions. The combined execution and readback snapshot, quota accounting and coordinated timeouts preserve the existing state format, wire protocol and recovery instructions."
   },
   "controlProtocols": [2],
   "state": { "family": "tempad-runtime", "reads": [1], "writes": 1 },

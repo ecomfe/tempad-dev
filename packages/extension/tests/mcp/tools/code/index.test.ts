@@ -3,6 +3,7 @@ import type { AssetDescriptor, GetCodeLiteralCluster } from '@tempad-dev/shared'
 import { raw } from '@tempad-dev/plugins'
 import {
   buildGetCodeToolResult,
+  MCP_GET_CODE_TIMEOUT_MS,
   MCP_TOOL_INLINE_BUDGET_BYTES,
   measureCallToolResultBytes
 } from '@tempad-dev/shared'
@@ -474,11 +475,36 @@ describe('mcp/code handleGetCode', () => {
     const pending = handleGetCode([root.node], 'jsx', false, 'smart', {
       unbounded: kind === 'unbounded'
     })
-    await vi.advanceTimersByTimeAsync(30_000)
+    await vi.advanceTimersByTimeAsync(kind === 'unbounded' ? 60_000 : 26_999)
     expect(mocks.renderShellTree).not.toHaveBeenCalled()
     finish(new Map<string, never>())
     expect((await pending).code).toContain('full')
+    expect(vi.getTimerCount()).toBe(0)
   })
+
+  it.each(['leaf', 'vector'])(
+    'releases a stalled %s read before the Hub deadline',
+    async (kind) => {
+      vi.useFakeTimers()
+      const root = createSnapshot({ id: 'root', children: kind === 'leaf' ? [] : ['child'] })
+      if (kind === 'vector') root.assetKind = 'vector'
+      mockAssetCollection(createTree([root]), [], new Set())
+      const exportResult = Promise.withResolvers<Map<string, never>>()
+      mocks.exportVectorAssets.mockReturnValueOnce(exportResult.promise)
+      const rejected = vi.fn()
+      const request = handleGetCode([root.node]).catch(rejected)
+      await vi.advanceTimersByTimeAsync(MCP_GET_CODE_TIMEOUT_MS - 1)
+      expect(rejected).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'CodeDeadlineExceededError' })
+      )
+      exportResult.resolve(new Map<string, never>())
+      await request
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mocks.renderTree).not.toHaveBeenCalled()
+      expect(mocks.renderShellTree).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+    }
+  )
 
   it('preserves a mixed-fill video preview that supplements a rendered image asset', async () => {
     const root = createSnapshot({ id: 'root' })

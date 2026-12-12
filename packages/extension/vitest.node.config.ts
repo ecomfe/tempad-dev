@@ -11,21 +11,16 @@ import {
 import { workspaceSources } from './build/workspace-sources.ts'
 
 const rootDir = fileURLToPath(new URL('.', import.meta.url))
+const conditions = ['source', 'module', 'node', 'development|production']
 
 export default defineConfig({
   define: { __TEMPAD_RUNTIME_PROFILE__: JSON.stringify({ kind: 'release' }) },
   resolve: {
-    conditions: ['source', 'module', 'node', 'development|production'],
-    alias: [
-      ...Object.entries(workspaceSources).map(([find, replacement]) => ({ find, replacement })),
-      // Keep node tests independent of build output, including SSR resolution.
-      {
-        find: /^@tempad-dev\/shared$/,
-        replacement: path.resolve(rootDir, '../shared/src/index.ts')
-      },
-      { find: '@', replacement: path.resolve(rootDir) }
-    ]
+    conditions,
+    alias: { ...workspaceSources, '@': path.resolve(rootDir) }
   },
+  // Vitest resolves Node imports through Vite's SSR environment, including package subpaths.
+  ssr: { resolve: { conditions } },
   test: {
     name: 'extension-node',
     environment: 'node',

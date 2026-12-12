@@ -32,6 +32,7 @@ export interface AssetStoreOptions {
 
 export interface AssetStore {
   list(): AssetRecord[]
+  storedBytes(excludeHash?: string): number
   has(hash: string): boolean
   get(hash: string): AssetRecord | undefined
   upsert(
@@ -42,6 +43,10 @@ export interface AssetStore {
   remove(hash: string, opts?: { removeFile?: boolean }): void
   reconcile(): void
   flush(): void
+}
+
+function assetBytes(record?: AssetRecord): number {
+  return record && Number.isFinite(record.size) && record.size > 0 ? record.size : 0
 }
 
 export function pruneExpiredAssets(
@@ -60,7 +65,7 @@ export function pruneExpiredAssets(
       store.remove(record.hash)
       if (!store.has(record.hash)) {
         removed++
-        if (Number.isFinite(record.size) && record.size > 0) reclaimed += record.size
+        reclaimed += assetBytes(record)
         if (pressure && reclaimed >= pressure.bytesNeeded) break
       }
     }
@@ -93,13 +98,25 @@ export function createAssetStore(options: AssetStoreOptions = {}): AssetStore {
   const indexPath = options.indexPath ?? DEFAULT_INDEX_PATH
   ensureFile(indexPath)
   const records = new Map<string, AssetRecord>()
+  let totalBytes = 0
   let persistTimer: NodeJS.Timeout | null = null
+
+  // Replace and delete through one path, including startup reconciliation.
+  function replace(hash: string, record?: AssetRecord): void {
+    totalBytes += assetBytes(record) - assetBytes(records.get(hash))
+    if (record) records.set(hash, record)
+    else records.delete(hash)
+  }
+
+  function storedBytes(excludeHash?: string): number {
+    return totalBytes - (excludeHash ? assetBytes(records.get(excludeHash)) : 0)
+  }
 
   function loadExisting(): void {
     const list = readIndex(indexPath)
     for (const record of list) {
       if (record?.hash && record?.filePath) {
-        records.set(record.hash, record)
+        replace(record.hash, record)
       }
     }
   }
@@ -150,7 +167,7 @@ export function createAssetStore(options: AssetStoreOptions = {}): AssetStore {
       uploadedAt: input.uploadedAt ?? now,
       lastAccess: input.lastAccess ?? now
     }
-    records.set(record.hash, record)
+    replace(record.hash, record)
     persist()
     return record
   }
@@ -175,7 +192,7 @@ export function createAssetStore(options: AssetStoreOptions = {}): AssetStore {
         return
       }
     }
-    records.delete(hash)
+    replace(hash)
     persist()
   }
 
@@ -183,7 +200,7 @@ export function createAssetStore(options: AssetStoreOptions = {}): AssetStore {
     let changed = false
     for (const [hash, record] of records) {
       if (!existsSync(record.filePath)) {
-        records.delete(hash)
+        replace(hash)
         changed = true
       }
     }
@@ -217,7 +234,7 @@ export function createAssetStore(options: AssetStoreOptions = {}): AssetStore {
           const filePath = join(ASSET_DIR, file)
           try {
             const stat = statSync(filePath)
-            records.set(hash, {
+            replace(hash, {
               hash,
               filePath,
               mimeType:
@@ -245,6 +262,7 @@ export function createAssetStore(options: AssetStoreOptions = {}): AssetStore {
 
   return {
     list,
+    storedBytes,
     has,
     get,
     upsert,

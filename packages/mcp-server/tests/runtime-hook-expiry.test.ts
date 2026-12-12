@@ -95,7 +95,6 @@ it.skipIf(process.platform === 'win32')(
       sessionId: input.sessionId
     })
     before.tasks.stop(task.task.taskId, 'cancelled', { sessionId: input.sessionId })
-    before.tasks.requireFileRead(session.fileKey, true)
     before.tasks.saveExecutions([
       {
         id: 'uncertain-write',

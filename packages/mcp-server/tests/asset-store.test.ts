@@ -247,6 +247,7 @@ describe('asset-store', () => {
     expect(store.list().map(({ hash, size }) => ({ hash, size }))).toEqual([
       { hash: 'x1', size: 1 }
     ])
+    expect(store.storedBytes()).toBe(1)
     store.flush()
     expect(JSON.parse(fsState.contentByPath.get(indexPath)!)).toEqual([
       expect.objectContaining({ hash: 'x1', size: 1 })
@@ -256,8 +257,35 @@ describe('asset-store', () => {
     store.remove('x1')
     expect(fsState.existing.has('/mock/assets/x1.png')).toBe(false)
     expect(store.has('x1')).toBe(false)
+    expect(store.storedBytes()).toBe(0)
     store.flush()
     expect(JSON.parse(fsState.contentByPath.get(indexPath)!)).toEqual([])
+  })
+
+  it('accounts for replacement, duplicate index entries and missing files without double counting', () => {
+    const indexPath = '/mock/usage.json'
+    const file = { hash: 'image', filePath: '/mock/assets/image.png', mimeType: 'image/png' }
+    fsState.existing.add(indexPath)
+    fsState.existing.add(file.filePath)
+    fsState.contentByPath.set(
+      indexPath,
+      JSON.stringify([
+        { ...file, size: 3 },
+        { ...file, size: 7 }
+      ])
+    )
+    const store = createAssetStore({ indexPath })
+    expect(store.storedBytes()).toBe(7)
+    store.upsert({ ...file, size: 11 })
+    store.touch(file.hash)
+    store.upsert({ hash: 'other', filePath: '/mock/other', mimeType: 'image/png', size: 5 })
+    expect(store.storedBytes()).toBe(16)
+    expect(store.storedBytes(file.hash)).toBe(5)
+    expect(store.storedBytes('missing')).toBe(16)
+    store.reconcile()
+    expect(store.storedBytes()).toBe(11)
+    store.remove(file.hash, { removeFile: false })
+    expect(store.storedBytes()).toBe(0)
   })
 
   it('reconciles stale records, temp files, and orphan files', () => {
@@ -345,6 +373,7 @@ describe('asset-store', () => {
 
     expect(store.has('stale1')).toBe(false)
     expect(store.has('h-known')).toBe(true)
+    expect(store.storedBytes()).toBe(106)
     expect(store.get('h-orphan')).toEqual({
       hash: 'h-orphan',
       filePath: orphanOkPath,

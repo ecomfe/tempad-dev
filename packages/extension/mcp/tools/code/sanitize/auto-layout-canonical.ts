@@ -2,6 +2,7 @@ import type { GetCodeCacheContext } from '../cache'
 import type { NodeSnapshot, VisibleTree } from '../model'
 
 import { getNodeSemanticsCached } from '../cache'
+import { getInferredAutoLayout } from '../layout-parent'
 
 type StyleMap = Map<string, Record<string, string>>
 type Axis = 'x' | 'y'
@@ -169,9 +170,7 @@ function resolveMainAxis(
   if (layoutMode === 'VERTICAL') return 'y'
   if (layoutMode === 'HORIZONTAL') return 'x'
 
-  const inferred =
-    semantics?.layout.inferredAutoLayout ??
-    ('inferredAutoLayout' in node ? node.inferredAutoLayout : undefined)
+  const inferred = getInferredAutoLayout(node, ctx)
   if (inferred?.layoutMode === 'VERTICAL') return 'y'
   if (inferred?.layoutMode === 'HORIZONTAL') return 'x'
 

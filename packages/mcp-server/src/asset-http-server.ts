@@ -379,11 +379,11 @@ export function createAssetHttpServer(
     const reservationBytes = declaredSize ?? maxAssetSizeBytes
     const quota = (incomingBytes: number) => {
       const available = maxAssetStoreBytes - reservedUploadBytes - incomingBytes
-      let storedBytes = getStoredAssetBytes(store, hash)
+      let storedBytes = store.storedBytes(hash)
       if (storedBytes > available && available >= 0 && config.assetTtlMs > 0) {
         const pressure = { preserveHash: hash, bytesNeeded: storedBytes - available }
         if (pruneExpiredAssets(store, config.assetTtlMs, pressure).removed)
-          storedBytes = getStoredAssetBytes(store, hash)
+          storedBytes = store.storedBytes(hash)
       }
       return storedBytes > available
         ? {
@@ -551,11 +551,4 @@ function parseContentLength(req: IncomingMessage): number | null | 'invalid' {
   if (!/^\d+$/.test(value)) return 'invalid'
   const parsed = Number(value)
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 'invalid'
-}
-
-function getStoredAssetBytes(store: AssetStore, excludeHash?: string): number {
-  return store.list().reduce((total, record) => {
-    if (record.hash === excludeHash) return total
-    return Number.isFinite(record.size) && record.size > 0 ? total + record.size : total
-  }, 0)
 }

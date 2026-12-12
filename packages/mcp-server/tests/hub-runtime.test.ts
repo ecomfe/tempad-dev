@@ -1802,6 +1802,59 @@ describe('Hub runtime module', () => {
     expect(JSON.stringify(await consumer.reply(2))).toContain('Native result')
   })
 
+  it.each(['receipt', 'replacement'] as const)(
+    'keeps a read started before write recovery by %s from clearing the readback requirement',
+    async (recovery) => {
+      const { startHub } = await loadRuntime()
+      await startHub()
+      const original = connectExtension(true)
+      const first = await connectConsumer()
+      const write = { name: 'apply_canvas', arguments: { mode: 'create', markup: '<div></div>' } }
+      const read = { name: 'get_structure', arguments: {} }
+      first.send({ id: 1, method: 'tools/call', params: write })
+      const dispatched = await original.call(0)
+      await stopRuntime()
+
+      websocket = new WebSocketServer({ noServer: true })
+      vi.spyOn(websocket, 'close')
+      vi.mocked(startExtensionWebSocketServer).mockResolvedValue({ server: websocket, port: 6220 })
+      await startHub()
+      const replacement = connectExtension(true)
+      const reader = await connectConsumer()
+      reader.send({ id: 2, method: 'tools/call', params: read })
+      const stale = await replacement.call(0)
+      if (recovery === 'receipt') {
+        replacement.send({
+          type: 'toolCompletion',
+          id: dispatched.id,
+          ...dispatched.terminalReceipt
+        })
+      } else {
+        replacement.publishSession('session', 'replacement-document')
+      }
+      replacement.send({ type: 'toolResult', id: stale.id, payload: structure })
+      const response = await reader.reply(2)
+      expect(response.result?.isError).not.toBe(true)
+      expect(JSON.stringify(response)).toContain('Canvas writes still require readback')
+      reader.send({ id: 3, method: 'tools/call', params: write })
+      expect(JSON.stringify(await reader.reply(3))).toContain('previous write did not confirm')
+      reader.send({ id: 4, method: 'tools/call', params: read })
+      const fresh = await replacement.call(1)
+      replacement.send({ type: 'toolResult', id: fresh.id, payload: structure })
+      expect(JSON.stringify(await reader.reply(4))).not.toContain(
+        'Canvas writes still require readback'
+      )
+      reader.send({ id: 5, method: 'tools/call', params: write })
+      const next = await replacement.call(2)
+      replacement.send({
+        type: 'toolResult',
+        id: next.id,
+        error: { code: 'CANVAS_APPLY_ABORTED', message: 'Preflight rejected' }
+      })
+      expect(JSON.stringify(await reader.reply(5))).toContain('Preflight rejected')
+    }
+  )
+
   it.each(['in-flight', 'cancelled', 'rollback-failed'] as const)(
     'persists a %s write before dispatch and requires readback after Hub restart',
     async (state) => {
@@ -1816,9 +1869,15 @@ describe('Hub runtime module', () => {
       const readMarker = { readRequired: true, task: { target: { fileKey: 'file' } } }
       const snapshot = () =>
         JSON.parse(readFileSync(`${fixture.directory}/state/design-tasks.json`, 'utf8'))
+      const save = vi.spyOn(DesignTaskStore.prototype, 'save')
       consumer.send({ id: 1, method: 'tools/call', params: write })
       const dispatched = await extension.call(0)
       expect(snapshot().records).toContainEqual(readMarker)
+      expect(save).toHaveBeenCalledOnce()
+      expect(save.mock.calls[0]?.[0]).toMatchObject({
+        executions: [{ id: dispatched.id }],
+        filesNeedingRead: ['file']
+      })
       const reader = await connectConsumer(false, 'another-reader')
       reader.send({
         id: 6,
@@ -2509,6 +2568,7 @@ describe('Hub runtime module', () => {
 
   it('uses the requested session and adds the batch read budget without leaving a timed-out file writable', async () => {
     vi.stubEnv('TEMPAD_MCP_TOOL_TIMEOUT', '100')
+    vi.stubEnv('TEMPAD_MCP_GET_SCREENSHOT_TIMEOUT', '200')
     const { startHub } = await loadRuntime()
     await startHub()
     const extension = connectExtension()
@@ -2534,7 +2594,9 @@ describe('Hub runtime module', () => {
       params: { name: 'get_screenshot', arguments: { sessionId: 'other-session', nodeId: '1:1' } }
     })
     const single = await extension.call(1)
-    await vi.advanceTimersByTimeAsync(100)
+    await vi.advanceTimersByTimeAsync(150)
+    expect(consumer.replies.has(2)).toBe(false)
+    await vi.advanceTimersByTimeAsync(50)
     expect(JSON.stringify(await consumer.reply(2))).toContain('EXTENSION_TIMEOUT')
     extension.publishSession()
     consumer.send({

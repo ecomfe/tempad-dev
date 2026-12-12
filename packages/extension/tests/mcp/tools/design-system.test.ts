@@ -189,6 +189,7 @@ function stubFigma({
 }
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -965,6 +966,48 @@ describe('mcp/tools/design-system', () => {
 
     expect(first.catalogId).toBe(second.catalogId)
     expect(figma.currentPage.findAllWithCriteria).toHaveBeenCalledOnce()
+  })
+
+  it('frees a stalled discovery for retry without letting the late read publish a catalog', async () => {
+    vi.useFakeTimers()
+    stubFigma({ components: [component('c:button', 'Button')] })
+    const stale = Promise.withResolvers<PaintStyle[]>()
+    vi.mocked(figma.getLocalPaintStylesAsync).mockReturnValueOnce(stale.promise)
+    const failed = vi.fn()
+    const reads = [handleGetDesignSystem().catch(failed), handleGetDesignSystem().catch(failed)]
+    await vi.advanceTimersByTimeAsync(41_999)
+    expect(failed).not.toHaveBeenCalled()
+    expect(figma.getLocalPaintStylesAsync).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(failed).toHaveBeenCalledTimes(2)
+    expect(failed).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining('timed out') })
+    )
+    await Promise.all(reads)
+    const fresh = await handleGetDesignSystem()
+    expect(fresh.components[0]?.name).toBe('Button')
+    stale.resolve([])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(figma.variables.getLocalVariablesAsync).toHaveBeenCalledOnce()
+    expect(requireDesignSystemCatalog(fresh.catalogId).id).toBe(fresh.catalogId)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('bounds native font and component lookups by the general read budget', async () => {
+    vi.useFakeTimers()
+    stubFigma({ components: [component('c:button', 'Button')] })
+    const { catalogId } = await handleGetDesignSystem()
+    const delayed = Promise.withResolvers<never>()
+    Object.assign(figma, { listAvailableFontsAsync: () => delayed.promise })
+    vi.mocked(figma.getNodeByIdAsync).mockReturnValueOnce(delayed.promise)
+    const failed = vi.fn()
+    const fonts = handleGetDesignSystem({ scope: 'fonts' }).catch(failed)
+    const detail = handleGetDesignSystem({ catalogId, ref: 'c1' }).catch(failed)
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(failed).toHaveBeenCalledTimes(2)
+    await Promise.all([fonts, detail])
+    delayed.reject(new Error('Late failure'))
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('keeps concurrent full and page-scoped catalogs separate', async () => {

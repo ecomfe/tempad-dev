@@ -55,19 +55,29 @@ launch to stay on 1.x.
 
 ### Tool timeouts
 
-All values are in milliseconds. A valid `TEMPAD_MCP_TOOL_TIMEOUT` override replaces the specialized
-defaults below. A valid override for a specific tool takes precedence.
+Use positive whole milliseconds. Values that would overflow the runtime's timers fall back to
+the defaults. A valid `TEMPAD_MCP_TOOL_TIMEOUT` override replaces the specialized defaults below.
+A valid override for a specific tool takes precedence.
 
 | Variable                               |  Default | Applies to                                                                                                                        |
 | -------------------------------------- | -------: | --------------------------------------------------------------------------------------------------------------------------------- |
 | `TEMPAD_MCP_TOOL_TIMEOUT`              |  `15000` | General calls, including node and selection structure reads                                                                       |
 | `TEMPAD_MCP_GET_CODE_TIMEOUT`          |  `30000` | `get_code`                                                                                                                        |
+| `TEMPAD_MCP_GET_SCREENSHOT_TIMEOUT`    |  `63000` | `get_screenshot` Hub deadline. The extension allows 60 seconds per node.                                                          |
 | `TEMPAD_MCP_GET_DESIGN_SYSTEM_TIMEOUT` |  `45000` | Initial `get_design_system` resource discovery. Continuation, exact-reference, font, and page-list reads use the general timeout. |
 | `TEMPAD_MCP_PAGE_STRUCTURE_TIMEOUT`    |  `45000` | `get_structure` with an explicit page ID or key, which may need to load a cold page                                               |
 | `TEMPAD_MCP_APPLY_CANVAS_TIMEOUT`      | `120000` | `apply_canvas` slow-call warning threshold. At twice this threshold, the Hub reports an unknown outcome.                          |
 
-An unknown write outcome requires definitive completion or session recovery and a successful read
-of the affected file before further writes. Read back at least one structure root or code result, or
+The Hub adds 10 seconds to `get_code` and `get_screenshot` calls without a single `nodeId` to
+cover batch work. Raising a Hub timeout leaves the extension's own read limits unchanged.
+The extension allows up to 42 seconds for a cold page load or resource discovery and 12 seconds
+for font and exact component lookups.
+
+A hidden Figma tab can delay a PNG export. If a screenshot stalls, bring the tab into view while
+the request is pending. If it has already timed out, retry with the tab visible.
+
+After an unknown write outcome, wait for definitive completion or session recovery before
+starting a fresh read of the affected file. Read back at least one structure root or code result, or
 an exact `get_structure` page snapshot, including an empty page. `CANVAS_APPLY_FAILED` also requires
 readback because rollback is unconfirmed, including failures within the undo boundary and those
 reported by older extensions. `CANVAS_APPLY_ABORTED` means preparation failed before writing, so the

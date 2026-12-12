@@ -17,7 +17,9 @@ import type {
 } from '@tempad-dev/shared'
 
 import {
+  MCP_GET_DESIGN_SYSTEM_TIMEOUT_MS,
   MCP_TOOL_INLINE_BUDGET_BYTES,
+  MCP_TOOL_TIMEOUT_MS,
   buildGetDesignSystemToolResult,
   measureToolResultBudgetBytes,
   utf8Bytes
@@ -34,6 +36,7 @@ import {
   getVariableById,
   getVariableCollectionById
 } from '../local-resources'
+import { withNativeReadDeadline } from '../read-deadline'
 import { collectVariableAliasIds } from '../variable-references'
 import {
   CANVAS_KEY_NAMESPACE,
@@ -210,13 +213,14 @@ function describeComponent(component: ComponentNode, page: Pick<PageNode, 'id' |
   }
 }
 
-async function collectComponents(warnings: string[], pageId?: string) {
+async function collectComponents(warnings: string[], checkpoint: () => void, pageId?: string) {
   const components: ReturnType<typeof describeComponent>[] = []
   let unreadablePages = 0
   let unreadableComponents = 0
   const readComponents = (page: PageNode) => {
     const nodes = page.findAllWithCriteria({ types: ['COMPONENT'] })
     for (const component of nodes) {
+      checkpoint()
       try {
         components.push(describeComponent(component, page))
       } catch {
@@ -248,14 +252,17 @@ async function collectComponents(warnings: string[], pageId?: string) {
     const page = pages.find((candidate) => candidate.id === pageId)
     if (!page) throw new Error(`Page "${pageId}" does not exist in this file.`)
     if (page.id !== figma.currentPage.id) await page.loadAsync()
+    checkpoint()
     readComponents(page)
     reportUnreadableComponents()
     return components
   }
   for (const page of pages) {
+    checkpoint()
     try {
       readComponents(page)
     } catch {
+      checkpoint()
       unreadablePages += 1
     }
   }
@@ -295,12 +302,17 @@ function queryPages(cursor = 0): DesignSystemPagesResult {
   }
 }
 
-async function collectVariables(referencedDefinitionIds: Set<string>, warnings: string[]) {
+async function collectVariables(
+  referencedDefinitionIds: Set<string>,
+  warnings: string[],
+  checkpoint: () => void
+) {
   try {
     const [localVariables, localCollections] = await Promise.all([
       getLocalVariables(),
       getLocalVariableCollections()
     ])
+    checkpoint()
     const variablesById = new Map(localVariables.map((variable) => [variable.id, variable]))
     const referencedVariableIds = new Set([
       ...referencedDefinitionIds,
@@ -324,10 +336,12 @@ async function collectVariables(referencedDefinitionIds: Set<string>, warnings: 
     )
     let unreadableVariable = false
     while (pendingVariableIds.length) {
+      checkpoint()
       pendingVariableIds.forEach((id) => attemptedVariableIds.add(id))
       const remoteVariables = await Promise.all(
         pendingVariableIds.map((id) => readOrNull(() => getVariableById(id)))
       )
+      checkpoint()
       const aliasIds = new Set<string>()
       for (const variable of remoteVariables) {
         if (!variable) {
@@ -360,9 +374,11 @@ async function collectVariables(referencedDefinitionIds: Set<string>, warnings: 
           .filter((id) => !collectionsById.has(id))
       )
     ]
+    checkpoint()
     const remoteCollections = await Promise.all(
       remoteCollectionIds.map((id) => readOrNull(() => getVariableCollectionById(id)))
     )
+    checkpoint()
     for (const collection of remoteCollections) {
       if (collection) collectionsById.set(collection.id, collection)
     }
@@ -442,6 +458,7 @@ async function collectVariables(referencedDefinitionIds: Set<string>, warnings: 
       })
     }
   } catch {
+    checkpoint()
     warnings.push('Variables could not be read in the current Figma context.')
     return { variables: [], collections: [] }
   }
@@ -1043,8 +1060,9 @@ async function describeComponentAnatomy(component: ComponentNode) {
   }
 }
 
-async function describeComponentDetail(entry: CatalogComponent) {
+async function describeComponentDetail(entry: CatalogComponent, checkpoint: () => void) {
   const component = await resolveCatalogComponent(entry)
+  checkpoint()
   const page = getContainingPage(component) ?? {
     id: (entry.definition as DescribedComponent).pageId,
     name: entry.pageName
@@ -1069,7 +1087,9 @@ async function describeComponentDetail(entry: CatalogComponent) {
     ...(variant.variantProperties ? { properties: variant.variantProperties } : {}),
     ...(variant.id === componentSet?.defaultVariant.id ? { default: true } : {})
   }))
+  checkpoint()
   const anatomy = await describeComponentAnatomy(component)
+  checkpoint()
   const layout = describeComponentLayout(component)
   return {
     ...definition,
@@ -1265,7 +1285,11 @@ async function exactCatalogResult(
   const entry = catalog.entries.get(ref)
   if (!entry) throw new Error(`Unknown design-system ref ${ref} in catalog ${catalogId}`)
   const definition =
-    entry.kind === 'component' ? await describeComponentDetail(entry) : entry.definition
+    entry.kind === 'component'
+      ? await withNativeReadDeadline(MCP_TOOL_TIMEOUT_MS, 'Component lookup', (checkpoint) =>
+          describeComponentDetail(entry, checkpoint)
+        )
+      : entry.definition
   if (catalog.scope !== readCatalogScope()) {
     throw new Error('Figma file changed while reading the design-system catalog.')
   }
@@ -1403,6 +1427,7 @@ function continueCatalog(
 
 async function createCatalog(
   scope: DesignSystemCatalog['scope'],
+  checkpoint: () => void,
   pageId?: string
 ): Promise<DesignSystemResourcesResult> {
   const componentWarnings: string[] = pageId
@@ -1412,10 +1437,11 @@ async function createCatalog(
   const styleWarnings: string[] = []
   const shaderWarnings: string[] = []
   const [components, styles, availableShaders] = await Promise.all([
-    collectComponents(componentWarnings, pageId),
+    collectComponents(componentWarnings, checkpoint, pageId),
     collectStyles(styleWarnings),
     collectShaders(shaderWarnings)
   ])
+  checkpoint()
   const referencedVariableIds = new Set<string>()
   for (const component of components) {
     for (const property of Object.values(component.properties ?? {})) {
@@ -1426,7 +1452,9 @@ async function createCatalog(
   for (const shader of availableShaders) {
     collectVariableAliasIds(shader.propertyDefinitions, referencedVariableIds)
   }
-  const variableData = await collectVariables(referencedVariableIds, variableWarnings)
+  checkpoint()
+  const variableData = await collectVariables(referencedVariableIds, variableWarnings, checkpoint)
+  checkpoint()
   const variables = variableData.variables
   const shaders = availableShaders.map(describeShader)
   const warnings = [...componentWarnings, ...variableWarnings, ...styleWarnings, ...shaderWarnings]
@@ -1529,6 +1557,7 @@ async function createCatalog(
     })
   }
 
+  checkpoint()
   if (scope !== readCatalogScope()) {
     throw new Error('Figma file changed while creating the design-system catalog.')
   }
@@ -1559,7 +1588,11 @@ export function handleGetDesignSystem(
 export async function handleGetDesignSystem(
   args: GetDesignSystemParametersInput = {}
 ): Promise<GetDesignSystemResult> {
-  if (args.scope === 'fonts') return queryAvailableFonts(args)
+  if (args.scope === 'fonts') {
+    return withNativeReadDeadline(MCP_TOOL_TIMEOUT_MS, 'Font lookup', (checkpoint) =>
+      queryAvailableFonts(args, checkpoint)
+    )
+  }
   if (args.scope === 'pages') return queryPages(args.cursor)
   if (args.catalogId) {
     const catalog = requireDesignSystemCatalog(args.catalogId)
@@ -1569,7 +1602,12 @@ export async function handleGetDesignSystem(
   const scope = readCatalogScope()
   const pending = pendingCatalogs.get(pageId)
   if (pending && pending.scope === scope) return pending.result
-  const result = createCatalog(scope, pageId).finally(() => {
+  // Share the bounded operation so a stalled native call cannot poison future discovery.
+  const result = withNativeReadDeadline(
+    MCP_GET_DESIGN_SYSTEM_TIMEOUT_MS,
+    'Design system discovery',
+    (checkpoint) => createCatalog(scope, checkpoint, pageId)
+  ).finally(() => {
     if (pendingCatalogs.get(pageId)?.result === result) pendingCatalogs.delete(pageId)
   })
   pendingCatalogs.set(pageId, { scope, result })

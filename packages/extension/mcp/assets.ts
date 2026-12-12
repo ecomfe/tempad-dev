@@ -1,15 +1,20 @@
 import type { AssetDescriptor, BridgeToPageMessage, PageToBridgeMessage } from '@tempad-dev/shared'
 
-import { MCP_MAX_ASSET_BYTES, TEMPAD_MCP_ERROR_CODES } from '@tempad-dev/shared'
+import { MCP_ASSET_TTL_MS, MCP_MAX_ASSET_BYTES, TEMPAD_MCP_ERROR_CODES } from '@tempad-dev/shared'
 
 import { logger } from '@/utils/log'
 
 import { base64ToBytes, digestMatchesAssetHash, sha256Hex } from './encoding'
 import { createCodedError } from './errors'
 
-const uploadedAssets = new Set<string>()
+const MAX_UPLOAD_RECEIPTS = 1024
+const MAX_DOWNLOAD_ENTRIES = 256
+const MAX_DOWNLOAD_BYTES = 4 * MCP_MAX_ASSET_BYTES
+const uploadedAssets = new Map<string, number>()
 const inflightUploads = new Map<string, Promise<void>>()
-const downloadedAssets = new Map<string, Promise<DownloadedAsset>>()
+const inflightDownloads = new Map<string, Promise<DownloadedAsset>>()
+const downloadedAssets = new Map<string, { promise: Promise<DownloadedAsset>; size: number }>()
+let downloadedBytes = 0
 let assetConnection = {
   gatewayId: null as string | null,
   url: null as string | null,
@@ -45,12 +50,18 @@ export function setAssetConnection(url: string | null, gatewayId: string | null 
   assetConnection = { gatewayId, url, lifetime: new AbortController() }
   uploadedAssets.clear()
   inflightUploads.clear()
+  inflightDownloads.clear()
   downloadedAssets.clear()
+  downloadedBytes = 0
   return true
 }
 
 export function isAssetConnected(): boolean {
   return assetConnection.url !== null
+}
+
+export function assetConnectionSignal(): AbortSignal {
+  return assetConnection.lifetime.signal
 }
 
 export function setAssetUploader(uploader: AssetUploader | null): void {
@@ -63,12 +74,32 @@ export function setAssetDownloader(downloader: AssetDownloader | null): void {
 
 export function downloadAsset(hash: string): Promise<DownloadedAsset> {
   const cached = downloadedAssets.get(hash)
-  if (cached) return cached
-  const promise = duringAssetConnection((signal) => requestAsset(hash, signal)).catch((error) => {
-    if (downloadedAssets.get(hash) === promise) downloadedAssets.delete(hash)
-    throw error
+  if (cached) {
+    downloadedAssets.delete(hash)
+    downloadedAssets.set(hash, cached)
+    return cached.promise
+  }
+  const pending = inflightDownloads.get(hash)
+  if (pending) return pending
+
+  // Only verified bytes compete for space. Never evict a transfer another caller can join.
+  const promise: Promise<DownloadedAsset> = duringAssetConnection(async (signal) => {
+    const asset = await requestAsset(hash, signal)
+    signal.throwIfAborted()
+    const size = asset.bytes.byteLength
+    downloadedAssets.set(hash, { promise, size })
+    downloadedBytes += size
+    for (const [key, entry] of downloadedAssets) {
+      if (downloadedBytes <= MAX_DOWNLOAD_BYTES && downloadedAssets.size <= MAX_DOWNLOAD_ENTRIES)
+        break
+      downloadedAssets.delete(key)
+      downloadedBytes -= entry.size
+    }
+    return asset
+  }).finally(() => {
+    if (inflightDownloads.get(hash) === promise) inflightDownloads.delete(hash)
   })
-  downloadedAssets.set(hash, promise)
+  inflightDownloads.set(hash, promise)
   return promise
 }
 
@@ -114,7 +145,8 @@ async function ensureUpload(
     ...metadata
   }
 
-  if (uploadedAssets.has(hash)) {
+  const now = Date.now()
+  if ((uploadedAssets.get(hash) ?? 0) > now) {
     return descriptor
   }
 
@@ -127,7 +159,11 @@ async function ensureUpload(
   const promise = uploadAsset({ bytes, hash, metadata, mimeType })
     .then(() => {
       signal.throwIfAborted()
-      uploadedAssets.add(hash)
+      uploadedAssets.delete(hash)
+      uploadedAssets.set(hash, now + MCP_ASSET_TTL_MS)
+      if (uploadedAssets.size > MAX_UPLOAD_RECEIPTS) {
+        uploadedAssets.delete(uploadedAssets.keys().next().value!)
+      }
       logger.log(`Uploaded asset ${hash.slice(0, 8)} (${mimeType}, ${size} bytes)`)
     })
     .finally(() => {

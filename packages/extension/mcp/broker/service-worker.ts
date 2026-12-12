@@ -15,6 +15,7 @@ import type {
 
 import {
   MCP_MAX_ASSET_BYTES,
+  MCP_TOOL_TIMEOUT_MS,
   TEMPAD_MCP_BRIDGE_PROTOCOL_VERSION,
   TEMPAD_MCP_BROWSER_PROTOCOL_VERSION,
   TEMPAD_MCP_BROWSER_SOURCE,
@@ -626,6 +627,8 @@ export class McpServiceWorkerBroker {
     const controller = new AbortController()
     const { signal } = controller
     this.assetTransfers.set(controller, port)
+    // The page drops its pending request at the same limit, even without a disconnect.
+    const timer = setTimeout(() => controller.abort(), MCP_TOOL_TIMEOUT_MS)
     let outcome: AssetOutcome = {}
     try {
       if (message.type === 'mcp.uploadAsset') {
@@ -640,6 +643,7 @@ export class McpServiceWorkerBroker {
         error.code ??= TEMPAD_MCP_ERROR_CODES.ASSET_BRIDGE_UNAVAILABLE
       outcome = { error }
     } finally {
+      clearTimeout(timer)
       this.assetTransfers.delete(controller)
     }
     if (!signal.aborted) this.sendAssetResult(port, message, outcome)
@@ -1131,7 +1135,7 @@ async function uploadAssetToServer(
   signal: AbortSignal
 ): Promise<void> {
   const response = await fetchAsset(`${assetServerUrl}/assets/${payload.hash}`, {
-    body: new Blob([base64ToBytes(payload.base64)], { type: payload.mimeType }),
+    body: base64ToBytes(payload.base64),
     headers: buildAssetUploadHeaders(payload),
     method: 'POST',
     signal

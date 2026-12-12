@@ -7,7 +7,8 @@ vi.mock('@/ui/state', () => ({
   options: { value: { cssUnit: 'px', rootFontSize: 16, scale: 1 } }
 }))
 
-vi.mock('@/mcp/assets', () => ({
+vi.mock('@/mcp/assets', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/mcp/assets')>()),
   ensureAssetUploaded: async (bytes: Uint8Array) => {
     const hash = bytes.at(-1) === 1 ? 'front' : 'image'
     return {

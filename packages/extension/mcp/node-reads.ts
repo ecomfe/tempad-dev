@@ -80,7 +80,7 @@ export async function readNodeBatch<T>(
   format: (result: NodeReadBatchResult<T>) => ToolResponseLike
 ): Promise<NodeReadBatchResult<T>> {
   const results: NodeReadResult<T>[] = []
-  const startedAt = Date.now()
+  const startedAt = performance.now()
   const envelope = (entries: NodeReadResult<T>[]): NodeReadBatchResult<T> => ({
     results: entries,
     ...(entries.length < targets.length
@@ -97,7 +97,7 @@ export async function readNodeBatch<T>(
     const index = results.length
     if (
       index >= MAX_NODES_PER_BATCH ||
-      (index > 0 && Date.now() - startedAt >= MCP_NODE_READ_BATCH_WORK_BUDGET_MS)
+      (index > 0 && performance.now() - startedAt >= MCP_NODE_READ_BATCH_WORK_BUDGET_MS)
     )
       break
     const { nodeId } = target

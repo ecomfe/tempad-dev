@@ -52,14 +52,17 @@ afterEach(async () => {
   rmSync(root, { recursive: true, force: true })
 })
 function runtime() {
+  const store = new DesignTaskStore(join(root, 'tasks.json'))
+  const onChange = vi.fn()
   const tasks = new DesignTasks({
     createId: () => 'task',
-    store: new DesignTaskStore(join(root, 'tasks.json'))
+    store,
+    onChange
   })
   tasks.restore()
   const receipts = new TerminalReceipts((records) => tasks.saveExecutions(records))
   receipts.restore(tasks.executionState())
-  return { tasks, receipts }
+  return { tasks, receipts, store, onChange }
 }
 function reserve(receipts: TerminalReceipts) {
   return {
@@ -157,6 +160,42 @@ describe('durable execution exclusion and operator recovery', () => {
       'stopped task'
     )
   })
+
+  it.each([false, true])(
+    'publishes retirement only after saving the block and lease together, stopping=%s',
+    (stopping) => {
+      const { tasks, receipts, store, onChange } = runtime()
+      const record = tasks.begin('owner', extension.id, session, 'Work', 'begin')
+      tasks.confirm('task', 'owner')
+      tasks.startOperation('call', 'owner', extension.id, 'browser', session, 'task', true)
+      reserve(receipts)
+      if (stopping) tasks.stop('task', 'cancelled')
+      const block = receipts.status()[0]!
+      const before = structuredClone(record)
+      onChange.mockClear()
+      vi.spyOn(store, 'save').mockImplementationOnce(() => {
+        throw new Error('Disk full')
+      })
+      expect(() => receipts.abandon(block.id, block.revision)).toThrow('could not be saved')
+      expect(record).toEqual(before)
+      expect(receipts.status()).toEqual([block])
+      expect(onChange).not.toHaveBeenCalled()
+      tasks.sweep()
+      expect(store.load()?.records[0]?.task.status).toBe(before.task.status)
+      receipts.abandon(block.id, block.revision)
+      tasks.finishOperation('call', extension.id)
+      expect(record.task).toMatchObject({
+        status: stopping ? 'cancelled' : 'paused',
+        needsRead: true,
+        epoch: 1,
+        operation: null
+      })
+      expect(record.ready).toBe(false)
+      expect(record.task.revision).toBeGreaterThan(before.task.revision)
+      expect(onChange).toHaveBeenCalledExactlyOnceWith(record)
+      expect(runtime().tasks.find('task')?.task.status).toBe(record.task.status)
+    }
+  )
 
   it('does not dispatch or release a block when persistence fails', () => {
     const save = vi.fn(() => {})

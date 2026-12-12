@@ -1,6 +1,6 @@
 import {
   MCP_MAX_ASSET_BYTES,
-  MCP_TOOL_TIMEOUT_MS,
+  MCP_GET_SCREENSHOT_TIMEOUT_MS,
   buildGetScreenshotToolResult
 } from '@tempad-dev/shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -79,9 +79,9 @@ describe('mcp/tools/screenshot', () => {
           })
       )
       const request = expect(handleGetScreenshot(node)).rejects.toThrow(
-        'Screenshot export or asset upload timed out'
+        'Screenshot export timed out. Select a smaller node'
       )
-      await vi.advanceTimersByTimeAsync(MCP_TOOL_TIMEOUT_MS - 1)
+      await vi.advanceTimersByTimeAsync(MCP_GET_SCREENSHOT_TIMEOUT_MS - 1)
       await request
       expect(vi.getTimerCount()).toBe(0)
       // Figma exports cannot be cancelled. A late result must not start crop/export/upload work.
@@ -108,7 +108,7 @@ describe('mcp/tools/screenshot', () => {
         (node) => handleGetScreenshot(node),
         buildGetScreenshotToolResult
       )
-      await vi.advanceTimersByTimeAsync(MCP_TOOL_TIMEOUT_MS - 1)
+      await vi.advanceTimersByTimeAsync(MCP_GET_SCREENSHOT_TIMEOUT_MS - 1)
       expect(await batch).toEqual({
         results: [
           { nodeId: 'stalled', error: { message: expect.stringContaining('No automatic retry') } }
@@ -140,7 +140,20 @@ describe('mcp/tools/screenshot', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     vi.clearAllMocks()
+  })
+
+  it('does not start an upload when the export outlasts a throttled timer', async () => {
+    let elapsed = 0
+    vi.spyOn(performance, 'now').mockImplementation(() => elapsed)
+    const node = createNode(new Map())
+    node.exportAsync.mockImplementation(async () => {
+      elapsed = MCP_GET_SCREENSHOT_TIMEOUT_MS
+      return createPngBytes(200, 100, 1024)
+    })
+    await expect(handleGetScreenshot(node)).rejects.toThrow('Screenshot export timed out')
+    expect(ensureAssetUploaded).not.toHaveBeenCalled()
   })
 
   it('returns screenshot metadata when full scale fits size limit', async () => {
@@ -209,10 +222,7 @@ describe('mcp/tools/screenshot', () => {
 
     const result = await handleGetScreenshot(target, { cropPng })
 
-    expect(target.exportAsync).toHaveBeenCalledWith({
-      format: 'PNG',
-      constraint: { type: 'SCALE', value: 1 }
-    })
+    expect(target.exportAsync).not.toHaveBeenCalled()
     expect(ancestor.exportAsync).toHaveBeenCalledWith({
       format: 'PNG',
       constraint: { type: 'SCALE', value: 1 },
@@ -424,47 +434,61 @@ describe('mcp/tools/screenshot', () => {
       width: 150,
       height: 75
     })
-    expect(target.exportAsync).toHaveBeenCalledTimes(2)
+    expect(target.exportAsync).not.toHaveBeenCalled()
     expect(result.scale).toBe(0.75)
     expect(result.width).toBe(150)
     expect(result.height).toBe(75)
   })
 
-  it('falls back when ancestor export dimensions imply nonuniform geometry', async () => {
-    const malformedAncestor = createPngBytes(1000, 700, 4096)
-    const targetBytes = createPngBytes(200, 100, 1024)
-    const target = createNode(new Map([[1, targetBytes]]))
-    const ancestor = createNode(new Map([[1, malformedAncestor]]))
-    const cropPng = vi.fn()
-    const page = {
-      children: [ancestor],
-      type: 'PAGE'
-    } as unknown as PageNode
-    assignGeometry(ancestor, { x: 0, y: 0, width: 1000, height: 800 }, page)
-    Object.assign(ancestor, { children: [target] })
-    assignGeometry(target, { x: 250, y: 300, width: 200, height: 100 }, ancestor as FrameNode)
-    vi.mocked(ensureAssetUploaded).mockResolvedValue({
-      hash: SCREENSHOT_HASH,
-      url: 'https://example.com/geometry-fallback.png',
-      mimeType: 'image/png',
-      size: 1024
-    })
+  it.each([false, true])(
+    'falls back when ancestor geometry is nonuniform, direct crop attempted=%s',
+    async (directCrop) => {
+      const malformedAncestor = createPngBytes(1000, 700, 4096)
+      const targetBytes = createPngBytes(200, 100, 1024)
+      const target = createNode(new Map([[1, targetBytes]]))
+      const ancestor = createNode(new Map([[1, malformedAncestor]]))
+      const cropPng = vi.fn()
+      const page = {
+        children: [ancestor],
+        type: 'PAGE'
+      } as unknown as PageNode
+      assignGeometry(ancestor, { x: 0, y: 0, width: 1000, height: 800 }, page)
+      Object.assign(ancestor, { children: [target] })
+      assignGeometry(target, { x: 250, y: 300, width: 200, height: 100 }, ancestor as FrameNode)
+      if (directCrop) {
+        Object.assign(target, { absoluteRenderBounds: { x: 200, y: 250, width: 300, height: 200 } })
+      }
+      vi.mocked(ensureAssetUploaded).mockResolvedValue({
+        hash: SCREENSHOT_HASH,
+        url: 'https://example.com/geometry-fallback.png',
+        mimeType: 'image/png',
+        size: 1024
+      })
 
-    await handleGetScreenshot(target, { cropPng })
+      await handleGetScreenshot(target, { cropPng })
 
-    expect(ancestor.exportAsync).toHaveBeenCalledTimes(1)
-    expect(cropPng).not.toHaveBeenCalled()
-    expect(target.exportAsync).toHaveBeenCalledWith({
-      format: 'PNG',
-      constraint: { type: 'SCALE', value: 1 }
-    })
-  })
+      expect(ancestor.exportAsync).toHaveBeenCalledTimes(1)
+      expect(cropPng).not.toHaveBeenCalled()
+      expect(target.exportAsync).toHaveBeenCalledOnce()
+      expect(ensureAssetUploaded).toHaveBeenCalledWith(targetBytes, 'image/png', {
+        width: 200,
+        height: 100
+      })
+      expect(target.exportAsync).toHaveBeenCalledWith({
+        format: 'PNG',
+        constraint: { type: 'SCALE', value: 1 }
+      })
+    }
+  )
 
   it('exports a page-root node directly as PNG', async () => {
     const bytes = createPngBytes(200, 100, 1024)
     const target = createNode(new Map([[1, bytes]]))
+    const siblings = vi.fn(() => [target])
     const page = {
-      children: [target],
+      get children() {
+        return siblings()
+      },
       type: 'PAGE'
     } as unknown as PageNode
     assignGeometry(target, { x: 0, y: 0, width: 200, height: 100 }, page)
@@ -477,6 +501,7 @@ describe('mcp/tools/screenshot', () => {
 
     await handleGetScreenshot(target)
 
+    expect(siblings).not.toHaveBeenCalled()
     expect(target.exportAsync).toHaveBeenCalledWith({
       format: 'PNG',
       constraint: { type: 'SCALE', value: 1 }

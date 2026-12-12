@@ -8,7 +8,7 @@ import { z } from 'zod'
 import { captureHostContext, HostContextNotificationSchema } from '../agent-clients/host-context'
 import { runtimeIdentity } from '../agent-clients/identity'
 import { ClientBindingSubscribeSchema, type ClaudeBinding } from '../client-binding'
-import { getMcpServerConfig } from '../config'
+import { EDGE_RESPONSE_RESERVE_MS, getMcpServerConfig } from '../config'
 import { ConsumerTransport, PublicConsumerTransport } from '../consumer-transport'
 import { releaseManifest } from '../runtime-update/artifact'
 import { endLogging, PACKAGE_VERSION } from '../shared'
@@ -63,16 +63,9 @@ export async function startPrototypeEdge(
   let claudeBinding: ClaudeBinding | undefined
   let claudeHintRetired = false
   let pausedBy: { peer: ControlPeer; hubId: string } | undefined
-  const runtimeConfig = getMcpServerConfig()
   const requestTimeoutMs = Math.max(
     REQUEST_TIMEOUT_MS,
-    ...[
-      runtimeConfig.toolTimeoutMs,
-      runtimeConfig.applyCanvasTimeoutMs,
-      runtimeConfig.getCodeTimeoutMs,
-      runtimeConfig.getDesignSystemTimeoutMs,
-      runtimeConfig.pageStructureTimeoutMs
-    ].map((value) => value + 10_000)
+    getMcpServerConfig().maxToolWaitMs + EDGE_RESPONSE_RESERVE_MS
   )
 
   function attachControl(signal = lifetime): Promise<void> {

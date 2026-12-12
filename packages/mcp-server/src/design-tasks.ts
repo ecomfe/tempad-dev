@@ -57,6 +57,16 @@ export type DesignTaskRecord = {
   claudeStopNotice?: ClaudeStopNotice
 }
 
+// Keep the live task object stable for callers that already hold it.
+function captureLease(record: DesignTaskRecord) {
+  const task = { ...record.task, needsRead: record.task.needsRead }
+  const { ready, ending, retiredAt } = record
+  return () => {
+    Object.assign(record.task, task)
+    Object.assign(record, { ready, ending, retiredAt })
+  }
+}
+
 /** Only a Hub begin request establishes a client binding; browser migration leaves it empty. */
 export function getVerifiedTaskClient(record: DesignTaskRecord): AgentClient | undefined {
   return record.requestId ? record.task.client : undefined
@@ -368,8 +378,7 @@ export class DesignTasks {
       )
     }
     this.assertFileIdle(session)
-    const previousTask = { ...record.task, needsRead: record.task.needsRead }
-    const { ready, ending, retiredAt } = record
+    const restore = captureLease(record)
     record.ending = undefined
     record.ready = false
     record.task.status = 'active'
@@ -380,8 +389,7 @@ export class DesignTasks {
     try {
       this.renew(record, true)
     } catch (error) {
-      Object.assign(record.task, previousTask)
-      Object.assign(record, { ready, ending, retiredAt })
+      restore()
       throw error
     }
     return record
@@ -394,29 +402,37 @@ export class DesignTasks {
     this.publish(record)
   }
 
-  requireFileRead(fileKey: string, requireDurable = false): number {
-    const previous = this.filesNeedingRead.get(fileKey)
+  requireFileRead(fileKey: string): number {
     const generation = ++this.readGeneration
     this.filesNeedingRead.set(fileKey, generation)
     this.persist()
-    if (requireDurable && this.persistenceError) {
-      if (previous === undefined) this.filesNeedingRead.delete(fileKey)
-      else this.filesNeedingRead.set(fileKey, previous)
-      fail(
-        'DESIGN_TASK_INACTIVE',
-        'Design task state could not be saved. No canvas write was dispatched. Restore storage before retrying.'
-      )
-    }
     return generation
   }
 
-  acknowledgeFileRead(fileKey: string, expectedGeneration?: number): void {
-    if (
-      this.executions.some(
-        (value) => value.session.fileKey === fileKey && value.abandonedAt === undefined
-      )
+  private pendingExecution(fileKey: string): Execution | undefined {
+    return this.executions.find(
+      (value) => value.session.fileKey === fileKey && value.abandonedAt === undefined
     )
-      return
+  }
+
+  // A read dispatched during crash recovery can return a pre-write snapshot even
+  // if the terminal receipt arrives first. Only a subsequent read can acknowledge it.
+  fileReadGeneration(fileKey: string, writeId?: string): number | undefined {
+    const execution = this.pendingExecution(fileKey)
+    const generation = this.filesNeedingRead.get(fileKey)
+    if (writeId !== undefined && (execution?.id !== writeId || generation === undefined)) {
+      fail(
+        'DESIGN_TASK_INACTIVE',
+        'Missing durable execution record. No canvas write was dispatched.'
+      )
+    }
+    if (execution && !writeId) return undefined
+    // Zero permits task-only readback when the file has no outstanding write.
+    return generation ?? 0
+  }
+
+  acknowledgeFileRead(fileKey: string, expectedGeneration?: number): void {
+    if (this.pendingExecution(fileKey)) return
     const generation = this.filesNeedingRead.get(fileKey)
     if (
       generation === undefined ||
@@ -438,17 +454,18 @@ export class DesignTasks {
 
   saveExecutions(executions: Execution[]): void {
     const previous = this.executions
-    const previousReads = new Map(this.filesNeedingRead)
+    const addedReads: string[] = []
     const previousById = new Map(previous.map((execution) => [execution.id, execution]))
+    const retiring = new Map<DesignTaskRecord, () => void>()
     this.executions = executions
     for (const execution of executions) {
       const prior = previousById.get(execution.id)
       // Exclusion and its eventual read fence are one atomic snapshot.
-      if (
-        prior?.revision !== execution.revision &&
-        !this.filesNeedingRead.has(execution.session.fileKey)
-      )
-        this.filesNeedingRead.set(execution.session.fileKey, ++this.readGeneration)
+      const { fileKey } = execution.session
+      if (prior?.revision !== execution.revision && !this.filesNeedingRead.has(fileKey)) {
+        addedReads.push(fileKey)
+        this.filesNeedingRead.set(fileKey, ++this.readGeneration)
+      }
       if (
         execution.abandonedAt === undefined ||
         !execution.taskId ||
@@ -457,23 +474,28 @@ export class DesignTasks {
         continue
       const record = this.records.get(execution.taskId)
       if (record && RUNNING_STATUSES.includes(record.task.status)) {
+        retiring.set(record, captureLease(record))
         record.task.status = record.ending === 'cancelled' ? 'cancelled' : 'paused'
         record.task.epoch = (record.task.epoch ?? 0) + 1
         record.task.needsRead = true
+        record.task.operation = null
+        record.task.revision = ++this.revision
         record.ready = false
         record.ending = undefined
+        this.trackRetirement(record)
       }
     }
     this.persist()
     if (this.persistenceError) {
       this.executions = previous
-      this.filesNeedingRead.clear()
-      for (const [file, generation] of previousReads) this.filesNeedingRead.set(file, generation)
+      for (const fileKey of addedReads) this.filesNeedingRead.delete(fileKey)
+      for (const restore of retiring.values()) restore()
       fail(
         'DESIGN_TASK_INACTIVE',
         'Design task state could not be saved. No canvas write was dispatched or execution block released. Restore storage before retrying.'
       )
     }
+    for (const record of retiring.keys()) this.notify(record)
   }
 
   isOperationPending(requestId: string): boolean {
@@ -678,11 +700,7 @@ export class DesignTasks {
   }
 
   private assertFileIdle(session: FigmaSession, checkExecution = true): void {
-    const execution =
-      checkExecution &&
-      this.executions.find(
-        (value) => value.session.fileKey === session.fileKey && value.abandonedAt === undefined
-      )
+    const execution = checkExecution && this.pendingExecution(session.fileKey)
     if (execution)
       fail(
         'DESIGN_TASK_BUSY',
@@ -1027,6 +1045,10 @@ export class DesignTasks {
     this.trackRetirement(record)
     this.persist()
     if (requireDurable && this.persistenceError) throw this.persistenceError
+    this.notify(record)
+  }
+
+  private notify(record: DesignTaskRecord): void {
     if (this.current(record.task.target.fileKey) === record) this.options.onChange?.(record)
   }
 

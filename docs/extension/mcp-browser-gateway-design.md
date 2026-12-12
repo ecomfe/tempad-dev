@@ -208,7 +208,8 @@ the hub process; the server also enforces per-asset, aggregate-store, concurrent
 request-time limits. It does not emit wildcard CORS.
 
 Each transfer belongs to the port that registered its page session and to the current Hub
-connection. Replacing or unregistering a session aborts that port's transfers. Losing the Hub or
+connection. The broker aborts stalled HTTP transfers after the page's 15-second wait budget.
+Replacing or unregistering a session aborts that port's transfers. Losing the Hub or
 loopback permission aborts all transfers. The broker discards completions after abort, even if the
 HTTP operation finishes. The page rejects pending asset requests and drops cached transfers when
 its connection changes. Reconnect registers the session again and leaves retry decisions to the

@@ -11,6 +11,16 @@ import { MCP_CORE_COVERAGE_FILES } from '../../../../vitest.coverage'
 
 const repository = fileURLToPath(new URL('../../../../', import.meta.url))
 
+it('resolves the shared entry and browser gateway to one workspace source in Node tests', async () => {
+  const [root, gateway, source] = await Promise.all([
+    import('@tempad-dev/shared'),
+    import('@tempad-dev/shared/browser-gateway'),
+    import('../../../shared/src/mcp/browser-gateway')
+  ])
+  expect(root.parseBridgeToPageMessage).toBe(source.parseBridgeToPageMessage)
+  expect(gateway.parseBridgeToPageMessage).toBe(source.parseBridgeToPageMessage)
+})
+
 it('covers Hub runtime and client modules while excluding only the two process launchers', () => {
   // Use the coverage engine's matcher and exact threshold glob, not a file-listing library.
   const picomatch: (pattern: string) => (path: string) => boolean = createRequire(

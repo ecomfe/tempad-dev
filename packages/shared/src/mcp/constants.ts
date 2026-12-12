@@ -27,11 +27,15 @@ export const MCP_APPLY_CANVAS_RUNTIME_BUDGET_BYTES = 2 * 1024
 export const MCP_TOOL_TIMEOUT_MS = 15000
 // Default timeout for get_code, whose bounded asset and codegen work can exceed the general limit.
 export const MCP_GET_CODE_TIMEOUT_MS = 30000
+// Includes 60 seconds for the page to export and upload, plus time to return the result.
+export const MCP_GET_SCREENSHOT_TIMEOUT_MS = 63000
 // A node batch stops starting roots after this work window; the Hub additionally
 // allows the final root its normal tool deadline.
 export const MCP_NODE_READ_BATCH_WORK_BUDGET_MS = 10000
 // Default timeout for initial design-system discovery, which may scan cold Figma pages.
 export const MCP_GET_DESIGN_SYSTEM_TIMEOUT_MS = 45000
+// An explicit get_structure page read may have to load a cold Figma page first.
+export const MCP_PAGE_STRUCTURE_TIMEOUT_MS = 45000
 // Default timeout for apply_canvas, which may import remote media before mutating the document.
 export const MCP_APPLY_CANVAS_TIMEOUT_MS = 120000
 

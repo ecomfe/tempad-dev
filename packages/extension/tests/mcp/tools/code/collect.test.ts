@@ -29,6 +29,57 @@ vi.mock('@/mcp/tools/code/styles', () => ({
 afterEach(() => vi.restoreAllMocks())
 
 describe('mcp/code collectNodeData operation counts', () => {
+  const pinned = { horizontal: 'MAX', vertical: 'MIN' }
+  it.each([
+    ['HORIZONTAL', 'AUTO', pinned, {}],
+    ['HORIZONTAL', 'ABSOLUTE', pinned, { position: 'absolute', left: '12px', top: '8px' }],
+    ['inferred', 'AUTO', pinned, {}],
+    ['inferred', 'ABSOLUTE', pinned, { position: 'absolute', left: '12px', top: '8px' }],
+    ['NONE', 'AUTO', pinned, { position: 'absolute', right: '68px', top: '8px' }],
+    ['NONE', 'AUTO', null, { position: 'absolute', left: '12px', top: '8px' }],
+    [
+      'NONE',
+      'AUTO',
+      { horizontal: 'CENTER', vertical: 'STRETCH' },
+      { position: 'absolute', left: 'calc(50% - 38px)', top: '8px', bottom: '62px' }
+    ],
+    [
+      'NONE',
+      'AUTO',
+      { horizontal: 'SCALE', vertical: 'CENTER' },
+      { position: 'absolute', left: '12%', right: '68%', top: 'calc(50% - 42px)' }
+    ]
+  ] as const)(
+    'places %s children with %s positioning and %j constraints',
+    async (mode, positioning, constraints, expected) => {
+      const parent = createSnapshot({ id: 'parent', children: ['child'] })
+      Object.assign(parent.node, {
+        layoutMode: mode === 'inferred' ? 'NONE' : mode,
+        inferredAutoLayout: mode === 'inferred' ? { layoutMode: 'HORIZONTAL' } : null,
+        getCSSAsync: async () => ({})
+      })
+      const child = createSnapshot({ id: 'child', parentId: parent.id })
+      child.bounds.width = 20
+      child.bounds.height = 30
+      Object.assign(child.node, {
+        layoutPositioning: positioning,
+        constraints,
+        relativeTransform: [
+          [1, 0, 12],
+          [0, 1, 8]
+        ],
+        getCSSAsync: async () => ({})
+      })
+      const result = await collectNodeData(
+        createTree([parent, child]),
+        { cssUnit: 'px', rootFontSize: 16, scale: 1 },
+        new Map(),
+        createGetCodeCacheContext()
+      )
+      expect(result.styles.get('child')).toEqual(expected)
+    }
+  )
+
   it.each(['css', 'cached CSS', 'text', 'styles', 'media'])(
     'stops collection when %s exceeds the deadline before the timer runs and reuses root CSS for a shell',
     async (stage) => {
@@ -72,18 +123,9 @@ describe('mcp/code collectNodeData operation counts', () => {
       if (stage === 'media') {
         vi.mocked(hasMediaFills).mockReturnValueOnce(true)
         vi.mocked(replaceMediaUrlsWithAssets).mockImplementationOnce(
-          async (
-            style,
-            _node,
-            _config,
-            _registry,
-            _videoHashes,
-            _imageBytes,
-            _imageSizes,
-            assertActive
-          ) => {
+          async (style, _node, _config, _registry, options) => {
             elapsed = 21
-            assertActive?.()
+            options?.assertActive?.()
             completedMedia()
             return style
           }

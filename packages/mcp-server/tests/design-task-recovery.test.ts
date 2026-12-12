@@ -6,6 +6,7 @@ import type { DesignTaskSnapshot } from '../src/design-task-store'
 import type { ExtensionConnection } from '../src/types'
 
 import { DesignTasks, managedEdgeOwner } from '../src/design-tasks'
+import { TerminalReceipts } from '../src/terminal-receipts'
 
 const client = { kind: 'codex-app' as const, name: 'Codex', sessionId: 'original-conversation' }
 const session: FigmaSession = {
@@ -147,9 +148,11 @@ describe('durable design reviews', () => {
       vi.spyOn(f.store, 'save').mockImplementationOnce(() => {
         throw new Error('Disk full')
       })
-      expect(() => f.tasks.requireFileRead(session.fileKey, true)).toThrow(
+      const receipts = new TerminalReceipts((records) => f.tasks.saveExecutions(records))
+      expect(() => receipts.reserve('write', extension(), session, undefined, true)).toThrow(
         'No canvas write was dispatched'
       )
+      expect(f.tasks.executionState()).toEqual([])
       // The next sweep retries storage. A rejected dispatch must not create a
       // phantom read requirement or replace the generation of an existing one.
       f.tasks.sweep()

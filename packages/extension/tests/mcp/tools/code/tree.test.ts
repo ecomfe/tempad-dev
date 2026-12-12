@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { suggestDepthLimit } from '@/mcp/semantic-tree'
-import { createGetCodeCacheContext, getNodeSemanticsCached } from '@/mcp/tools/code/cache'
+import { createGetCodeCacheContext } from '@/mcp/tools/code/cache'
 import { createCodeCheckpoint } from '@/mcp/tools/code/deadline'
+import { getChildOverflow } from '@/mcp/tools/code/styles/overflow'
 import { buildVisibleTree } from '@/mcp/tools/code/tree'
 
 vi.mock('@/mcp/semantic-tree', async (importOriginal) => ({
@@ -66,8 +67,7 @@ describe('mcp/tools/code/tree', () => {
       const tree = buildVisibleTree([root], undefined, cache)
       expect(transform).toHaveBeenCalledTimes(layoutMode === 'NONE' ? 1 : 0)
       expect(tree.nodes.get(root.id)?.autoLayoutHint).toBeUndefined()
-      const semantics = getNodeSemanticsCached(root, cache)
-      expect(semantics.layout.childOverflow).toEqual({ x: true, y: true })
+      expect(getChildOverflow(root, cache)).toEqual({ x: true, y: true })
       expect(transform).toHaveBeenCalledTimes(1)
       transform.mockReturnValue([
         [1, 0, 0],
@@ -75,7 +75,7 @@ describe('mcp/tools/code/tree', () => {
       ])
       const nextRequest = createGetCodeCacheContext()
       buildVisibleTree([root], undefined, nextRequest)
-      expect(getNodeSemanticsCached(root, nextRequest).layout.childOverflow).toEqual({
+      expect(getChildOverflow(root, nextRequest)).toEqual({
         x: false,
         y: false
       })
@@ -117,7 +117,7 @@ describe('mcp/tools/code/tree', () => {
       )
     ).toThrow('deadline')
     left = 0
-    expect(getNodeSemanticsCached(root, cache).layout.childOverflow).toEqual({ x: false, y: false })
+    expect(getChildOverflow(root, cache)).toEqual({ x: false, y: false })
     expect(transform).toHaveBeenCalledTimes(2)
   })
 

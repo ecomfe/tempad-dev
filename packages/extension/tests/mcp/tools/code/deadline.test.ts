@@ -4,6 +4,8 @@ import { suggestDepthLimit } from '@/mcp/semantic-tree'
 import { createGetCodeCacheContext, getNodeSemanticsCached } from '@/mcp/tools/code/cache'
 import { createCodeCheckpoint, withCodeDeadline } from '@/mcp/tools/code/deadline'
 import { getLayoutParent } from '@/mcp/tools/code/layout-parent'
+import { mergeInferredAutoLayout } from '@/mcp/tools/code/styles/layout'
+import { getChildOverflow } from '@/mcp/tools/code/styles/overflow'
 import { buildSourceNameIndex } from '@/mcp/tools/code/tokens/source-index'
 import { buildVisibleTree } from '@/mcp/tools/code/tree'
 import { collectCandidateVariableIds } from '@/mcp/tools/token/candidates'
@@ -209,9 +211,28 @@ it('checks the same overflow scan when generation populates semantic caches', ()
     layoutMode: 'HORIZONTAL'
   })
   const cache = { ...createGetCodeCacheContext(), checkpoint: createCodeCheckpoint(20) }
-  expect(() => getNodeSemanticsCached(root, cache).layout.childOverflow).toThrow('timed out')
+  expect(() => getChildOverflow(root, cache)).toThrow('timed out')
   expect(reads).toBe(2)
   expect(cache.childOverflow.has(root)).toBe(false)
+})
+
+it('shares layout data across attempts without retaining the expired deadline', () => {
+  const advance = clock()
+  const cache = createGetCodeCacheContext()
+  const root = node('root')
+  const infer = vi.fn(() => ({ layoutMode: 'HORIZONTAL' }))
+  Object.defineProperty(root, 'inferredAutoLayout', { get: infer })
+  const full = { ...cache, checkpoint: createCodeCheckpoint(20) }
+  // Asset planning can sample mask state before collection reaches the layout.
+  expect(getNodeSemanticsCached(root, full).isMask).toBe(false)
+  advance(21)
+  const retry = { ...cache, checkpoint: createCodeCheckpoint(5) }
+  expect(mergeInferredAutoLayout({}, root, retry).display).toBe('flex')
+  expect(buildVisibleTree([root], retry.checkpoint, retry).nodes.get(root.id)?.autoLayoutHint).toBe(
+    'inferred'
+  )
+  expect(infer).toHaveBeenCalledOnce()
+  expect(() => mergeInferredAutoLayout({}, root, full)).toThrow('timed out')
 })
 
 it('reuses the tree’s inferred layout hint when resolving a group’s flow parent', () => {

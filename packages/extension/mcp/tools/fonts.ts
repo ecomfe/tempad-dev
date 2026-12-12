@@ -9,9 +9,11 @@ const FONTS_PAGE_SIZE = 32
 
 // Query the environment only: no file nodes, styles, components, or library imports.
 export async function queryAvailableFonts(
-  args: GetDesignSystemParametersInput
+  args: GetDesignSystemParametersInput,
+  checkpoint?: () => void
 ): Promise<DesignSystemFontsResult> {
   const available = await figma.listAvailableFontsAsync()
+  checkpoint?.()
   const familySet = new Set(available.map(({ fontName }) => fontName.family))
   const requestedFamilies = args.families ? new Set(args.families) : undefined
   const query = requestedFamilies ? undefined : args.query?.toLowerCase()

@@ -248,8 +248,9 @@ carries only the manifest's hash. The dedicated `upload_asset` call is the bound
 data-URL path described below. The page still receives the existing capability URL solely to
 describe outbound assets already uploaded by `get_code` and `get_screenshot`.
 
-The page caches downloaded bytes by content hash until its bridge disconnects or is disabled;
-failed downloads are evicted. Imported Figma image hashes use a separate bounded cache and are
+The page retains up to 32 MiB or 256 verified downloads per connection, evicting the least
+recently used entries first. Concurrent requests share pending transfers independently of
+eviction. Failed downloads never enter the cache. Imported Figma image hashes use a separate bounded cache and are
 checked with `getImageByHash` before reuse. A bridge reconnect does not invalidate native file
 handles. See [asset transport](../../packages/extension/mcp/assets.ts) and
 [media preparation](../../packages/extension/mcp/tools/canvas/media.ts) for cache ownership.

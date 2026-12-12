@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { ensureAssetUploaded } from '@/mcp/assets'
+import { ensureAssetUploaded, setAssetConnection } from '@/mcp/assets'
 import { hasMediaFills, replaceMediaUrlsWithAssets } from '@/mcp/tools/code/assets/media'
 import { createGetCodeCacheContext } from '@/mcp/tools/code/cache'
 import { logger } from '@/utils/log'
 
-vi.mock('@/mcp/assets', () => ({
+vi.mock('@/mcp/assets', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/mcp/assets')>()),
   ensureAssetUploaded: vi.fn()
 }))
 
@@ -118,10 +119,10 @@ describe('assets/media', () => {
       } as unknown as SceneNode,
       config,
       registry,
-      previewHashes,
-      new Map(),
-      new Map(),
-      () => controller.signal.throwIfAborted()
+      {
+        videoPreviewAssetHashes: previewHashes,
+        assertActive: () => controller.signal.throwIfAborted()
+      }
     )
     await ready
     const reason = new Error('Code generation timed out')
@@ -344,7 +345,7 @@ describe('assets/media', () => {
     ])
   })
 
-  it('reuses cached image bytes for repeated image hashes', async () => {
+  it('reuses uploaded descriptors for repeated image hashes', async () => {
     const getBytesAsync = vi.fn(async () => png)
     setFigmaImages({
       'hash-cache-reuse': { getBytesAsync }
@@ -371,6 +372,7 @@ describe('assets/media', () => {
       "url('https://assets.local/cache'), url('https://assets.local/cache')"
     )
     expect(getBytesAsync).toHaveBeenCalledTimes(1)
+    expect(ensureAssetUploaded).toHaveBeenCalledOnce()
   })
 
   it.each(['video', 'failed video', 'failed image', 'missing image hash'])(
@@ -603,9 +605,7 @@ describe('assets/media', () => {
       { fills: [tile('later'), tile('slow')] } as unknown as SceneNode,
       config,
       new Map(),
-      undefined,
-      cache.imageBytes,
-      cache.imageSizes
+      { cache }
     )
     await vi.advanceTimersByTimeAsync(1000)
     expect((await pending).background).toBe(
@@ -617,9 +617,7 @@ describe('assets/media', () => {
       { fills: [tile('later')] } as unknown as SceneNode,
       config,
       new Map(),
-      undefined,
-      cache.imageBytes,
-      cache.imageSizes
+      { cache }
     )
     expect(result.background).toBe("url('https://assets.test/tile') center / 48px 32px repeat")
     expect(laterSize).toHaveBeenCalledOnce()
@@ -655,9 +653,7 @@ describe('assets/media', () => {
       } as unknown as SceneNode,
       config,
       new Map(),
-      undefined,
-      cache.imageBytes,
-      cache.imageSizes
+      { cache }
     )
     await vi.advanceTimersByTimeAsync(1000)
     expect((await pending).background).toBe(
@@ -682,33 +678,17 @@ describe('assets/media', () => {
         mimeType: 'image/png',
         size: png.length
       })
-      const sizes = new Map()
+      const cache = createGetCodeCacheContext()
       const node = {
         fills: [{ ...imagePaint('tile'), scaleMode: 'TILE', scalingFactor: 0.5 }]
       } as unknown as SceneNode
       const style = { 'background-image': 'url(tile)', 'background-size': '50px 50px' }
-      const pending = replaceMediaUrlsWithAssets(
-        style,
-        node,
-        config,
-        new Map(),
-        undefined,
-        new Map(),
-        sizes
-      )
+      const pending = replaceMediaUrlsWithAssets(style, node, config, new Map(), { cache })
       await vi.advanceTimersByTimeAsync(1000)
       expect((await pending)['background-size']).toBe('50px 50px')
       if (outcome === 'resolve') dimensions.resolve({ width: 96, height: 64 })
       else dimensions.reject(Error('Late read failed'))
-      const repeated = await replaceMediaUrlsWithAssets(
-        style,
-        node,
-        config,
-        new Map(),
-        undefined,
-        new Map(),
-        sizes
-      )
+      const repeated = await replaceMediaUrlsWithAssets(style, node, config, new Map(), { cache })
       expect(repeated['background-size']).toBe('50px 50px')
       expect(getSizeAsync).toHaveBeenCalledTimes(1)
       expect(vi.getTimerCount()).toBe(0)
@@ -845,21 +825,22 @@ describe('assets/media', () => {
     } as unknown as SceneNode
     const cache = createGetCodeCacheContext()
     for (let i = 0; i < 2; i++) {
-      const result = await replaceMediaUrlsWithAssets(
-        style,
-        node,
-        config,
-        new Map(),
-        undefined,
-        cache.imageBytes,
-        cache.imageSizes
-      )
+      const result = await replaceMediaUrlsWithAssets(style, node, config, new Map(), { cache })
       expect(result['background-size']).toBe('50px 50px, 24.25px 15.75px, 48.5px 31.5px')
     }
     expect(getBytesAsync).toHaveBeenCalledTimes(1)
     expect(getSizeAsync).toHaveBeenCalledTimes(1)
+    expect(ensureAssetUploaded).toHaveBeenCalledOnce()
+    setAssetConnection('http://127.0.0.1:9000/replaced')
+    try {
+      await replaceMediaUrlsWithAssets(style, node, config, new Map(), { cache })
+      expect(ensureAssetUploaded).toHaveBeenCalledTimes(2)
+    } finally {
+      setAssetConnection(null)
+    }
     await replaceMediaUrlsWithAssets(style, node, config, new Map())
-    expect(getBytesAsync).toHaveBeenCalledTimes(2)
+    expect(ensureAssetUploaded).toHaveBeenCalledTimes(3)
+    expect(getBytesAsync).toHaveBeenCalledTimes(3)
     expect(getSizeAsync).toHaveBeenCalledTimes(2)
   })
 
@@ -984,7 +965,7 @@ describe('assets/media', () => {
       } as unknown as SceneNode,
       config,
       registry,
-      videoPreviewAssetHashes
+      { videoPreviewAssetHashes }
     )
 
     expect(result.background).toBe("url('https://assets.local/image')")
