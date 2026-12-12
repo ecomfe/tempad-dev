@@ -15,15 +15,27 @@ export function analyzeVectorColorModel(
   rootId: string,
   ctx?: GetCodeCacheContext
 ): VectorColorModel {
-  const cached = ctx?.vectorAnalysis.get(rootId)
-  if (cached) {
-    if (ctx?.metrics) ctx.metrics.vectorAnalysisHits += 1
-    return cached
+  let channel = ctx?.vectorAnalysis.get(rootId)
+  if (channel === undefined) {
+    if (ctx?.metrics) ctx.metrics.vectorAnalysisMisses += 1
+    channel = findSingleChannel(tree, rootId, ctx)
+    ctx?.vectorAnalysis.set(rootId, channel)
+  } else if (ctx?.metrics) {
+    ctx.metrics.vectorAnalysisHits += 1
   }
-  if (ctx?.metrics) ctx.metrics.vectorAnalysisMisses += 1
+  if (!channel) return { kind: 'fixed' }
 
-  const channels = new Set<string>()
-  const colors = new Set<string>()
+  // Overlapping exports share the vector analysis but assign CSS names per output.
+  const name = channel.variableId && ctx?.readers.variableNames?.get(channel.variableId)
+  return { kind: 'single-channel', color: name ? `var(${name})` : channel.color }
+}
+
+function findSingleChannel(
+  tree: VisibleTree,
+  rootId: string,
+  ctx?: GetCodeCacheContext
+): PaintChannel | null {
+  let channel: PaintChannel | null = null
   const stack = [rootId]
   const rootModes = tree.nodes.get(rootId)?.node.resolvedVariableModes ?? {}
 
@@ -33,41 +45,32 @@ export function analyzeVectorColorModel(
     const snapshot = tree.nodes.get(id)
     if (!snapshot) continue
 
-    if (breaksThemeable(snapshot, ctx)) {
-      return cacheColorModel(ctx, rootId, { kind: 'fixed' })
-    }
+    if (breaksThemeable(snapshot, ctx)) return null
 
     for (const kind of PAINT_KINDS) {
       const nextChannels = collectPaintChannels(snapshot.node, kind, ctx)
-      if (!nextChannels) {
-        return cacheColorModel(ctx, rootId, { kind: 'fixed' })
-      }
+      if (!nextChannels) return null
       if (!nextChannels.length) continue
       // Promoting a descendant's token to the SVG root is only sound in the same
       // mode context. Alias targets can depend on any collection, so compare all modes.
       if (
-        nextChannels.some((channel) => channel.key.startsWith('var:')) &&
+        nextChannels.some((paint) => paint.variableId) &&
         !sameVariableModes(rootModes, snapshot.node.resolvedVariableModes ?? {})
       ) {
-        return cacheColorModel(ctx, rootId, { kind: 'fixed' })
+        return null
       }
-      nextChannels.forEach((channel) => {
-        channels.add(channel.key)
-        colors.add(channel.color)
-      })
+      for (const next of nextChannels) {
+        if (channel && (channel.variableId !== next.variableId || channel.color !== next.color)) {
+          return null
+        }
+        channel = next
+      }
     }
 
     stack.push(...snapshot.children)
   }
 
-  if (channels.size !== 1 || colors.size !== 1) {
-    return cacheColorModel(ctx, rootId, { kind: 'fixed' })
-  }
-
-  return cacheColorModel(ctx, rootId, {
-    kind: 'single-channel',
-    color: Array.from(colors)[0]!
-  })
+  return channel
 }
 
 function sameVariableModes(a: Record<string, string>, b: Record<string, string>): boolean {
@@ -124,13 +127,4 @@ function collectPaintChannels(
 
 function isMaskNode(node: SceneNode): boolean {
   return 'isMask' in node && node.isMask === true
-}
-
-function cacheColorModel(
-  ctx: GetCodeCacheContext | undefined,
-  rootId: string,
-  value: VectorColorModel
-): VectorColorModel {
-  ctx?.vectorAnalysis.set(rootId, value)
-  return value
 }

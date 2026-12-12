@@ -5,7 +5,7 @@ import type { Figma3dProperties } from '@/utils/figma-3d'
 import type { FigmaLookupReaders } from '@/utils/figma-style/types'
 
 import type { TokenReadContext } from '../../token/context'
-import type { VectorColorModel } from '../assets/vector-semantics'
+import type { PaintChannel } from '../assets/paint'
 
 export type PaintArrayState =
   | { kind: 'missing' }
@@ -96,6 +96,6 @@ export type GetCodeCacheContext = {
   childOverflow: WeakMap<SceneNode, { x: boolean; y: boolean }>
   inferredLayouts: Map<string, InferredAutoLayoutResult | null>
   nodeSemantics: Map<string, NodeSemanticSnapshot>
-  vectorAnalysis: Map<string, VectorColorModel>
+  vectorAnalysis: Map<string, PaintChannel | null>
   metrics?: CacheMetrics
 }

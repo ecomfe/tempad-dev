@@ -343,7 +343,7 @@ rather than the `bg-[...]` image/color utilities.
 - Text style formatting resolves a field's full-range binding only when the corresponding CSS
   property is present. Variable discovery still scans every supported field for token candidates.
 - `nodeSemantics`: lazy `NodeSemanticSnapshot` values keyed by `node.id`.
-- `vectorAnalysis`: per-root vector color model results.
+- `vectorAnalysis`: per-vector paint channels, before output-specific variable naming.
 - `metrics`: optional counters used only for dev tracing.
 
 ### Node semantics snapshot

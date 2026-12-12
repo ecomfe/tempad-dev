@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { MCP_TOOL_HANDLERS } from '@/mcp/runtime'
 import { handleGetCode } from '@/mcp/tools/code'
 
 vi.mock('@/ui/state', () => ({
@@ -8,10 +9,13 @@ vi.mock('@/ui/state', () => ({
 }))
 vi.mock('@/mcp/assets', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/mcp/assets')>()),
-  ensureAssetUploaded: async (bytes: Uint8Array) => ({
+  ensureAssetUploaded: async (bytes: Uint8Array, mimeType: string) => ({
     hash: 'image',
-    url: 'https://assets.test/image.png',
-    mimeType: 'image/png',
+    url:
+      mimeType === 'image/svg+xml'
+        ? 'https://assets.test/glyph.svg'
+        : 'https://assets.test/image.png',
+    mimeType,
     size: bytes.length
   })
 }))
@@ -188,6 +192,70 @@ function accentFixture() {
     surface: { color: red, boundVariables: { color: { type: 'VARIABLE_ALIAS', id: 'surface' } } }
   }
 }
+
+it.each(['paint', 'style'])(
+  'keeps an overlapping vector bound to its %s token in either batch order',
+  async (source) => {
+    const { ink, surface } = accentFixture()
+    const fill = { type: 'SOLID', color: ink.color }
+    if (source === 'style') {
+      vi.spyOn(figma, 'getStyleById').mockReturnValue({
+        type: 'PAINT',
+        paints: [fill],
+        boundVariables: { paints: [ink.boundVariables.color] }
+      } as unknown as PaintStyle)
+    }
+    const glyph = frame(
+      'glyph',
+      {},
+      {
+        type: 'VECTOR',
+        fills: [source === 'style' ? fill : { type: 'SOLID', ...ink }],
+        fillStyleId: source === 'style' ? 'glyph-style' : '',
+        exportAsync: async () =>
+          new TextEncoder().encode('<svg viewBox="0 0 16 16"><path d="M0 0h16v16z"/></svg>')
+      }
+    )
+    const parent = frame(
+      'parent',
+      { display: 'flex' },
+      {
+        layoutMode: 'HORIZONTAL',
+        fills: [{ type: 'SOLID', ...surface }],
+        children: [glyph]
+      }
+    )
+    Object.assign(glyph, { parent })
+    const roots = [parent, glyph]
+    vi.stubGlobal('figma', {
+      ...figma,
+      getNodeById: (id: string) => roots.find((n) => n.id === id)
+    })
+    for (const resolveTokens of [false, true]) {
+      const whole = await handleGetCode([parent], 'jsx', resolveTokens)
+      const part = await handleGetCode([glyph], 'jsx', resolveTokens)
+      expect(whole.code).toContain(resolveTokens ? 'text-[#00F]' : 'text-(color:--Accent-1)')
+      expect(part.code).toContain(resolveTokens ? 'text-[#00F]' : 'text-(color:--Accent)')
+      expect(whole.tokens).toMatchObject({
+        '--Accent-1': { value: inkValues },
+        '--Accent-2': { value: '#F00' }
+      })
+      expect(part.tokens).toMatchObject({ '--Accent': { value: inkValues } })
+      const expected = [
+        { nodeId: parent.id, result: whole },
+        { nodeId: glyph.id, result: part }
+      ]
+      for (const results of [expected, expected.toReversed()]) {
+        const batch = await MCP_TOOL_HANDLERS.get_code({
+          nodeIds: results.map(({ nodeId }) => nodeId),
+          preferredLang: 'jsx',
+          resolveTokens
+        })
+        expect.soft(batch).toEqual({ results })
+      }
+    }
+  }
+)
 
 it('re-reads the changed consumer mode without changing its peers or the definitions', async () => {
   const { ink, surface } = accentFixture()

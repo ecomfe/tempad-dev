@@ -102,7 +102,9 @@ Vector color-model detection now reuses:
 - cached paint-style summaries for single-solid style-backed channels
 - cached variable lookups for variable-backed solid colors
 
-Per-root vector analysis results are cached in `ctx.vectorAnalysis`.
+`ctx.vectorAnalysis` caches each vector's single paint channel or `null` for fixed colors.
+Overlapping roots can assign different CSS names to the same variable ID, so each
+output applies its own name map after the cache lookup.
 
 ## Metrics and tracing
 

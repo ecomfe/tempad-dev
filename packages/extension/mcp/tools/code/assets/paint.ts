@@ -7,7 +7,7 @@ import type { GetCodeCacheContext } from '../cache'
 import { getNodeSemanticsCached, getPaintStyleCached, getVariableByIdFromContext } from '../cache'
 
 export type PaintChannel = {
-  key: string
+  variableId?: string
   color: string
 }
 
@@ -21,19 +21,8 @@ export function resolveSolidPaintChannel(
   ctx?: GetCodeCacheContext
 ): PaintChannel | null {
   const token = resolveVariableColor(paint.boundVariables?.color, ctx)
-  if (token) {
-    return {
-      key: `var:${paint.boundVariables?.color?.id}`,
-      color: token
-    }
-  }
-
-  if (!paint.color) return null
-  const color = formatHexAlpha(paint.color, 1)
-  return {
-    key: `literal:${color.toLowerCase()}`,
-    color
-  }
+  if (token) return token
+  return paint.color ? { color: formatHexAlpha(paint.color, 1) } : null
 }
 
 export function resolveStylePaintChannel(
@@ -81,14 +70,13 @@ function getStyleIdFromSemantics(
 function resolveVariableColor(
   alias?: { id?: string } | null,
   ctx?: GetCodeCacheContext
-): string | null {
+): PaintChannel | null {
   if (!alias?.id) return null
   try {
     const variable = ctx
       ? getVariableByIdFromContext(alias.id, ctx)
       : figma.variables.getVariableById(alias.id)
-    if (!variable) return null
-    return getVariableCssExpr(variable)
+    return variable ? { variableId: alias.id, color: getVariableCssExpr(variable) } : null
   } catch {
     return null
   }
