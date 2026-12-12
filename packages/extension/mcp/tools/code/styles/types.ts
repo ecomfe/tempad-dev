@@ -18,8 +18,6 @@ export type AutoLayoutLike = {
   paddingRight?: number
   paddingBottom?: number
   paddingLeft?: number
-  layoutSizingHorizontal?: 'FIXED' | 'HUG' | 'FILL'
-  layoutSizingVertical?: 'FIXED' | 'HUG' | 'FILL'
 }
 
 export type OverflowDirection = 'NONE' | 'HORIZONTAL' | 'VERTICAL' | 'BOTH'

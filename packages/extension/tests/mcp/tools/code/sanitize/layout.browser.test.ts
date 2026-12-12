@@ -106,6 +106,48 @@ it('establishes the declared layout parent even when its native position is expl
   expect({ x: childBounds.x - bounds.x, y: childBounds.y - bounds.y }).toEqual({ x: 5, y: 7 })
 })
 
+it('keeps the trailing item in place when clamped text grows inside a fill column', () => {
+  vi.stubGlobal('figma', { mixed: Symbol('mixed') })
+  const row = { type: 'FRAME', layoutMode: 'HORIZONTAL' } as SceneNode
+  const column = {
+    type: 'FRAME',
+    layoutMode: 'VERTICAL',
+    layoutSizingHorizontal: 'FILL'
+  } as SceneNode
+  const label = { type: 'TEXT', layoutSizingHorizontal: 'HUG' } as SceneNode
+  const host = document.createElement('div')
+  host.style.cssText = 'display:flex;width:240px'
+  const body = document.createElement('div')
+  const text = document.createElement('span')
+  const tail = document.createElement('div')
+  tail.style.width = '40px'
+  const itemStyle = preprocessStyles({ flex: '1 0 0' }, column, row)
+  const textStyle = preprocessStyles(
+    {
+      display: '-webkit-box',
+      '-webkit-box-orient': 'vertical',
+      '-webkit-line-clamp': '1',
+      overflow: 'hidden',
+      'line-height': '20px'
+    },
+    label,
+    column
+  )
+  for (const [key, value] of Object.entries(itemStyle)) body.style.setProperty(key, value)
+  for (const [key, value] of Object.entries(textStyle)) text.style.setProperty(key, value)
+  body.append(text)
+  host.append(body, tail)
+  document.body.append(host)
+
+  for (const content of ['OK', 'more words '.repeat(30), 'x'.repeat(200)]) {
+    text.textContent = content
+    expect(tail.getBoundingClientRect().right).toBe(host.getBoundingClientRect().right)
+    expect(tail.offsetWidth).toBe(40)
+    expect(text.offsetWidth).toBeLessThanOrEqual(200)
+    expect(text.offsetHeight).toBe(20)
+  }
+})
+
 it.each(['block', 'row', 'column'])(
   'keeps hug dimensions intrinsic in a %s containing layout',
   (layout) => {
