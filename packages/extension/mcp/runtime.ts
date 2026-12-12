@@ -41,14 +41,23 @@ async function handleGetCode(
 ): Promise<GetCodeReadResult> {
   const { targets, batch } = resolveReadTargets(args)
   const { preferredLang, resolveTokens, vectorMode } = args ?? {}
-  if (!batch)
-    return runGetCode(
-      [singleReadTarget(targets)],
+  if (!batch) {
+    const node = singleReadTarget(targets)
+    const nodeId = args?.nodeId ? undefined : node.id
+    const result = await runGetCode(
+      [node],
       preferredLang,
       resolveTokens,
       vectorMode,
-      runtimeOptions
+      !nodeId
+        ? runtimeOptions
+        : {
+            ...runtimeOptions,
+            formatResult: (result) => buildGetCodeToolResult({ ...result, nodeId })
+          }
     )
+    return nodeId ? { ...result, nodeId } : result
+  }
   const cache = createGetCodeCacheContext()
   return readNodeBatch(
     targets,
@@ -75,7 +84,12 @@ async function handleGetScreenshot(
   args?: GetScreenshotParametersInput
 ): Promise<GetScreenshotReadResult> {
   const { targets, batch } = resolveReadTargets(args)
-  if (!batch) return runGetScreenshot(singleReadTarget(targets))
+  if (!batch) {
+    const node = singleReadTarget(targets)
+    const nodeId = args?.nodeId ? undefined : node.id
+    const result = await runGetScreenshot(node)
+    return nodeId ? { ...result, nodeId } : result
+  }
   return readNodeBatch(targets, (node) => runGetScreenshot(node), buildGetScreenshotToolResult)
 }
 

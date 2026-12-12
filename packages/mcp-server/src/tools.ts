@@ -188,7 +188,7 @@ export const TOOL_DEFS = [
   extTool({
     name: 'get_code',
     description:
-      'Read implementation evidence for exact nodeId/nodeIds or the current selection as JSX/Vue markup, classes, tokens, assets, codegen facts, and bounded warnings. Multi-selection and explicit nodeIds return independent results keyed by nodeId, including per-node errors. Continue remainingNodeIds with nodeIds and the same options. Single-node calls retain the flat result.',
+      'Read implementation evidence for exact nodeId/nodeIds or the current selection as JSX/Vue markup, classes, tokens, assets, codegen facts, and bounded warnings. Multi-selection and explicit nodeIds return independent results keyed by nodeId, including per-node errors. Reuse the returned sessionId and exact nodeId for follow-ups. Continue remainingNodeIds with nodeIds and the same options. Single-node calls retain the flat result.',
     annotations: READ_ONLY_ANNOTATIONS,
     parameters: GetCodeParametersSchema,
     target: 'extension',
@@ -215,7 +215,7 @@ export const TOOL_DEFS = [
   extTool({
     name: 'get_screenshot',
     description:
-      'Capture a bounded rendered PNG per exact nodeId/nodeIds or selected node. Multi-selection and explicit nodeIds return independent results keyed by nodeId, including per-node errors. Continue remainingNodeIds with nodeIds. Single-node calls retain the flat result. Open each returned PNG to visually verify it.',
+      'Capture a bounded rendered PNG per exact nodeId/nodeIds or selected node. Multi-selection and explicit nodeIds return independent results keyed by nodeId, including per-node errors. Reuse the returned sessionId and exact nodeId for follow-ups. Continue remainingNodeIds with nodeIds. Single-node calls retain the flat result. Open each returned PNG to visually verify it.',
     annotations: READ_ONLY_ANNOTATIONS,
     parameters: GetScreenshotParametersSchema,
     target: 'extension',
@@ -224,7 +224,7 @@ export const TOOL_DEFS = [
   extTool({
     name: 'get_structure',
     description:
-      "Read a compact hierarchy and geometry outline for exact nodeId/nodeIds, exact page id/key, or the current selection. Exact roots are preserved before descendants consume the budget; options.depth: 0 returns roots only. Inspect errors and continue remainingNodeIds with nodeIds. Every x/y is relative to the node's actual Figma parent; page-query roots are page-relative. Includes stable keys on TemPad-managed nodes and exact page context for page queries. Set options.native for sparse native read-back, including 3D transforms, origins, and scenes: default/empty 3D fields are omitted, configured disabled states are retained. Missing fields alone do not prove API support or a successful clear. This does not provide rendered pixels or general appearance.",
+      "Read a compact hierarchy and geometry outline for exact nodeId/nodeIds, exact page id/key, or the current selection. Exact roots are preserved before descendants consume the budget; options.depth: 0 returns roots only. Reuse the returned sessionId for follow-ups. Inspect errors and continue remainingNodeIds with nodeIds. Every x/y is relative to the node's actual Figma parent; page-query roots are page-relative. Includes stable keys on TemPad-managed nodes and exact page context for page queries. Set options.native for sparse native read-back, including 3D transforms, origins, and scenes: default/empty 3D fields are omitted, configured disabled states are retained. Missing fields alone do not prove API support or a successful clear. This does not provide rendered pixels or general appearance.",
     annotations: READ_ONLY_ANNOTATIONS,
     parameters: GetStructureParametersSchema,
     target: 'extension',

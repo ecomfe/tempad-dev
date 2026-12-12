@@ -39,6 +39,8 @@ This document records the requirements and hard constraints for the MCP `get_cod
 ## Output contract (GetCodeResult)
 
 - `nodeId` and a single implicit selection preserve the existing flat `GetCodeResult`.
+  Include the captured `nodeId` for an implicit selection. Reuse the returned `sessionId` for
+  independent follow-up reads. Task-bound reads continue using their original task.
 - Explicit `nodeIds` (including one ID) and implicit multi-selection return
   `{ results: [{ nodeId, result } | { nodeId, error }], remainingNodeIds? }`.
   Each success contains a complete `GetCodeResult`; never concatenate root markup or merge token maps across roots.

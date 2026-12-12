@@ -20,6 +20,8 @@ export const TEMPAD_MCP_BRIDGE_SUPPORTED_PROTOCOL_VERSIONS: readonly number[] = 
 export const MCP_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024
 // Default inline budget for tool responses measured on CallToolResult bytes.
 export const MCP_TOOL_INLINE_BUDGET_BYTES = 64 * 1024
+// Leave room for the Hub's sessionId field (a UUID plus the JSON key and punctuation).
+export const MCP_NODE_READ_BUDGET_BYTES = MCP_TOOL_INLINE_BUDGET_BYTES - 64
 // Reserve space before committing canvas writes for runtime evidence added by the Hub.
 export const MCP_APPLY_CANVAS_RUNTIME_BUDGET_BYTES = 2 * 1024
 

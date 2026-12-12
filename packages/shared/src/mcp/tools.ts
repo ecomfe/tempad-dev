@@ -54,6 +54,7 @@ export type NodeReadResult<T> =
   | { nodeId: string; error: TempadMcpErrorPayload; result?: never }
 
 export type NodeReadBatchResult<T> = {
+  sessionId?: string
   results: NodeReadResult<T>[]
   remainingNodeIds?: string[]
 }
@@ -132,6 +133,8 @@ export type GetCodeWarning = {
   message: string
 }
 export type GetCodeResult = {
+  sessionId?: string
+  nodeId?: string
   code: string
   lang: 'vue' | 'jsx'
   assets?: AssetDescriptor[]
@@ -172,6 +175,8 @@ export const GetScreenshotParametersSchema = z
 
 export type GetScreenshotParametersInput = z.input<typeof GetScreenshotParametersSchema>
 export type GetScreenshotResult = {
+  sessionId?: string
+  nodeId?: string
   format: 'png'
   width: number
   height: number
@@ -257,6 +262,7 @@ export type OutlineNode = {
   children?: OutlineNode[]
 }
 export type GetStructureResult = {
+  sessionId?: string
   roots: OutlineNode[]
   page?: CanvasPageSnapshot
   truncated?: true

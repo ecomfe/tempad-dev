@@ -24,12 +24,16 @@ This document records the current context-control strategy for TemPad Dev MCP ou
      selection.
    - Independent read tools may pass an exact `sessionId` returned by `list_design_sessions` to
      target a connected Figma tab without changing the active badge. Omitting it preserves the
-     existing badge-selected default; a task-bound read cannot override its task's session.
+     existing badge-selected default. A task-bound read cannot override its task's session.
+     Independent node reads return their routed `sessionId` for follow-ups. Preserve it alongside
+     exact node IDs even if the active badge changes. A legacy extension may leave no room for
+     that field, so pin a known session up front when working across files.
 2. `get_code` supports independent node-set reads with a shared inline budget guard.
    - `get_code`, `get_structure`, and `get_screenshot` accept mutually exclusive `nodeId`/`nodeIds`;
      omitting both snapshots the current selection. Exact duplicate IDs are read once in input order;
      overlapping ancestor/descendant targets are preserved.
-   - Code and screenshots retain flat single-node results; explicit `nodeIds` and multi-selection
+   - Code and screenshots retain flat single-node results and identify an implicit selection
+     with its captured `nodeId`. Explicit `nodeIds` and multi-selection
      return keyed per-node success/error entries. Continue `remainingNodeIds` with exact `nodeIds`
      and unchanged options. No combined parent, cross-root token map, or composite image is invented.
    - Code/screenshot batches run sequentially for at most eight roots and stop starting roots after

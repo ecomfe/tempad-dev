@@ -6,7 +6,7 @@ import type {
 } from '@tempad-dev/shared'
 
 import {
-  MCP_TOOL_INLINE_BUDGET_BYTES,
+  MCP_NODE_READ_BUDGET_BYTES,
   buildGetStructureToolResult,
   measureToolResultBudgetBytes
 } from '@tempad-dev/shared'
@@ -49,7 +49,7 @@ export function handleGetStructure(
       ...(remainingNodeIds.length ? { remainingNodeIds } : {}),
       ...(observedNodes > nodeLimit ? { truncated: true } : {})
     }
-    if (estimateToolResultBytes(candidate) <= MCP_TOOL_INLINE_BUDGET_BYTES) {
+    if (estimateToolResultBytes(candidate) <= MCP_NODE_READ_BUDGET_BYTES) {
       return candidate
     }
     if (!outline.length) break

@@ -306,7 +306,8 @@ try {
     nodeIds: ['1:2'],
     options: { depth: 0, native: true }
   })
-  assert.deepEqual(readPayload(rootOnly), structure)
+  const releasedStructure = { ...structure, sessionId: session.sessionId }
+  assert.deepEqual(readPayload(rootOnly), releasedStructure)
   recordBridgeMetric('released_get_structure', released, structure, rootOnly)
   const immediateResponse = released.respond
   let delayedStructureResponse = Promise.resolve()
@@ -319,7 +320,7 @@ try {
   }
   for (const args of [{ pageId: 'page-a' }, { pageKey: 'page-a' }]) {
     const coldPageStructure = await call('get_structure', args)
-    assert.deepEqual(readPayload(coldPageStructure), structure)
+    assert.deepEqual(readPayload(coldPageStructure), releasedStructure)
   }
   const slowSelectionStructure = await call('get_structure')
   assert.equal(slowSelectionStructure.isError, true)
@@ -430,7 +431,10 @@ try {
     return structure
   }
   await activate(current)
-  assert.deepEqual(readPayload(await call('get_structure')), structure)
+  assert.deepEqual(readPayload(await call('get_structure')), {
+    ...structure,
+    sessionId: currentSession.sessionId
+  })
   const activeCalls = current.calls.length
   const exactCode = await call('get_code', { ...codeArgs, sessionId: session.sessionId })
   assert.equal(readPayload(exactCode).code, codePayload.code)
@@ -438,7 +442,7 @@ try {
   recordBridgeMetric('exact_session_get_code', released, codePayload, exactCode)
   assert.equal(current.calls.length, activeCalls, 'exact reads must bypass the active peer')
   const exactStructure = await call('get_structure', { sessionId: session.sessionId })
-  assert.deepEqual(readPayload(exactStructure), structure)
+  assert.deepEqual(readPayload(exactStructure), releasedStructure)
   assert.deepEqual(released.calls.at(-1).payload.args, {})
   recordBridgeMetric('exact_session_get_structure', released, structure, exactStructure)
   const designSystem = {
@@ -653,7 +657,10 @@ try {
       ),
     'reloaded released document'
   )
-  assert.deepEqual(readPayload(await call('get_structure')), structure)
+  assert.deepEqual(readPayload(await call('get_structure')), {
+    ...structure,
+    sessionId: reloadedSession.sessionId
+  })
   const replacementCalls = replacement.calls.length
   const unavailable = await call('get_structure', { taskId: task.taskId })
   assert.equal(unavailable.isError, true)
@@ -721,7 +728,10 @@ try {
     'same-Hub receipt acknowledgment'
   )
   reconnectedReceiptPeer.respond = () => structure
-  assert.deepEqual(readPayload(await call('get_structure')), structure)
+  assert.deepEqual(readPayload(await call('get_structure')), {
+    ...structure,
+    sessionId: receiptSession.sessionId
+  })
   send(reconnectedReceiptPeer, completion)
   await until(
     () =>

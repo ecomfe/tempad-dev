@@ -1108,7 +1108,13 @@ export async function startHub(
             if (typeof pageId === 'string') designTasks.updatePage(taskId, pageId)
           }
         }
-        const response = createToolResponse(tool, payload, { runtime })
+        const response = createToolResponse(tool, payload, {
+          runtime,
+          sessionId:
+            taskId || isCanvasWrite || tool.name === 'get_design_system'
+              ? undefined
+              : session.sessionId
+        })
         if (!response.isError && readGeneration !== undefined) {
           if (isCanvasWrite) {
             designTasks.acknowledgeFileRead(session.fileKey, readGeneration)
@@ -1283,9 +1289,11 @@ export async function startHub(
     payload: ToolResultMap[T['name']],
     {
       runtime,
+      sessionId,
       includeLocalAssetPaths = true
     }: {
       runtime?: AuthoringRuntimeEvidence
+      sessionId?: string
       includeLocalAssetPaths?: boolean
     } = {}
   ): ToolResponse {
@@ -1322,14 +1330,25 @@ export async function startHub(
       }
     }
 
-    const resultBytes = measureCallToolResultBytes(rawResult)
+    const result =
+      sessionId && rawResult.structuredContent
+        ? { ...rawResult, structuredContent: { ...rawResult.structuredContent, sessionId } }
+        : rawResult
+    const resultBytes = measureCallToolResultBytes(result)
     if (resultBytes > MCP_TOOL_INLINE_BUDGET_BYTES) {
       if (includeLocalAssetPaths && (toolName === 'get_code' || toolName === 'get_screenshot')) {
         return createToolResponse(tool, payload, {
           runtime,
+          sessionId,
           includeLocalAssetPaths: false
         })
       }
+      // Older extensions can consume the entire budget without reserving routing metadata.
+      if (
+        result !== rawResult &&
+        measureCallToolResultBytes(rawResult) <= MCP_TOOL_INLINE_BUDGET_BYTES
+      )
+        return rawResult
       log.warn(
         { tool: toolName, resultBytes, inlineBudgetBytes: MCP_TOOL_INLINE_BUDGET_BYTES },
         'Tool result exceeded inline budget; returning compact error response.'
@@ -1337,7 +1356,7 @@ export async function startHub(
       return createInlineBudgetExceededToolResponse(toolName, resultBytes)
     }
 
-    return rawResult
+    return result
   }
 
   function buildAuthoringRuntimeEvidence(extension: ExtensionConnection): AuthoringRuntimeEvidence {

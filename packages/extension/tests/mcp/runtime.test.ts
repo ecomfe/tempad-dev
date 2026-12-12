@@ -239,6 +239,23 @@ describe('mcp/runtime', () => {
     })
   })
 
+  it('returns the original implicit target even if the selection changes during the read', async () => {
+    const roots = [createSceneNode('original')]
+    setFigmaGetNodeById(null, roots)
+    mocks.runGetCode.mockResolvedValue({ code: '<div />', lang: 'jsx' })
+    mocks.runGetScreenshot.mockResolvedValue({ format: 'png' })
+    const runtime = await importRuntime()
+    const code = runtime.runMcpTool('get_code', {})
+    const image = runtime.runMcpTool('get_screenshot', {})
+    roots[0] = createSceneNode('replacement')
+    await expect(code).resolves.toEqual({ nodeId: 'original', code: '<div />', lang: 'jsx' })
+    await expect(image).resolves.toEqual({ nodeId: 'original', format: 'png' })
+    const format = mocks.runGetCode.mock.calls[0]![4].formatResult
+    expect(format({ code: 'test', lang: 'jsx' }).structuredContent).toMatchObject({
+      nodeId: 'original'
+    })
+  })
+
   it('uses current visible selection when nodeId is omitted', async () => {
     const selected = createSceneNode('selected')
     setFigmaGetNodeById(null, [selected])
@@ -248,20 +265,12 @@ describe('mcp/runtime', () => {
     await runtime.MCP_TOOL_HANDLERS.get_code({ preferredLang: 'jsx' })
     await runtime.MCP_TOOL_HANDLERS.get_code()
 
-    expect(mocks.runGetCode).toHaveBeenCalledWith(
-      [selected],
-      'jsx',
-      undefined,
-      undefined,
-      undefined
-    )
-    expect(mocks.runGetCode).toHaveBeenLastCalledWith(
-      [selected],
-      undefined,
-      undefined,
-      undefined,
-      undefined
-    )
+    expect(mocks.runGetCode).toHaveBeenCalledWith([selected], 'jsx', undefined, undefined, {
+      formatResult: expect.any(Function)
+    })
+    expect(mocks.runGetCode).toHaveBeenLastCalledWith([selected], undefined, undefined, undefined, {
+      formatResult: expect.any(Function)
+    })
   })
 
   it('reads the live current-page selection instead of stale UI selection state', async () => {
@@ -274,13 +283,9 @@ describe('mcp/runtime', () => {
     const runtime = await importRuntime()
     await runtime.MCP_TOOL_HANDLERS.get_code()
 
-    expect(mocks.runGetCode).toHaveBeenCalledWith(
-      [current],
-      undefined,
-      undefined,
-      undefined,
-      undefined
-    )
+    expect(mocks.runGetCode).toHaveBeenCalledWith([current], undefined, undefined, undefined, {
+      formatResult: expect.any(Function)
+    })
 
     setFigmaGetNodeById(null)
     await expect(runtime.MCP_TOOL_HANDLERS.get_structure()).rejects.toMatchObject({

@@ -9,7 +9,7 @@ import type {
 
 import {
   MCP_GET_CODE_TIMEOUT_MS,
-  MCP_TOOL_INLINE_BUDGET_BYTES,
+  MCP_NODE_READ_BUDGET_BYTES,
   buildGetCodeToolResult
 } from '@tempad-dev/shared'
 
@@ -288,7 +288,7 @@ async function generateCode({
   }
   const maxResultBytes = runtimeOptions.unbounded
     ? Number.MAX_SAFE_INTEGER
-    : MCP_TOOL_INLINE_BUDGET_BYTES
+    : MCP_NODE_READ_BUDGET_BYTES
   const formatResult = runtimeOptions.formatResult ?? buildGetCodeToolResult
   const budgetPreflight = forceShell
     ? undefined

@@ -189,11 +189,15 @@ function connectExtension(terminalReceipts = false) {
     extensionRuntimeFingerprint: 'a'.repeat(64),
     ...(terminalReceipts ? { terminalReceipts: true } : {})
   })
-  const publishSession = (sessionId = 'session', documentId = 'document') =>
+  const publishSession = (
+    sessionId = 'session',
+    documentId = 'document',
+    activeSessionId = sessionId
+  ) =>
     send({
       type: 'sessions',
       browserId: 'browser',
-      activeSessionId: sessionId,
+      activeSessionId,
       sessions: [
         {
           sessionId,
@@ -246,7 +250,11 @@ it.each(['1.1.51', '1.17.12'])(
     const { result } = await client.reply(1)
     expect(result).toMatchObject({ structuredContent: structure })
     if (version === '1.17.12') expect(result?.content).toEqual([])
-    else expect(result?.content).toContainEqual({ type: 'text', text: JSON.stringify(structure) })
+    else
+      expect(result?.content).toContainEqual({
+        type: 'text',
+        text: JSON.stringify({ ...structure, sessionId: 'session' })
+      })
   }
 )
 
@@ -2564,6 +2572,33 @@ describe('Hub runtime module', () => {
       payload: { roots: [] }
     })
     expect(await other.reply(3)).toMatchObject({ result: { structuredContent: { roots: [] } } })
+  })
+
+  it('keeps the original read target available after switching the active file', async () => {
+    const { startHub } = await loadRuntime()
+    await startHub()
+    const extension = connectExtension()
+    const consumer = await connectConsumer()
+    const read = async (id: number, args: object, payload: object) => {
+      consumer.send({
+        id,
+        method: 'tools/call',
+        params: { name: 'get_structure', arguments: args }
+      })
+      const call = await extension.call(id - 1)
+      extension.send({ type: 'toolResult', id: call.id, payload })
+      const result = CallToolResultSchema.parse((await consumer.reply(id)).result)
+      expect(result.structuredContent?.sessionId).toBe(call.route?.sessionId)
+      return result.structuredContent!
+    }
+    const first = await read(1, {}, { ...structure, truncated: true, remainingNodeIds: ['1:2'] })
+    extension.publishSession('session', 'document', 'other-session')
+    const args = { nodeIds: first.remainingNodeIds }
+    expect((await read(2, args, structure)).sessionId).toBe('other-session')
+    const last = await read(3, { ...args, sessionId: first.sessionId }, structure)
+    expect(last.sessionId).toBe('session')
+    expect(extension.calls[2]?.route?.fileKey).toBe('file')
+    expect(extension.calls[2]?.payload.args).toEqual({ nodeIds: ['1:2'] })
   })
 
   it('uses the requested session and adds the batch read budget without leaving a timed-out file writable', async () => {
