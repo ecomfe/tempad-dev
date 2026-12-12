@@ -310,6 +310,9 @@ rather than the `bg-[...]` image/color utilities.
   a variable, while explicit field bindings retain their exact identity. Do not repeat this step
   with candidates from the whole subtree: an unrelated literal can equal another node's syntax.
   Downstream token transforms operate on CSS references, preserving strings and asset URLs.
+- When bound variables share a canonical name, assign distinct suffixes in variable ID order
+  within the rendered root. Reserve existing names and syntax aliases first. The inspector
+  substitutes each binding's own WEB syntax. Unbound ambiguous references stay unresolved.
 
 ## Request-scoped cache layer
 

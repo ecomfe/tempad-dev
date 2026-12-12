@@ -70,6 +70,36 @@ function setupFigma({
 }
 
 describe('utils/variable-output', () => {
+  it.each([false, true])(
+    'keeps web syntax tied to the bound ID across collections (reverse %s)',
+    (reverse) => {
+      setupFigma({
+        variableById: {
+          layout: createVariable('layout', 'size/md', 'var(--layout-md)'),
+          icon: createVariable('icon', 'size/md', 'var(--icon-md)'),
+          other: createVariable('other', 'size/md-1')
+        }
+      })
+      const width = { id: 'layout' }
+      const height = { id: 'icon' }
+      const node = {
+        type: 'FRAME',
+        boundVariables: {
+          ...(reverse ? { height, width } : { width, height }),
+          minWidth: { id: 'other' }
+        }
+      } as unknown as FrameNode
+      const css = { width: '120px', height: '24px', 'min-width': 'var(--size-md-1)' }
+      const result = formatNodeStyleForUi(css, node)
+      expect(
+        serializeCSS(result.style, { useRem: false, rootFontSize: 16, scale: 1 }, {}, result)
+      ).toBe('width: var(--layout-md);\nheight: var(--icon-md);\nmin-width: var(--size-md-1);')
+      const plugin = formatNodeStyleForPluginVariables(css, node)
+      expect(new Set(Object.values(plugin)).size).toBe(3)
+      expect(plugin['min-width']).toBe('var(--size-md-1)')
+    }
+  )
+
   it('uses field bindings without guessing ownership of a duplicated code syntax', () => {
     setupFigma({
       variableById: {

@@ -22,6 +22,7 @@ type ProcessTokensInput = {
   component: DevComponent
   serialize: (component: DevComponent) => string
   variableIds: Set<string>
+  variableNames?: ReadonlyMap<string, string>
   fontStyleVariableIds?: Set<string>
   variableCache: Map<string, Variable | null>
   styles: Map<string, Record<string, string>>
@@ -50,6 +51,7 @@ export async function processTokens({
   component,
   serialize,
   variableIds,
+  variableNames,
   fontStyleVariableIds = new Set(),
   variableCache,
   styles,
@@ -82,7 +84,7 @@ export async function processTokens({
   for (const id of fontStyleVariableIds) {
     checkpoint?.()
     const variable = getVariableByIdCached(id, variableCache)
-    if (variable) fontStyleNames.add(normalizeFigmaVarName(variable.name))
+    if (variable) fontStyleNames.add(variableNames?.get(id) ?? normalizeFigmaVarName(variable.name))
   }
   const sourceIndex = buildSourceNameIndex(
     candidateIds,
@@ -92,7 +94,8 @@ export async function processTokens({
         report?.('token-definition', `Token name "${name}" matches multiple variables.`)
       }
     },
-    checkpoint
+    checkpoint,
+    variableNames
   )
   checkpoint?.()
   const sourceNames = new Set(sourceIndex.keys())

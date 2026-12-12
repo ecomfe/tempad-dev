@@ -35,9 +35,9 @@ function fixture(syntax: string, type: Variable['resolvedType'] = 'COLOR') {
     getStyleById: () => null,
     variables: {
       getVariableById: () => variable,
-      getVariableCollectionById: () => ({
-        id: 'collection',
-        name: 'Theme',
+      getVariableCollectionById: (id: string) => ({
+        id,
+        name: id === 'collection' ? 'Theme' : id,
         defaultModeId: 'mode',
         modes: [{ modeId: 'mode', name: 'Default' }]
       })
@@ -102,6 +102,59 @@ it.each([false, true])(
     expect(result.code).toContain('bg-[#F00]')
     expect(result.code.match(resolveTokens ? /bg-\[#00F\]/g : /bg-\(--Brand\)/g)).toHaveLength(1)
     expect(result.tokens).toEqual({ '--Brand': { kind: 'color', value: '#00F' } })
+  }
+)
+
+it.each([false, true])(
+  'keeps same-name bindings distinct across collections (reverse %s)',
+  async (reverse) => {
+    fixture('', 'FLOAT')
+    vi.spyOn(figma.variables, 'getVariableById').mockImplementation((id) => {
+      const value = id === 'layout' ? 120 : 24
+      return {
+        id,
+        name: 'size/md',
+        variableCollectionId: id,
+        resolvedType: 'FLOAT',
+        codeSyntax: { WEB: `var(--${id}-md)` },
+        valuesByMode: { mode: value },
+        resolveForConsumer: () => ({ value, resolvedType: 'FLOAT' })
+      } as unknown as Variable
+    })
+    const width = { id: 'layout' }
+    const height = { id: 'icon' }
+    const root = frame(
+      'root',
+      { width: 'var(--layout-md)', height: 'var(--icon-md)' },
+      {
+        width: 120,
+        height: 24,
+        boundVariables: reverse ? { height, width } : { width, height }
+      }
+    )
+    const result = await handleGetCode([root], 'jsx', false)
+    expect(result.code).toContain('w-(--size-md-2)')
+    expect(result.code).toContain('h-(--size-md-1)')
+    expect(result.tokens).toMatchObject({
+      '--size-md-1': { value: '24px' },
+      '--size-md-2': { value: '120px' }
+    })
+    expect(result.warnings).toBeUndefined()
+    const resolved = await handleGetCode([root], 'jsx', true)
+    expect(resolved.code).toContain('w-[120px]')
+    expect(resolved.code).toContain('h-[24px]')
+
+    const children = [
+      frame('wide', { width: '120px' }, { boundVariables: { width } }),
+      frame('small', { height: '24px' }, { boundVariables: { height } })
+    ]
+    if (reverse) children.reverse()
+    const parent = frame('parent', { display: 'flex' }, { children, layoutMode: 'HORIZONTAL' })
+    for (const child of children) Object.assign(child, { parent })
+    const siblings = await handleGetCode([parent])
+    expect(siblings.code).toContain('w-(--size-md-2)')
+    expect(siblings.code).toContain('h-(--size-md-1)')
+    expect(siblings.tokens).toEqual(result.tokens)
   }
 )
 

@@ -2,6 +2,7 @@ export type PaintList = Paint[] | ReadonlyArray<Paint> | null | undefined
 export type PaintVariableBindings = ReadonlyArray<unknown> | null | undefined
 
 export type FigmaLookupReaders = {
+  variableNames?: ReadonlyMap<string, string>
   getStyleById(id: string): BaseStyle | null
   getVariableById(id: string): Variable | null
   getRangeBoundVariable?(

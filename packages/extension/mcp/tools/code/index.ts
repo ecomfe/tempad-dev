@@ -20,6 +20,7 @@ import { PluginSandboxError } from '@/plugin-sandbox/client'
 import { activePlugin } from '@/ui/state'
 import { stringifyComponent } from '@/utils/component'
 import { simplifyColorMixToRgba, stripFallback } from '@/utils/css'
+import { disambiguateVariableNames } from '@/utils/figma-variables'
 import { logger } from '@/utils/log'
 
 import type { TokenReadContext } from '../token/context'
@@ -314,6 +315,10 @@ async function generateCode({
       onNodeVariableIds: (id, ids) => nodeVariableIds.set(id, ids)
     }
   )
+  cache.readers = {
+    ...cache.readers,
+    variableNames: disambiguateVariableNames(variableIds, cache.readers.getVariableById, checkpoint)
+  }
   stamp('vars', t)
   checkpoint?.()
 
@@ -588,6 +593,7 @@ async function finalizeRenderedOutput(
     component: rendered.component,
     serialize: rendered.serialize,
     variableIds: input.variableIds,
+    variableNames: input.ctx.readers?.variableNames,
     fontStyleVariableIds: rendered.fontStyleVariableIds,
     variableCache: input.variableCache,
     styles: collected.styles,

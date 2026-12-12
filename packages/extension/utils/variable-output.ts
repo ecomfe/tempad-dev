@@ -4,6 +4,7 @@ import { CANVAS_COUNTER_AXIS_SYNC_NAME, CANVAS_KEY_NAMESPACE } from './canvas-me
 import { normalizeCustomPropertyName, replaceVarFunctions, transformCssValue } from './css'
 import {
   collectNodeVariableIds,
+  disambiguateVariableNames,
   getSingleVariableId,
   getVariableCodeSyntax,
   getVariableCssExpr,
@@ -20,11 +21,11 @@ const DEFAULT_READERS: FigmaLookupReaders = {
 }
 
 type VariableFormatter = (variable: Variable) => string | null
-type VariableStyleOptions = { preserveInlineFallbacks?: boolean }
+type VariableStyleOptions = { preserveInlineFallbacks?: boolean; syntaxOnly?: boolean }
 type VariableProjectionContext = {
   variablesById: Map<string, Variable>
   variablesByCodeSyntax: Map<string, Variable>
-  variableSyntax?: Record<string, string>
+  names: ReadonlyMap<string, string>
 }
 type CodeSyntaxReplacement = { value: string; pattern: RegExp | null }
 
@@ -39,10 +40,14 @@ export function formatNodeStyleForUi(
   readers: FigmaLookupReaders = DEFAULT_READERS
 ): FormattedStyle {
   const context = buildVariableProjectionContext(node, readers)
-
+  const variableSyntax: Record<string, string> = {}
+  for (const variable of context.variablesById.values()) {
+    const syntax = getVariableCodeSyntax(variable)
+    if (syntax) variableSyntax[getVariableCssName(variable, context.names)] = syntax
+  }
   return {
-    style: applyVariableStyle(style, node, context, getCssExprForCodeSyntaxVariable, readers),
-    ...(context.variableSyntax ? { variableSyntax: context.variableSyntax } : {})
+    style: applyVariableStyle(style, node, context, readers, { syntaxOnly: true }),
+    ...(Object.keys(variableSyntax).length ? { variableSyntax } : {})
   }
 }
 
@@ -53,7 +58,7 @@ export function formatNodeStyleForMcp(
   nodeVariableIds?: ReadonlySet<string>
 ): Record<string, string> {
   const context = buildVariableProjectionContext(node, readers, nodeVariableIds)
-  return applyVariableStyle(style, node, context, getVariableCssExpr, readers)
+  return applyVariableStyle(style, node, context, readers)
 }
 
 export function formatNodeStyleForPluginVariables(
@@ -62,7 +67,7 @@ export function formatNodeStyleForPluginVariables(
   readers: FigmaLookupReaders = DEFAULT_READERS
 ): Record<string, string> {
   const context = buildVariableProjectionContext(node, readers)
-  return applyVariableStyle(style, node, context, getVariableCssExpr, readers, {
+  return applyVariableStyle(style, node, context, readers, {
     preserveInlineFallbacks: true
   })
 }
@@ -71,10 +76,13 @@ function applyVariableStyle(
   style: Record<string, string>,
   node: SceneNode,
   context: VariableProjectionContext,
-  format: VariableFormatter,
   readers: FigmaLookupReaders,
   options: VariableStyleOptions = {}
 ): Record<string, string> {
+  const format = (variable: Variable) =>
+    options.syntaxOnly && !getVariableCodeSyntax(variable)
+      ? null
+      : getVariableCssExpr(variable, context.names)
   const next = { ...style }
   const replacements = buildReplacementMap(context, format)
 
@@ -89,10 +97,6 @@ function applyVariableStyle(
   return next
 }
 
-function getCssExprForCodeSyntaxVariable(variable: Variable): string | null {
-  return getVariableCodeSyntax(variable) ? getVariableCssExpr(variable) : null
-}
-
 function buildVariableProjectionContext(
   node: SceneNode,
   readers: FigmaLookupReaders,
@@ -101,8 +105,6 @@ function buildVariableProjectionContext(
   const variablesById = new Map<string, Variable>()
   const variablesByCodeSyntax = new Map<string, Variable>()
   const ambiguousSyntax = new Set<string>()
-  const variableSyntax: Record<string, string> = {}
-
   for (const id of nodeVariableIds ?? collectNodeVariableIds(node, readers)) {
     const variable = resolveVariableById(id, readers)
     if (!variable) continue
@@ -120,17 +122,14 @@ function buildVariableProjectionContext(
         variablesByCodeSyntax.set(syntax, variable)
       }
     }
-
-    const name = getVariableCssName(variable)
-    if (!(name in variableSyntax)) {
-      variableSyntax[name] = value
-    }
   }
 
   return {
     variablesById,
     variablesByCodeSyntax,
-    ...(Object.keys(variableSyntax).length ? { variableSyntax } : {})
+    names:
+      readers.variableNames ??
+      disambiguateVariableNames(variablesById, (id) => variablesById.get(id))
   }
 }
 

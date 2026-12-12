@@ -99,7 +99,7 @@ export function resolveTokens(
       field,
       readers
     )
-    const token = variableToTokenRef(variable)
+    const token = variableToTokenRef(variable, readers)
     if (token) typography[field] = token
   })
 
@@ -107,7 +107,8 @@ export function resolveTokens(
   const fills: ResolvedFill[] = fillRaw.map((paint) => {
     if (paint.type === 'SOLID') {
       const colorToken = variableToTokenRef(
-        resolveVariableAlias(paint.boundVariables?.color, readers)
+        resolveVariableAlias(paint.boundVariables?.color, readers),
+        readers
       )
       return { type: 'SOLID', token: colorToken, raw: paint }
     }
@@ -222,8 +223,13 @@ function constructCssVar(token?: TokenRef | null, fallback?: string): string | u
   return fallback?.trim() || undefined
 }
 
-function variableToTokenRef(variable: Variable | null): TokenRef | null {
-  return variable ? { id: variable.id, name: variable.name } : null
+function variableToTokenRef(
+  variable: Variable | null,
+  readers?: FigmaLookupReaders
+): TokenRef | null {
+  return variable
+    ? { id: variable.id, name: readers?.variableNames?.get(variable.id) ?? variable.name }
+    : null
 }
 
 function formatLineHeightValue(lineHeight?: LineHeight): string | undefined {
