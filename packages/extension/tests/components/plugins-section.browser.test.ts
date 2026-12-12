@@ -123,6 +123,21 @@ it('tabs through Update before Remove without hovering the plugin', async () => 
   }
 })
 
+it('updates a disabled plugin without activating it or closing another installation', async () => {
+  plugins.value = { [source]: previous }
+  const host = mount(PluginsSection)
+  host.querySelector<HTMLButtonElement>('[aria-label="Install plugin"]')!.click()
+  await nextTick()
+  const input = host.querySelector<HTMLInputElement>('input[type="text"]')!
+  input.value = '@another'
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+
+  host.querySelector<HTMLButtonElement>('[aria-label="Update"]')!.click()
+  await expect.poll(() => plugins.value[source]?.name).toBe('New plugin')
+  expect(options.value.activePluginSource).toBeNull()
+  expect(host.querySelector<HTMLInputElement>('input[type="text"]')?.value).toBe('@another')
+})
+
 it('cancels an update when another tab removes its plugin before the download finishes', async () => {
   plugins.value = { [source]: previous }
   localStorage.setItem('tempad-dev-plugins', JSON.stringify(plugins.value))

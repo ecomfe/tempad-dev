@@ -47,11 +47,11 @@ async function handleInstalled(
     return
   }
 
-  if (!options.value.activePluginSource) {
-    options.value.activePluginSource = source
+  if (!isUpdate) {
+    options.value.activePluginSource ||= source
+    isImporterShown.value = false
   }
 
-  isImporterShown.value = false
   show(`Plugin "${pluginName}" ${isUpdate ? 'updated' : 'installed'} successfully.`)
 }
 
