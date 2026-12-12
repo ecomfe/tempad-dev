@@ -536,10 +536,11 @@ Only then inspect enough evidence to support or challenge the judgment:
 
 - Render the target page or important regions when visual hierarchy, density,
   overflow, legibility, or craft matters.
-- In the rollout inspection, a non-null `timing.lastApplyToOpenedScreenshotMs`
-  indicates that an image under the TemPad asset path was opened after the
-  final successful Canvas call. This path/timing heuristic does not establish
-  screenshot provenance, capture freshness, target coverage, or good judgment.
+- In the rollout inspection, `timing.lastApplyToOpenedScreenshotMs` measures the
+  delay from the final successful Canvas call to the first matching image view.
+  The inspector matches paths from earlier TemPad screenshot results and falls
+  back to the release asset directory when no paths were recorded. A match
+  alone cannot establish capture freshness, target coverage, or good judgment.
   Confirm the screenshot call, target, capture order, and actual opened pixels
   when final visual verification matters.
 - Treat a passed structural verification as evidence only for the condition it
