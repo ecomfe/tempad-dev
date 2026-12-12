@@ -151,6 +151,11 @@ describe('mcp/responses helpers', () => {
     expect(truncated.content?.[0]?.text).toContain('partial')
     expect(truncated.content?.[0]?.text).not.toContain('full outline')
 
+    const nextChildPage = { nodeIds: ['parent', 'next'], options: { depth: 0 as const } }
+    const wide = buildGetStructureToolResult({ roots: [], nextChildPage, truncated: true })
+    expect(wide.content?.[0]?.text).toContain('nextChildPage')
+    expect(wide.structuredContent).toMatchObject({ nextChildPage })
+
     const emptyPage = buildGetStructureToolResult({
       roots: [],
       page: {

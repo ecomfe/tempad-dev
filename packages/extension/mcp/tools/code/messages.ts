@@ -49,7 +49,7 @@ export function buildGetCodeWarnings(
     warnings.push({
       type: 'depth-cap',
       message:
-        'Tree depth capped; some descendants were omitted. Use returned data-hint-id values for narrower get_code calls, or get_structure to choose children of a capped root.'
+        'Tree depth capped. Use data-hint-id for narrower get_code calls or read the capped parent with get_structure at depth 1 and follow nextChildPage.'
     })
   }
 

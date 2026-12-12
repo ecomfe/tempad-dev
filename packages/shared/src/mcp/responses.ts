@@ -183,9 +183,11 @@ export function buildGetStructureToolResult(payload: GetStructureResult): ToolRe
     roots === 0
       ? 'No structure nodes were returned.'
       : `Returned ${payload.truncated ? 'a truncated structure outline' : 'structure outline'} with ${formatCount(roots, 'root')} and ${formatCount(nodeCount, 'node')}.`
-  const guidance = payload.truncated
-    ? 'The outline is partial because the response safety cap was reached; narrow the selection or depth before treating it as complete.'
-    : 'Read structuredContent for the full outline payload.'
+  const guidance = payload.nextChildPage
+    ? 'For the next direct children pass nextChildPage to get_structure with the same session or task. The first root repeats the parent.'
+    : payload.truncated
+      ? 'The outline is partial. Read one parent at depth 1 to enumerate its direct children.'
+      : 'Read structuredContent for the full outline payload.'
 
   const page = payload.page
     ? ` Page "${payload.page.name}" (${payload.page.id}) is ${payload.page.active ? 'active' : 'not active'} with ${formatCount(payload.page.childCount, 'child', 'children')}.`

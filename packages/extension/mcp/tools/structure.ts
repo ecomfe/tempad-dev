@@ -17,6 +17,8 @@ import { hasCustomOrigin, readFigma3d } from '@/utils/figma-3d'
 import { readOwnedNodeKey } from './canvas/identity'
 
 const STRUCTURE_NODE_LIMIT_STEPS = [240, 180, 140, 100, 70, 50] as const
+// Keep at least the parent and one child when instance IDs are long.
+const CHILD_PAGE_LIMITS = [...STRUCTURE_NODE_LIMIT_STEPS, 25, 10, 5, 2] as const
 const STRUCTURE_MAX_NAME_CHARS = 48
 const STRUCTURE_COORD_PRECISION = 10
 
@@ -36,7 +38,11 @@ export function handleGetStructure(
   } = buildBoundedStructureOutline(roots, depthLimit, STRUCTURE_NODE_LIMIT_STEPS[0])
   const { authoringKeys, nativeById } = collectStructureMetadata(physicalNodes, includeNative)
 
-  for (const nodeLimit of STRUCTURE_NODE_LIMIT_STEPS) {
+  const limits =
+    !page && (roots.length === 1 || depthLimit === 0)
+      ? CHILD_PAGE_LIMITS
+      : STRUCTURE_NODE_LIMIT_STEPS
+  for (const nodeLimit of limits) {
     const compactRoots = compactByNodeLimit(outline, nodeLimit, authoringKeys, nativeById)
     const included = new Set(compactRoots.map(({ id }) => id))
     const remainingNodeIds = roots
@@ -49,15 +55,53 @@ export function handleGetStructure(
       ...(remainingNodeIds.length ? { remainingNodeIds } : {}),
       ...(observedNodes > nodeLimit ? { truncated: true } : {})
     }
-    if (estimateToolResultBytes(candidate) <= MCP_NODE_READ_BUDGET_BYTES) {
-      return candidate
+    if (!page && !errors?.length) {
+      const count = candidate.truncated && compactRoots[0]?.children?.length
+      // Direct children follow the single root in breadth-first order.
+      const lastChild = roots.length === 1 && count ? physicalNodes[count] : undefined
+      const next = nextChildPage(
+        roots,
+        depthLimit === 0 ? roots.at(-1) : lastChild,
+        includeNative,
+        nodeLimit
+      )
+      if (next) candidate.nextChildPage = next
     }
+    if (fitStructureResult(candidate, depthLimit)) return candidate
     if (!outline.length) break
   }
 
   throw new Error(
     'Structure tool result exceeded the 64 KiB inline budget. Reduce selection or depth and retry.'
   )
+}
+
+// Continue with an ordinary exact-root read. Keeping the parent first bounds
+// discovery to the requested subtree, even when the selection changes.
+function nextChildPage(
+  roots: SceneNode[],
+  anchor: SceneNode | undefined,
+  native: boolean,
+  limit: number
+): GetStructureResult['nextChildPage'] {
+  const parent = roots[0]
+  if (!parent || !anchor || anchor === parent || !('children' in parent)) return
+  if (roots.length > 1) {
+    if (roots.some((node) => node !== parent && node.parent?.id !== parent.id)) return
+    // A shorter page need not cap all subsequent pages.
+    limit = Math.min(limit, 1 + 2 * (roots.length - 1))
+  }
+  const children = parent.children
+  let index = children.indexOf(anchor)
+  if (index < 0) index = children.findIndex((node) => node.id === anchor.id)
+  if (index < 0) return
+  const nodeIds = [parent.id]
+  while (++index < children.length && nodeIds.length < limit) {
+    const child = children[index]!
+    if (child.visible) nodeIds.push(child.id)
+  }
+  if (nodeIds.length > 1)
+    return { nodeIds, options: { depth: 0, ...(native ? { native: true } : {}) } }
 }
 
 function compactByNodeLimit(
@@ -203,6 +247,15 @@ function sanitizeNumber(value: unknown): number {
   return Math.round(value * STRUCTURE_COORD_PRECISION) / STRUCTURE_COORD_PRECISION
 }
 
-function estimateToolResultBytes(result: GetStructureResult): number {
-  return measureToolResultBudgetBytes(buildGetStructureToolResult(result))
+function fitStructureResult(result: GetStructureResult, depth: number | undefined): boolean {
+  // Instance paths may be much longer than the IDs on the previous page.
+  // Shorten the next request before deferring roots already requested by ID.
+  const nextIds = depth === 0 ? result.nextChildPage?.nodeIds : undefined
+  while (
+    measureToolResultBudgetBytes(buildGetStructureToolResult(result)) > MCP_NODE_READ_BUDGET_BYTES
+  ) {
+    if (!nextIds || nextIds.length <= 2) return false
+    nextIds.length = 1 + Math.floor(nextIds.length / 2)
+  }
+  return true
 }

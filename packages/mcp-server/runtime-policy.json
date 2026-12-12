@@ -3,13 +3,13 @@
   "guidanceEpoch": 2,
   "guidanceReview": {
     "version": "2.1.0",
-    "sourceHash": "fc81d825cb1fb8f0d47cb8c2408780f45afb3bf9071679b5168af8767d7f329c",
+    "sourceHash": "07d330a92e834c5e679565b6b93083f2f3e94ac3e21d2a8515a355f0a86e9175",
     "decision": "compatible",
     "baseline": {
       "version": "2.0.1",
       "integrity": "sha512-TwSfcFJkTPIFVFe9LXADi3L4SPRaXJvhspLqzqK5zpZBUw+NRMNSZw/K+EYy7QR642zBJCV/0T21l9OH6T7oeQ=="
     },
-    "rationale": "The Hub continues to serve the 2.0.1 tool schemas, result payloads and guidance to existing connections. The new public CLI presents the same payload as JSON text to its own sessions. Switching the Hub does not replace a connected CLI. The ws patch and cross-spawn security update preserve the transport, tool guidance, and persisted state contracts. The longer screenshot deadline accepts the same requests and results from supported extensions. The combined execution and readback snapshot, quota accounting and coordinated timeouts preserve the existing state format, wire protocol and recovery instructions. Independent node reads can return sessionId and implicit nodeId metadata. Older consumers can ignore both fields, and older extensions receive unchanged requests. Task routing and the 64 KiB limit are unchanged."
+    "rationale": "The Hub continues to serve the 2.0.1 tool schemas, result payloads and guidance to existing connections. The new public CLI presents the same payload as JSON text to its own sessions. Switching the Hub does not replace a connected CLI. The ws patch and cross-spawn security update preserve the transport, tool guidance, and persisted state contracts. The longer screenshot deadline accepts the same requests and results from supported extensions. The combined execution and readback snapshot, quota accounting and coordinated timeouts preserve the existing state format, wire protocol and recovery instructions. Independent node reads can return sessionId and implicit nodeId metadata. The optional nextChildPage reuses exact nodeIds at depth zero. Older consumers can ignore all three fields, and older extensions receive unchanged requests. Task routing and the 64 KiB limit are unchanged."
   },
   "controlProtocols": [2],
   "state": { "family": "tempad-runtime", "reads": [1], "writes": 1 },

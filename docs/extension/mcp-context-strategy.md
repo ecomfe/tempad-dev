@@ -60,6 +60,11 @@ This document records the current context-control strategy for TemPad Dev MCP ou
      roots before descendants, then proceed by level; the first subtree cannot displace later roots.
      `options.depth: 0` reads roots only. Invalid explicit/selected peers appear in `errors`, and
      omitted roots appear in `remainingNodeIds`; `truncated` also covers omitted descendants.
+   - For a wide frame, read one parent with `options.depth: 1`. Follow `nextChildPage` with
+     the same session or task until absent. Each request uses ordinary exact node IDs at depth
+     zero. The first root repeats the parent and the remaining roots are its next visible
+     children in document order. Handle deferred roots separately via `remainingNodeIds`.
+     If children change during enumeration, restart from the parent.
    - Bound outline construction to the nodes needed for the node limit and truncation signal;
      automatic depth selection also stops counting once it can determine the cap.
    - Normalize/trim long names.

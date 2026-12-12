@@ -264,6 +264,8 @@ export type OutlineNode = {
 export type GetStructureResult = {
   sessionId?: string
   roots: OutlineNode[]
+  /** Exact parent followed by the next direct children in document order. */
+  nextChildPage?: { nodeIds: string[]; options: { depth: 0; native?: true } }
   page?: CanvasPageSnapshot
   truncated?: true
   errors?: Array<{ nodeId: string; error: TempadMcpErrorPayload }>

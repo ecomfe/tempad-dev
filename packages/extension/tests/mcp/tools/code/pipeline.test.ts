@@ -1,3 +1,9 @@
+import {
+  GetStructureParametersSchema,
+  MCP_NODE_READ_BUDGET_BYTES,
+  buildGetStructureToolResult,
+  measureToolResultBudgetBytes
+} from '@tempad-dev/shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { CANVAS_COUNTER_AXIS_SYNC_NAME, CANVAS_KEY_NAMESPACE } from '@/mcp/tools/canvas/identity'
@@ -13,6 +19,7 @@ import {
   resolveStyleMap
 } from '@/mcp/tools/code/tokens/resolve'
 import { buildVisibleTree } from '@/mcp/tools/code/tree'
+import { handleGetStructure } from '@/mcp/tools/structure'
 import { serializeVariableValue } from '@/mcp/tools/token/value'
 import { stringifyComponent } from '@/utils/component'
 
@@ -57,6 +64,52 @@ function node(
 afterEach(() => vi.unstubAllGlobals())
 
 describe('get_code bounded tree recovery', () => {
+  it.each([
+    [0, 0],
+    [220, 0],
+    [800, 0],
+    [220, 239],
+    [800, 239]
+  ])(
+    'enumerates a wide frame with exact node IDs after compaction (padding %i from child %i)',
+    (padding, start) => {
+      const leaves = Array.from({ length: 2000 }, (_, i) =>
+        node(`leaf-${i}-${'a'.repeat(i < start ? 0 : padding)}`, 'RECTANGLE', 0, i)
+      )
+      const hidden = Object.assign(node('hidden', 'RECTANGLE', 0, 0), { visible: false })
+      const children = [...leaves]
+      children.splice(239, 0, hidden)
+      const parent = node('parent', 'FRAME', 0, 0, children)
+      const byId = new Map([[parent.id, parent]])
+      for (const child of children) {
+        Object.assign(child, { parent })
+        byId.set(child.id, child)
+      }
+      let result = handleGetStructure([parent], 1, true)
+      const ids = result.roots[0]!.children!.map((child) => child.id)
+      for (let page = 0; ; page++) {
+        expect(page).toBeLessThan(100)
+        expect(
+          measureToolResultBudgetBytes(buildGetStructureToolResult(result))
+        ).toBeLessThanOrEqual(MCP_NODE_READ_BUDGET_BYTES)
+        expect(result.remainingNodeIds).toBeUndefined()
+        if (!result.nextChildPage) break
+        const { nodeIds, options } = GetStructureParametersSchema.parse(result.nextChildPage)
+        expect(options).toEqual({ depth: 0, native: true })
+        expect(nodeIds![0]).toBe(parent.id)
+        expect(nodeIds!.length).toBeLessThanOrEqual(240)
+        result = handleGetStructure(
+          nodeIds!.map((id) => byId.get(id)!),
+          options!.depth,
+          options!.native
+        )
+        ids.push(...result.roots.slice(1).map((child) => child.id))
+      }
+      expect(ids.length).toBe(2000)
+      expect(ids).toEqual(leaves.map((child) => child.id))
+    }
+  )
+
   it('keeps the full tree when oversized whitespace has no styled runs and renders empty', async () => {
     vi.stubGlobal('__DEV__', false)
     vi.stubGlobal('figma', {
