@@ -54,13 +54,13 @@
     "eslint": "^10.16.0",
     "eslint-config-flat-gitignore": "^2.4.0",
     "eslint-plugin-perfectionist": "^5.14.0",
-    "eslint-plugin-vue": "^10.12.1",
+    "eslint-plugin-vue": "^10.13.0",
     "globby": "^16.2.4",
     "jiti": "^2.7.0",
-    "lefthook": "^2.2.4",
-    "oxfmt": "^0.80.0",
+    "lefthook": "^2.3.1",
+    "oxfmt": "^0.81.0",
     "typescript": "^6.0.3",
     "vitest": "5.1.2"
   },
-  "packageManager": "pnpm@12.24.0"
+  "packageManager": "pnpm@12.27.0"
 }

@@ -44,7 +44,7 @@
     "pino": "^10.4.0",
     "pino-pretty": "^13.2.0",
     "proper-lockfile": "^4.1.2",
-    "tsdown": "^0.23.7",
+    "tsdown": "^0.23.8",
     "typescript": "^6.0.3",
     "unplugin-raw": "^0.8.0",
     "vitest": "5.1.2",
