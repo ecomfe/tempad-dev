@@ -1,3 +1,5 @@
+import { parseBridgeToPageMessage as fromRoot } from '@tempad-dev/shared'
+import { parseBridgeToPageMessage as fromGateway } from '@tempad-dev/shared/browser-gateway'
 import { ESLint } from 'eslint'
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -5,20 +7,16 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 
 import { MCP_CORE_COVERAGE_FILES } from '../../../../vitest.coverage'
+import { parseBridgeToPageMessage } from '../../../shared/src/mcp/browser-gateway'
 
 const repository = fileURLToPath(new URL('../../../../', import.meta.url))
 
-it('resolves the shared entry and browser gateway to one workspace source in Node tests', async () => {
-  const [root, gateway, source] = await Promise.all([
-    import('@tempad-dev/shared'),
-    import('@tempad-dev/shared/browser-gateway'),
-    import('../../../shared/src/mcp/browser-gateway')
-  ])
-  expect(root.parseBridgeToPageMessage).toBe(source.parseBridgeToPageMessage)
-  expect(gateway.parseBridgeToPageMessage).toBe(source.parseBridgeToPageMessage)
+it('resolves the shared entry and browser gateway to one workspace source in Node tests', () => {
+  expect(fromRoot).toBe(parseBridgeToPageMessage)
+  expect(fromGateway).toBe(parseBridgeToPageMessage)
 })
 
 it('covers Hub runtime and client modules while excluding only the two process launchers', () => {
@@ -37,18 +35,24 @@ it('covers Hub runtime and client modules while excluding only the two process l
   for (const file of ['src/cli.ts', 'src/hub.ts']) expect(matches(file), file).toBe(false)
 })
 
-it('enables typed promise checks in every package inheriting the root ESLint config', async () => {
-  const eslint = new ESLint({ cwd: repository })
-  for (const path of [
-    'packages/mcp-server/src/design-tasks.ts',
-    'packages/shared/src/index.ts',
-    'packages/plugins/src/index.ts'
-  ]) {
-    const config = await eslint.calculateConfigForFile(path)
-    expect(config?.rules?.['@typescript-eslint/no-floating-promises']?.[0], path).toBe(2)
-    expect(config?.rules?.['@typescript-eslint/no-misused-promises']?.[0], path).toBe(2)
-    expect(config?.languageOptions?.parserOptions, path).toMatchObject({ projectService: true })
-  }
+const eslint = new ESLint({ cwd: repository })
+
+describe.each([
+  'packages/mcp-server/src/design-tasks.ts',
+  'packages/shared/src/index.ts',
+  'packages/plugins/src/index.ts'
+])('root ESLint config for %s', (path) => {
+  let config: ESLint.CalculatedConfig | undefined
+
+  beforeAll(async () => {
+    config = await eslint.calculateConfigForFile(path)
+  })
+
+  it('enables typed promise checks and project service', () => {
+    expect(config?.rules?.['@typescript-eslint/no-floating-promises']?.[0]).toBe(2)
+    expect(config?.rules?.['@typescript-eslint/no-misused-promises']?.[0]).toBe(2)
+    expect(config?.languageOptions?.parserOptions).toMatchObject({ projectService: true })
+  })
 })
 
 it.each<[subject: string, status: number, commentChar?: string]>([
