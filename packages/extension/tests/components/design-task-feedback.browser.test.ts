@@ -2675,47 +2675,52 @@ describe('element feedback drafts', () => {
     expect(remaining).toMatchObject({ comment: 'Keep the latest guidance', items: [] })
   })
 
-  it('keeps revised overall guidance after a late delivery and restores it after reopening', async () => {
-    const f = fixture()
-    await save(f, 0, 'Original heading')
-    await writeComment('Original overall guidance')
-    await expect
-      .poll(async () => (await f.store.request({ operation: 'load', scope })).comment)
-      .toBe('Original overall guidance')
-    f.send.mockImplementationOnce(async (feedback) => {
-      await f.store.recordSubmission(scope, feedback)
-      throw new Error('Waiting deadline elapsed')
-    })
-    await sendBatch()
-    await expect.poll(() => document.querySelector('.tp-feedback-toggle')).not.toBeNull()
-    await expect
-      .poll(() => document.querySelector('.tp-feedback-toggle')?.getAttribute('data-tooltip'))
-      .toBe('Review comments')
-    const sent = f.send.mock.calls[0]![0]
-    await writeComment('New overall guidance')
-    await expect
-      .poll(async () => (await f.store.request({ operation: 'load', scope })).comment)
-      .toBe('New overall guidance')
-    await f.store.settle(sent.id, 'delivered')
-    f.actionResult.value = {
-      requestId: sent.id,
-      taskId: 'task-a',
-      status: 'delivered',
-      message: 'Delivered late'
+  it.each(['Original overall guidance', 'New overall guidance'])(
+    'keeps revised guidance %j after late delivery and reopening',
+    async (latest) => {
+      const f = fixture()
+      await save(f, 0, 'Original heading')
+      await writeComment('Original overall guidance')
+      await expect
+        .poll(async () => (await f.store.request({ operation: 'load', scope })).comment)
+        .toBe('Original overall guidance')
+      f.send.mockImplementationOnce(async (feedback) => {
+        await f.store.recordSubmission(scope, feedback)
+        throw new Error('Waiting deadline elapsed')
+      })
+      await sendBatch()
+      await expect.poll(() => document.querySelector('.tp-feedback-toggle')).not.toBeNull()
+      await expect
+        .poll(() => document.querySelector('.tp-feedback-toggle')?.getAttribute('data-tooltip'))
+        .toBe('Review comments')
+      const sent = f.send.mock.calls[0]![0]
+      for (const comment of ['Intermediate edit', latest]) {
+        await writeComment(comment)
+        await expect
+          .poll(async () => (await f.store.request({ operation: 'load', scope })).comment)
+          .toBe(comment)
+      }
+      await f.store.settle(sent.id, 'delivered')
+      f.actionResult.value = {
+        requestId: sent.id,
+        taskId: 'task-a',
+        status: 'delivered',
+        message: 'Delivered late'
+      }
+      await expect.poll(() => markers().length).toBe(0)
+      expect(document.querySelector<HTMLTextAreaElement>('#tp-feedback-comment')?.value).toBe(
+        latest
+      )
+      expect(document.querySelector('.tp-feedback-toggle')?.textContent?.trim()).toBe('')
+      unmountAll()
+      const reopened = fixture(f.storage, 'tab-reopened')
+      await openBatch()
+      await expect
+        .poll(() => document.querySelector<HTMLTextAreaElement>('#tp-feedback-comment')?.value)
+        .toBe(latest)
+      expect(reopened.send).not.toHaveBeenCalled()
     }
-    await expect.poll(() => markers().length).toBe(0)
-    expect(document.querySelector<HTMLTextAreaElement>('#tp-feedback-comment')?.value).toBe(
-      'New overall guidance'
-    )
-    expect(document.querySelector('.tp-feedback-toggle')?.textContent?.trim()).toBe('')
-    unmountAll()
-    const reopened = fixture(f.storage, 'tab-reopened')
-    await openBatch()
-    await expect
-      .poll(() => document.querySelector<HTMLTextAreaElement>('#tp-feedback-comment')?.value)
-      .toBe('New overall guidance')
-    expect(reopened.send).not.toHaveBeenCalled()
-  })
+  )
 
   it.each(['Do not lose this overall guidance', ''])(
     'retries a failed general comment change to %j',

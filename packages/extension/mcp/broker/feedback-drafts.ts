@@ -12,6 +12,7 @@ import {
   MCP_DESIGN_FEEDBACK_MAX_ITEMS,
   MCP_DESIGN_FEEDBACK_MAX_TEXT
 } from '@tempad-dev/shared'
+import { z } from 'zod'
 
 import { FEEDBACK_DRAFT_CONFLICT_MESSAGE, sameFeedbackItem } from '@/mcp/design-feedback'
 
@@ -24,6 +25,11 @@ type Storage = {
 }
 // Legacy conversation-wide drafts have no trustworthy task owner; do not import them.
 const PREFIX = 'tempad.feedback-drafts.v2.'
+// Re-entering the same text is a new draft. Keep its identity local to the broker.
+const StoredDraftSchema = FeedbackDraftSnapshotSchema.extend({
+  commentRevision: z.uuid().optional()
+})
+type StoredDraft = z.infer<typeof StoredDraftSchema>
 
 export function feedbackDraftKey(scope: FeedbackDraftScope): string {
   return (
@@ -36,13 +42,13 @@ export class FeedbackDraftStore {
   private readonly serial = createSerialQueue()
   constructor(private readonly storage: Storage) {}
 
-  private async read(scope: FeedbackDraftScope): Promise<FeedbackDraftSnapshot> {
+  private async read(scope: FeedbackDraftScope): Promise<StoredDraft> {
     const key = feedbackDraftKey(scope)
     const value = (await this.storage.get(key))[key]
-    return value === undefined ? { items: [] } : FeedbackDraftSnapshotSchema.parse(value)
+    return value === undefined ? { items: [] } : StoredDraftSchema.parse(value)
   }
 
-  private async write(scope: FeedbackDraftScope, snapshot: FeedbackDraftSnapshot): Promise<void> {
+  private async write(scope: FeedbackDraftScope, snapshot: StoredDraft): Promise<void> {
     const key = feedbackDraftKey(scope)
     if (!snapshot.items.length && !snapshot.comment && !snapshot.submission)
       await this.storage.remove(key)
@@ -52,7 +58,7 @@ export class FeedbackDraftStore {
   request(request: FeedbackDraftRequest): Promise<FeedbackDraftSnapshot> {
     return this.serial(async () => {
       if (!['load', 'clear'].includes(request.operation)) await this.assertOpen(request.scope)
-      const snapshot = await this.read(request.scope)
+      const { commentRevision, ...snapshot } = await this.read(request.scope)
       if (request.operation === 'load') return snapshot
       if (request.operation === 'clear') {
         await this.advanceRound(request.scope)
@@ -79,7 +85,12 @@ export class FeedbackDraftStore {
       // An explicit edit or deletion replaces the old batch. Keep any in-flight
       // receipt separately so a late acknowledgement can still settle safely.
       const next = { items, ...(comment ? { comment } : {}) }
-      await this.write(request.scope, next)
+      await this.write(request.scope, {
+        ...next,
+        ...(comment && {
+          commentRevision: request.operation === 'comment' ? crypto.randomUUID() : commentRevision
+        })
+      })
       return next
     })
   }
@@ -125,7 +136,12 @@ export class FeedbackDraftStore {
       // Save the delivery identity before dispatch, including when the tab closes immediately.
       await this.storage.set({
         [feedbackDraftKey(scope)]: { ...snapshot, submission: feedback },
-        [PREFIX + 'submission.' + feedback.id]: { scope, feedback, round }
+        [PREFIX + 'submission.' + feedback.id]: {
+          scope,
+          feedback,
+          round,
+          commentRevision: snapshot.commentRevision
+        }
       })
     })
   }
@@ -134,7 +150,7 @@ export class FeedbackDraftStore {
     return this.serial(async () => {
       const key = PREFIX + 'submission.' + requestId
       const value = (await this.storage.get(key))[key] as
-        | { scope?: unknown; feedback?: unknown; round?: unknown }
+        | { scope?: unknown; feedback?: unknown; round?: unknown; commentRevision?: unknown }
         | undefined
       if (!value) return
       const scope = FeedbackDraftScopeSchema.parse(value.scope)
@@ -147,10 +163,11 @@ export class FeedbackDraftStore {
           (item) => !feedback.items.some((sent) => sameFeedbackItem(item, sent))
         )
         const submission = snapshot.submission?.id === requestId ? undefined : snapshot.submission
-        const comment = snapshot.comment === feedback.comment ? undefined : snapshot.comment
+        const { comment, commentRevision } = snapshot
+        const delivered = comment === feedback.comment && commentRevision === value.commentRevision
         await this.write(scope, {
           items,
-          ...(comment ? { comment } : {}),
+          ...(comment && !delivered ? { comment, commentRevision } : {}),
           ...(submission ? { submission } : {})
         })
       }

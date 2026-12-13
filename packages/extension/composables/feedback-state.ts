@@ -545,10 +545,6 @@ export function useFeedbackState(
     deliveries.delete(requestId)
     if (queuedFeedbackId.value === requestId) queuedFeedbackId.value = null
     if (attempt?.id === requestId) attempt = undefined
-    if (feedback.comment) {
-      if (savedComment.value === feedback.comment) savedComment.value = ''
-      if (commentText.value.trim() === feedback.comment) commentText.value = ''
-    }
     const token = generation
     deliveredItems.push(...feedback.items)
     const submitted = (draft: FeedbackDraft) =>
@@ -564,6 +560,7 @@ export function useFeedbackState(
       deliveredItems = []
       fadingNodes.value = new Set()
       fading.value = false
+      // Only the broker knows which revision of the general comment was delivered.
       void loadDrafts()
     }, 220)
   }
