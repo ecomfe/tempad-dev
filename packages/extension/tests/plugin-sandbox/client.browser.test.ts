@@ -7,33 +7,77 @@ import {
   PLUGIN_SANDBOX_WORKER
 } from '@/plugin-sandbox/protocol'
 
-it('rejects a request interrupted after connection and preserves its replacement connection', async () => {
+// Exercise opaque iframe messages and real transferred ports with a small echo broker.
+const echoBroker = `<script>
+  const message = ${JSON.stringify(PLUGIN_SANDBOX_MESSAGE)}
+  const version = ${PLUGIN_SANDBOX_PROTOCOL_VERSION}
+  window.addEventListener('message', (event) => {
+    if (event.source !== parent || event.data?.type !== message.connect) return
+    const [port] = event.ports
+    port.onmessage = ({ data }) => {
+      if (data.payload === 'pending') return
+      port.postMessage({ type: message.response, id: data.id, payload: data.payload })
+    }
+    port.start()
+    port.postMessage({ type: message.connected, version })
+  })
+  parent.postMessage({ type: message.ready, version }, '*')
+</script>`
+
+function createSandboxClient(srcdoc = echoBroker) {
+  const frames: HTMLIFrameElement[] = []
   const append = document.documentElement.append.bind(document.documentElement)
   vi.spyOn(document.documentElement, 'append').mockImplementation((...nodes) => {
     for (const node of nodes) {
       if (!(node instanceof HTMLIFrameElement)) continue
-      // Exercise opaque iframe messages and real transferred ports with a small echo broker.
-      node.removeAttribute('src')
-      node.srcdoc = `<script>
-        const message = ${JSON.stringify(PLUGIN_SANDBOX_MESSAGE)}
-        const version = ${PLUGIN_SANDBOX_PROTOCOL_VERSION}
-        window.addEventListener('message', (event) => {
-          if (event.source !== parent || event.data?.type !== message.connect) return
-          const [port] = event.ports
-          port.onmessage = ({ data }) => {
-            port.postMessage({ type: message.response, id: data.id, payload: data.payload })
-          }
-          port.start()
-          port.postMessage({ type: message.connected, version })
-        })
-        parent.postMessage({ type: message.ready, version }, '*')
-      </script>`
+      frames.push(node)
+      node.srcdoc = srcdoc
     }
     append(...nodes)
   })
   const client = new PluginSandboxClient(
     'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/plugin-sandbox.html'
   )
+  return { client, frames }
+}
+
+it.each(['remove', 'reload'])(
+  'drops a lost sandbox on %s without waiting for a request timeout',
+  async (action) => {
+    const { client, frames } = createSandboxClient()
+    const request = (value: string) => client.request(PLUGIN_SANDBOX_WORKER.codegen, value)
+    try {
+      await expect(request('initial')).resolves.toBe('initial')
+      const frame = frames[0]!
+      const pending = request('pending').catch((error: unknown) => error)
+      // A second round trip guarantees the pending request has been dispatched.
+      await expect(request('second')).resolves.toBe('second')
+      if (action === 'remove') frame.remove()
+      else frame.srcdoc = '<title>New sandbox document</title>'
+
+      await expect(pending).resolves.toMatchObject({ message: 'Plugin sandbox was disconnected.' })
+      await expect(request('replacement')).resolves.toBe('replacement')
+      expect(frames).toHaveLength(2)
+    } finally {
+      client.dispose()
+    }
+  }
+)
+
+it('reconnects when a new request immediately follows frame removal', async () => {
+  const { client, frames } = createSandboxClient()
+  try {
+    await client.request(PLUGIN_SANDBOX_WORKER.codegen, 'initial')
+    frames[0]!.remove()
+    await expect(client.request(PLUGIN_SANDBOX_WORKER.codegen, 'next')).resolves.toBe('next')
+    expect(frames).toHaveLength(2)
+  } finally {
+    client.dispose()
+  }
+})
+
+it('rejects a request interrupted after connection and preserves its replacement connection', async () => {
+  const { client } = createSandboxClient()
   let interrupted: Promise<unknown> | undefined
   try {
     await expect(client.request(PLUGIN_SANDBOX_WORKER.codegen, 'initial')).resolves.toBe('initial')
@@ -63,14 +107,28 @@ it('rejects a request interrupted after connection and preserves its replacement
   }
 })
 
+it('disconnects an unanswered handshake when its iframe is removed', async () => {
+  const { client, frames } = createSandboxClient('')
+  try {
+    const first = client.request(PLUGIN_SANDBOX_WORKER.codegen, {})
+    const second = client.request(PLUGIN_SANDBOX_WORKER.codegen, {})
+    expect(frames).toHaveLength(1)
+    frames[0]!.remove()
+    const results = await Promise.allSettled([first, second])
+    for (const result of results) {
+      expect(result).toMatchObject({
+        status: 'rejected',
+        reason: { message: 'Plugin sandbox was disconnected.' }
+      })
+    }
+  } finally {
+    client.dispose()
+  }
+})
+
 it('rejects connecting requests and clears the handshake when the client is disposed', async () => {
   vi.useFakeTimers()
-  // Keep the native iframe unmounted to represent an unanswered sandbox load.
-  vi.spyOn(document.documentElement, 'append').mockImplementation(() => {})
-  const createElement = vi.spyOn(document, 'createElement')
-  const client = new PluginSandboxClient(
-    'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/plugin-sandbox.html'
-  )
+  const { client, frames } = createSandboxClient('')
   let failure: unknown
   const pending = client.request(PLUGIN_SANDBOX_WORKER.codegen, {}).catch((error: unknown) => {
     failure = error
@@ -91,7 +149,7 @@ it('rejects connecting requests and clears the handshake when the client is disp
         retryFailures.push(error)
       })
     )
-    expect(createElement.mock.calls.filter(([tag]) => tag === 'iframe')).toHaveLength(2)
+    expect(frames).toHaveLength(2)
     client.dispose()
     await vi.advanceTimersByTimeAsync(0)
     expect(retryFailures).toEqual([
