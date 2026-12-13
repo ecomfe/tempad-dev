@@ -130,7 +130,9 @@ function batchMode(modified: boolean) {
 }
 
 const batchAction = computed(() =>
-  hasContent.value ? batchMode(submitModifierPressed.value) : null
+  hasContent.value && batchMode(submitModifierPressed.value) === 'steer'
+    ? 'Steer now'
+    : 'Queue comments'
 )
 const editorAction = computed(() =>
   submitModifierPressed.value && hasEditorContent.value ? 'Save & Queue' : 'Save comment'
@@ -342,9 +344,9 @@ bindCanvas(canvas)
             />
             <IconButton
               class="tp-feedback-submit tp-feedback-send"
-              :title="batchAction === 'steer' ? 'Steer now' : 'Queue comments'"
+              :title="batchAction"
               :aria-busy="!!submitting || deliveryPending || loading"
-              :disabled="!batchAction || !!queuedFeedbackId"
+              :disabled="!hasContent || !!queuedFeedbackId"
               @click="submitBatch"
               ><ArrowUp
             /></IconButton>

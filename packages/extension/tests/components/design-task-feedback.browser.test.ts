@@ -1751,10 +1751,9 @@ describe('element feedback drafts', () => {
       await userEvent.keyboard(`{${key}>}`)
       await expect.element(page.getByRole('button', { name: 'Steer now' })).toBeEnabled()
       f.task.value = { ...f.task.value, capabilities: queueOnly }
-      await expect.element(page.getByRole('button', { name: 'Queue comments' })).toBeDisabled()
-      await userEvent.keyboard(`{Enter}{/${key}}`)
+      await userEvent.keyboard('{Enter}')
       expect(input.value).toBe('Keep this draft')
-      expect(send.disabled).toBe(false)
+      expect(send.getAttribute('aria-label')).toBe('Queue comments')
       send.dispatchEvent(
         new MouseEvent('click', {
           bubbles: true,
@@ -1765,7 +1764,9 @@ describe('element feedback drafts', () => {
       await nextTick()
       expect(input.disabled).toBe(false)
       expect(f.send).not.toHaveBeenCalled()
-      await userEvent.keyboard('{Enter}')
+      // A native shortcut can omit the modifier keyup. Trust the next click itself.
+      send.click()
+      await userEvent.keyboard(`{/${key}}`)
       await expect.poll(() => f.send.mock.calls.length).toBe(1)
       expect(f.send.mock.calls[0]![0]).toMatchObject({ mode: 'queue', comment: 'Keep this draft' })
     }
