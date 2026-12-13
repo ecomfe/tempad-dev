@@ -1193,6 +1193,17 @@ describe('design task status and canvas overlay', () => {
     f.anchor.value = f.node as unknown as SceneNode
     await nextTick()
     const svg = document.querySelector<SVGSVGElement>('.tp-design-logo')!
+    const brandIcon = await (await fetch('/icon.svg')).text()
+    const original = new DOMParser().parseFromString(brandIcon, 'image/svg+xml').documentElement
+    const geometry = (svg: Element) => ({
+      viewBox: svg.getAttribute('viewBox'),
+      group: svg.querySelector('g')?.getAttribute('transform'),
+      planes: [...svg.querySelectorAll('path')].map((path) => [
+        path.getAttribute('d'),
+        path.getAttribute('transform')
+      ])
+    })
+    expect(geometry(svg)).toEqual(geometry(original))
     const paths = [...svg.querySelectorAll<SVGPathElement>('.tp-logo-plane')]
     const animations = paths.map((path) => path.getAnimations()[0]!)
     expect(animations).toHaveLength(2)
@@ -1239,8 +1250,6 @@ describe('design task status and canvas overlay', () => {
     const thin = await pixelsAt(1000)
     expect(thick).toBeGreaterThan(thin * 1.35)
     expect(thin).toBeGreaterThan(0)
-    expect(paths[0]!.getAttribute('transform')).toBe('translate(-10 0)')
-    expect(paths[1]!.getAttribute('transform')).toBe('translate(10 0) rotate(180 256 320)')
     f.task.value = { ...f.initial, status: 'stopping' }
     await nextTick()
     expect(paths[0]!.getAnimations()).toHaveLength(1)

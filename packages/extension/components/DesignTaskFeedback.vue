@@ -8,7 +8,7 @@ import ArrowUp from '@/components/icons/ArrowUp.vue'
 import Check from '@/components/icons/Check.vue'
 import Comment from '@/components/icons/Comment.vue'
 import Spinner from '@/components/icons/Spinner.vue'
-import TemPadLogo from '@/components/icons/TemPadLogo.vue'
+import TemPadMark from '@/components/icons/TemPadMark.vue'
 import Times from '@/components/icons/Times.vue'
 import { useFeedbackCanvas } from '@/composables/feedback-canvas'
 import {
@@ -269,7 +269,7 @@ bindCanvas(canvas)
           data-tooltip-type="text"
           @click.stop="openEditor(marker)"
         >
-          <TemPadLogo v-if="marker.number === null" outline aria-hidden="true" /><span v-else>{{
+          <TemPadMark v-if="marker.number === null" aria-hidden="true" /><span v-else>{{
             marker.number
           }}</span>
         </button>

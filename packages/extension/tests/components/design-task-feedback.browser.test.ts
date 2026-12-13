@@ -549,23 +549,15 @@ describe('element feedback drafts', () => {
     expect(getComputedStyle(add).backgroundColor).toBe('rgba(0, 0, 0, 0)')
     expect(getComputedStyle(add).boxShadow).toBe('none')
     expect(getComputedStyle(add).color).toBe('rgb(0, 123, 229)')
-    const brandIcon = await (await fetch('/icon.svg')).text()
-    const original = new DOMParser().parseFromString(brandIcon, 'image/svg+xml').documentElement
-    const geometry = (svg: Element) => ({
-      viewBox: svg.getAttribute('viewBox'),
-      group: svg.querySelector('g')?.getAttribute('transform'),
-      planes: [...svg.querySelectorAll('path')].map((path) => [
-        path.getAttribute('d'),
-        path.getAttribute('transform')
-      ])
-    })
-    expect(geometry(icon)).toEqual(geometry(original))
+    expect(icon.querySelectorAll('path')).toHaveLength(2)
     expect(icon.getBoundingClientRect()).toMatchObject({ width: 14, height: 14 })
     for (const path of icon.querySelectorAll('path')) {
       const style = getComputedStyle(path)
       expect(style.fill).toBe('none')
       expect(style.stroke).toBe('rgb(0, 123, 229)')
-      expect(style.clipPath).toContain(style.d)
+      expect(style.strokeWidth).toBe('1px')
+      expect(style.strokeLinejoin).toBe('round')
+      expect(path.getAnimations()).toHaveLength(0)
       const { a, b, c, d } = path.getScreenCTM()!
       expect(Math.hypot(a, b)).toBeCloseTo(Math.hypot(c, d), 8)
     }
@@ -624,9 +616,9 @@ describe('element feedback drafts', () => {
     const ctx = pixels.getContext('2d')!
     ctx.drawImage(image, 0, 0)
     const ink = (x: number) =>
-      ctx.getImageData((x / 512) * pixels.width, pixels.height / 2, 1, 1).data[0]! < 128
+      ctx.getImageData((x / width) * pixels.width, pixels.height / 2, 1, 1).data[0]! < 128
     // Sample both strokes, the hollow parts, the gap and the outside of the mark.
-    expect([74, 104, 142, 178, 256, 334, 370, 408, 438].map(ink)).toEqual([
+    expect([0.5, 1.5, 3, 4.6, 7, 9.4, 11, 12.5, 13.5].map(ink)).toEqual([
       false,
       true,
       false,

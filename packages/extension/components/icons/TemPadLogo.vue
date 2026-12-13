@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onScopeDispose, shallowRef, watch } from 'vue'
 
-const props = defineProps<{ loading?: boolean; outline?: boolean }>()
+const props = defineProps<{ loading?: boolean }>()
 const svg = shallowRef<SVGSVGElement | null>(null)
 const phase = shallowRef<'idle' | 'loading' | 'finishing' | 'restoring'>(
   props.loading ? 'loading' : 'idle'
@@ -93,7 +93,6 @@ const motion = {
   <svg
     ref="svg"
     :class="{
-      'tp-logo-outline': outline,
       'tp-logo-loading': phase === 'loading' || phase === 'finishing',
       'tp-logo-restoring': phase === 'restoring'
     }"
@@ -123,13 +122,6 @@ const motion = {
 </template>
 
 <style scoped>
-/* The path uses viewBox coordinates. A fill-box origin would cut off both outer edges. */
-.tp-logo-outline .tp-logo-plane {
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 72;
-  clip-path: var(--tp-logo-rest) view-box;
-}
 .tp-logo-loading .tp-logo-plane {
   animation: tp-logo-overlap 2s cubic-bezier(0.45, 0, 0.2, 1) infinite;
 }
