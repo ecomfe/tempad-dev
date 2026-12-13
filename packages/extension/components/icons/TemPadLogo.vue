@@ -123,12 +123,12 @@ const motion = {
 </template>
 
 <style scoped>
-/* Keep the stroke inside the original silhouette so the two planes stay separate. */
+/* The path uses viewBox coordinates. A fill-box origin would cut off both outer edges. */
 .tp-logo-outline .tp-logo-plane {
   fill: none;
   stroke: currentColor;
   stroke-width: 72;
-  clip-path: var(--tp-logo-rest);
+  clip-path: var(--tp-logo-rest) view-box;
 }
 .tp-logo-loading .tp-logo-plane {
   animation: tp-logo-overlap 2s cubic-bezier(0.45, 0, 0.2, 1) infinite;

@@ -565,7 +565,7 @@ describe('element feedback drafts', () => {
       const style = getComputedStyle(path)
       expect(style.fill).toBe('none')
       expect(style.stroke).toBe('rgb(13, 153, 255)')
-      expect(style.clipPath).toBe(style.d)
+      expect(style.clipPath).toContain(style.d)
       const { a, b, c, d } = path.getScreenCTM()!
       expect(Math.hypot(a, b)).toBeCloseTo(Math.hypot(c, d), 8)
     }
@@ -601,6 +601,42 @@ describe('element feedback drafts', () => {
     const editor = document.querySelector<HTMLElement>('.tp-feedback-editor')!
     expect(getComputedStyle(editor).boxShadow).toBe('rgba(0, 0, 0, 0.2) 0px 2px 6px 0px')
     expect(nativeDown).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps both outer edges and the open centers of the rendered TemPad planes', async () => {
+    const f = fixture()
+    f.pageA.selection = [f.nodes[0]]
+    const entry = page.getByRole('button', { name: 'Add comment to Heading' })
+    await expect.element(entry).toBeVisible()
+    const icon = entry.element().querySelector('svg')!
+    await page.elementLocator(f.canvas).hover({ position: { x: 32, y: 32 } })
+    const { x, y, width, height } = icon.getBoundingClientRect()
+    const { data } = await cdp().send('Page.captureScreenshot', {
+      format: 'png',
+      clip: { x, y, width, height, scale: 10 }
+    })
+    const image = new Image()
+    image.src = 'data:image/png;base64,' + data
+    await image.decode()
+    const pixels = document.createElement('canvas')
+    pixels.width = image.width
+    pixels.height = image.height
+    const ctx = pixels.getContext('2d')!
+    ctx.drawImage(image, 0, 0)
+    const ink = (x: number) =>
+      ctx.getImageData((x / 512) * pixels.width, pixels.height / 2, 1, 1).data[0]! < 128
+    // Sample both strokes, the hollow parts, the gap and the outside of the mark.
+    expect([74, 104, 142, 178, 256, 334, 370, 408, 438].map(ink)).toEqual([
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      false
+    ])
   })
 
   it('keeps markers below native tooltips and does not capture clicks through them', async () => {
