@@ -446,9 +446,9 @@ element comments only; a general comment has no marker and can be sent alone.
   Command/Ctrl+Enter or Command/Ctrl+click saves the current edit, then queues the whole batch,
   including saved element comments and general guidance. A failed save prevents submission.
 - In the general composer, Enter or click queues the whole batch. Command/Ctrl+Enter or
-  Command/Ctrl+click requests Steer for the same batch. Empty general guidance can submit saved
-  element comments; an empty batch cannot submit. These choices do not depend on observed agent
-  activity or cached capabilities.
+  Command/Ctrl+click requests Steer only when the task reports support. Otherwise the shortcut
+  leaves drafts untouched. Normal Queue remains available across capability changes.
+  A batch can contain just saved element comments. Empty batches cannot submit.
 - Submit buttons keep their icon-only presentation. Tooltips identify Save comment / Save & Queue
   in the element editor and Queue comments / Steer now in the general composer, updating while
   Command/Ctrl is held. The actual input event determines the action. Shift+Enter inserts a

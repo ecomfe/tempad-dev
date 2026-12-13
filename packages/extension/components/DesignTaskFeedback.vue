@@ -124,8 +124,13 @@ useEventListener(
 useEventListener(window, 'blur', () => {
   submitModifierPressed.value = false
 })
-const batchMode = computed(() =>
-  submitModifierPressed.value && hasContent.value ? 'steer' : 'queue'
+function batchMode(modified: boolean) {
+  if (!modified) return 'queue'
+  return props.task.capabilities?.steer ? 'steer' : null
+}
+
+const batchAction = computed(() =>
+  hasContent.value ? batchMode(submitModifierPressed.value) : null
 )
 const editorAction = computed(() =>
   submitModifierPressed.value && hasEditorContent.value ? 'Save & Queue' : 'Save comment'
@@ -165,8 +170,9 @@ function submitEditor(event?: KeyboardEvent | MouseEvent): Promise<void> {
   return saveEditor(!!(event?.metaKey || event?.ctrlKey))
 }
 
-function submitBatch(event: KeyboardEvent | MouseEvent): Promise<void> {
-  return sendBatch(event.metaKey || event.ctrlKey ? 'steer' : 'queue')
+function submitBatch(event: KeyboardEvent | MouseEvent) {
+  const mode = batchMode(event.metaKey || event.ctrlKey)
+  if (mode) return sendBatch(mode)
 }
 
 function submitOnEnter(event: KeyboardEvent, submit: (event: KeyboardEvent) => unknown): void {
@@ -336,9 +342,9 @@ bindCanvas(canvas)
             />
             <IconButton
               class="tp-feedback-submit tp-feedback-send"
-              :title="batchMode === 'steer' ? 'Steer now' : 'Queue comments'"
+              :title="batchAction === 'steer' ? 'Steer now' : 'Queue comments'"
               :aria-busy="!!submitting || deliveryPending || loading"
-              :disabled="!hasContent || !!queuedFeedbackId"
+              :disabled="!batchAction || !!queuedFeedbackId"
               @click="submitBatch"
               ><ArrowUp
             /></IconButton>

@@ -1747,6 +1747,38 @@ describe('element feedback drafts', () => {
     }
   )
 
+  it.each(['Meta', 'Control'])(
+    'keeps the batch unsent on unsupported %s submissions',
+    async (key) => {
+      const f = fixture()
+      await writeComment('Keep this draft')
+      const input = document.querySelector<HTMLTextAreaElement>('#tp-feedback-comment')!
+      input.focus()
+      const send = document.querySelector<HTMLButtonElement>('.tp-feedback-send')!
+      const queueOnly = { interrupt: false, queue: true, steer: false, continue: false }
+      await userEvent.keyboard(`{${key}>}`)
+      await expect.element(page.getByRole('button', { name: 'Steer now' })).toBeEnabled()
+      f.task.value = { ...f.task.value, capabilities: queueOnly }
+      await expect.element(page.getByRole('button', { name: 'Queue comments' })).toBeDisabled()
+      await userEvent.keyboard(`{Enter}{/${key}}`)
+      expect(input.value).toBe('Keep this draft')
+      expect(send.disabled).toBe(false)
+      send.dispatchEvent(
+        new MouseEvent('click', {
+          bubbles: true,
+          metaKey: key === 'Meta',
+          ctrlKey: key === 'Control'
+        })
+      )
+      await nextTick()
+      expect(input.disabled).toBe(false)
+      expect(f.send).not.toHaveBeenCalled()
+      await userEvent.keyboard('{Enter}')
+      await expect.poll(() => f.send.mock.calls.length).toBe(1)
+      expect(f.send.mock.calls[0]![0]).toMatchObject({ mode: 'queue', comment: 'Keep this draft' })
+    }
+  )
+
   it('queues an inline edit despite stale capabilities and allows a general-composer Steer after failure', async () => {
     const f = fixture()
     f.task.value = {
@@ -2144,6 +2176,8 @@ describe('element feedback drafts', () => {
       ).focus()
       f.send.mockRejectedValueOnce(new Error('Sending is unavailable.'))
       await userEvent.keyboard('{Meta>}{Enter}{/Meta}')
+      expect(f.send).not.toHaveBeenCalled()
+      await page.getByRole('button', { name: 'Queue comments' }).click()
       await expect.poll(() => f.api.notify.mock.calls).toEqual([['Sending is unavailable.']])
       expect(copied).not.toHaveBeenCalled()
       expect(f.send).toHaveBeenCalledOnce()
