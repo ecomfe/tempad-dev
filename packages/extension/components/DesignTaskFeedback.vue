@@ -22,7 +22,7 @@ import { getContainingPage } from '@/mcp/local-resources'
 
 const props = defineProps<
   FeedbackStateOptions & {
-    reviewAnchors?: ReadonlyMap<string, string | null>
+    reviewAnchors: ReadonlyMap<string, string | null>
   }
 >()
 const { show: showError } = useToast()

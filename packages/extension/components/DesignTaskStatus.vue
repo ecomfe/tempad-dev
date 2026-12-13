@@ -143,6 +143,11 @@ watch(
 const active = computed(() => props.task?.status === 'active' || props.task?.status === 'stopping')
 const local = computed(() => props.restored || props.task?.target.sessionId === props.sessionId)
 const taskAnchor = computed(() => props.anchor ?? retainedAnchor.value)
+const commentAnchors = computed(() => {
+  if (props.reviewAnchors) return props.reviewAnchors
+  const anchor = taskAnchor.value
+  return new Map(anchor && !anchor.removed && props.task ? [[anchor.id, props.task.taskId]] : [])
+})
 const hasAnchor = shallowRef(false)
 const visible = computed(
   () =>
@@ -505,7 +510,7 @@ onScopeDispose(() => {
             v-if="!exitPhase && feedbackSupported"
             ref="feedbackComponent"
             :canvas-enabled="visible && hasAnchor"
-            :review-anchors="reviewAnchors"
+            :review-anchors="commentAnchors"
             :task="task"
             :session-id="sessionId"
             :restored="restored"

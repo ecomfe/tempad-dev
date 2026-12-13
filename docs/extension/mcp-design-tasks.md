@@ -433,9 +433,10 @@ nodes are replaced. Editors constrain/flip within the canvas and keep their exac
 when selection changes. Feedback failures cannot fail a canvas transaction. Motion respects
 reduced-motion preferences, and the scheduler stops when its last observer leaves.
 
-During an open anchored review, entering a selected element reveals its comment entry.
-If exactly one review anchor contains the selection, only that review offers a new
-element comment. Shared or unmatched selections keep their existing behavior.
+An element comment belongs to the one open review whose anchor is the selected node
+or its ancestor. Outside that region, or when multiple reviews contain the selection,
+there is no new element entry. This applies to single reviews too. Moving the selection
+does not retarget saved drafts or disable general comments on the review bar.
 Saved comments become numbered markers in saved order. Editing hides only that marker;
 closing restores it. Delete renumbers remaining comments. The status count includes saved
 element comments only; a general comment has no marker and can be sent alone.

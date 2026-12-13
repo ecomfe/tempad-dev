@@ -67,6 +67,15 @@ function fixture(storage = storageFixture(), sessionId = 'tab-a') {
     parent: null,
     selection: [] as unknown[]
   }
+  const region = {
+    id: 'frame-1',
+    type: 'FRAME',
+    name: 'Desktop settings',
+    visible: true,
+    removed: false,
+    absoluteBoundingBox: { x: 40, y: 80, width: 480, height: 240 },
+    parent: pageA
+  }
   const nodes = ['Heading', 'Button', 'Footer'].map((name, index) => ({
     id: `node-${index}`,
     type: 'FRAME',
@@ -74,7 +83,7 @@ function fixture(storage = storageFixture(), sessionId = 'tab-a') {
     visible: true,
     removed: false,
     absoluteBoundingBox: { x: 40 + index * 180, y: 80 + index * 80, width: 120, height: 60 },
-    parent: pageA
+    parent: region as unknown as typeof pageA
   }))
   const api = {
     notify: vi.fn(() => ({ cancel: vi.fn() })),
@@ -113,7 +122,7 @@ function fixture(storage = storageFixture(), sessionId = 'tab-a') {
     client: { kind: 'codex-app', name: 'Codex App', sessionId: 'thread-a' },
     capabilities: { interrupt: true, queue: true, continue: false, steer: true }
   })
-  const anchor = shallowRef<SceneNode | null>(nodes[0] as unknown as SceneNode)
+  const anchor = shallowRef<SceneNode | null>(region as unknown as SceneNode)
   const reviewAnchors = shallowRef<ReadonlyMap<string, string | null>>()
   const host = mount(
     defineComponent(
@@ -153,6 +162,7 @@ function fixture(storage = storageFixture(), sessionId = 'tab-a') {
     task,
     host,
     panel: host.firstElementChild as HTMLElement,
+    region,
     nodes,
     pageA,
     pageB,
@@ -218,6 +228,20 @@ afterEach(() => {
 })
 
 describe('element feedback drafts', () => {
+  it('restricts even a single review to its anchor and descendants', async () => {
+    const f = fixture()
+    const entry = () =>
+      document.querySelector('.tp-feedback-marker-add')?.getAttribute('aria-label')
+    f.pageA.selection = [f.region]
+    await expect.poll(entry).toBe('Add comment to Desktop settings')
+    f.pageA.selection = [f.nodes[0]]
+    await expect.poll(entry).toBe('Add comment to Heading')
+    f.pageA.selection = [{ ...f.nodes[1], parent: f.pageA }]
+    await expect.poll(entry).toBeUndefined()
+    await openBatch()
+    await expect.element(page.getByRole('textbox', { name: 'General comment' })).toBeEnabled()
+  })
+
   it('adds a comment only to the review containing the selection and keeps its saved draft', async () => {
     const f = fixture()
     const peer = {
@@ -244,8 +268,10 @@ describe('element feedback drafts', () => {
       )
     )
     const addButtons = () => document.querySelectorAll('.tp-feedback-marker-add').length
+    f.pageA.selection = [first]
+    await expect.poll(addButtons).toBe(1)
     f.pageA.selection = [outside]
-    await expect.poll(addButtons).toBe(2)
+    await expect.poll(addButtons).toBe(0)
     const child = { ...first, id: 'child', name: 'Title', parent: first }
     f.pageA.selection = [child]
     await expect.poll(addButtons).toBe(1)
@@ -261,7 +287,12 @@ describe('element feedback drafts', () => {
       .toBe(1)
     expect(markers()).toHaveLength(1)
     f.reviewAnchors.value = new Map([[second!.id, null]])
-    await expect.poll(addButtons).toBe(2)
+    await expect.poll(addButtons).toBe(0)
+    f.reviewAnchors.value = anchors
+    await expect.poll(addButtons).toBe(1)
+    f.pageA.selection = [{ ...second, parent: first }]
+    await expect.poll(addButtons).toBe(0)
+    expect(markers()).toHaveLength(1)
   })
 
   it.each(
@@ -1937,14 +1968,14 @@ describe('element feedback drafts', () => {
       .toBe('Review comments')
     for (const status of ['paused', 'completed', 'active'] as const) {
       f.task.value = { ...f.task.value, status }
-      if (status === 'active') f.nodes[0]!.removed = true
+      if (status === 'active') f.region.removed = true
       if (status === 'active')
         await expect.poll(() => document.querySelector('.tp-feedback-toggle')).toBeNull()
       else expect(f.api.notify).not.toHaveBeenCalled()
       expect(f.panel.querySelector('[role="alert"]')).toBeNull()
       expect(f.panel.textContent).not.toContain('Storage unavailable')
     }
-    f.nodes[0]!.removed = false
+    f.region.removed = false
     expect(f.api.notify).not.toHaveBeenCalled()
     expect(f.panel.querySelector('[role="alert"]')).toBeNull()
   })
@@ -2441,12 +2472,6 @@ describe('element feedback drafts', () => {
   it('reviews and sends the whole batch from the canvas toolbar with saved semantic context', async () => {
     const f = fixture()
     f.nodes[0]!.type = 'TEXT'
-    f.nodes[0]!.parent = {
-      id: 'frame-1',
-      type: 'FRAME',
-      name: 'Desktop settings',
-      parent: f.pageA
-    } as unknown as typeof f.pageA
     await save(f, 0, 'Make this heading clearer')
     expect(f.panel.querySelectorAll('button')).toHaveLength(1)
     expect(f.panel.querySelector('.tp-feedback-toggle')).toBeNull()
@@ -2996,6 +3021,7 @@ describe('element feedback drafts', () => {
     const f = fixture()
     await save(f, 0, 'First page note')
     f.nodes[1]!.parent = f.pageB
+    f.anchor.value = f.nodes[1] as unknown as SceneNode
     await save(f, 1, 'Second page note')
     await expect.poll(() => markers().map((marker) => marker.textContent)).toEqual(['2'])
     const storage = f.storage

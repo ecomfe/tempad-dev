@@ -24,7 +24,7 @@ type Marker = {
 type FeedbackCanvasState = {
   enabled: boolean
   taskId: string
-  reviewAnchors?: ReadonlyMap<string, string | null>
+  reviewAnchors: ReadonlyMap<string, string | null>
   fileKey?: string
   canDraft: boolean
   canAdd: boolean
@@ -109,13 +109,12 @@ export function useFeedbackCanvas(
     function project(node: SceneNode) {
       try {
         if (node.removed) return null
-        const anchors = node === selected && state.reviewAnchors
         let current: BaseNode | null = node
         while (current && current.type !== 'PAGE') {
           if ('visible' in current && !current.visible) return null
-          if (anchors) {
+          if (node === selected) {
             // A shared anchor or multiple enclosing reviews leave the choice unresolved.
-            const owner = anchors.get(current.id)
+            const owner = state.reviewAnchors.get(current.id)
             if (owner !== undefined) selectionOwner = selectionOwner === undefined ? owner : null
           }
           current = current.parent
@@ -224,7 +223,7 @@ export function useFeedbackCanvas(
       selected &&
       selectionRect &&
       selected.id !== suppressedNode &&
-      (!selectionOwner || selectionOwner === state.taskId) &&
+      selectionOwner === state.taskId &&
       !state.drafts.some((draft) => draft.item.nodeId === selected.id)
     )
       add(selected, null)
