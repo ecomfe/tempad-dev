@@ -238,6 +238,12 @@ function sanitizeNumber(value: unknown): number {
   return Math.round(value * STRUCTURE_COORD_PRECISION) / STRUCTURE_COORD_PRECISION
 }
 
+// The CLI encodes JSON as text inside a second JSON envelope. The outer
+// quotes also cover the comma between array entries.
+function entryBytes(value: string | StructureNode): number {
+  return utf8Bytes(JSON.stringify(JSON.stringify(value)))
+}
+
 function resultBytes(payload: GetStructureResult): number {
   return measureToolResultBudgetBytes(buildGetStructureToolResult(payload))
 }
@@ -266,9 +272,9 @@ function fitStructureResult(
   let previewBudget = MCP_NODE_READ_BUDGET_BYTES
   for (let i = 0; i < following.length && preview.length < STRUCTURE_NODE_LIMIT_STEPS[0]; i++) {
     const node = following[i]!
+    const idBytes = entryBytes(node.id)
     if (i > 0) {
-      // The CLI embeds the ID array as JSON text inside its own JSON envelope.
-      remainingBytes -= utf8Bytes(JSON.stringify(JSON.stringify(node.id)))
+      remainingBytes -= idBytes
       if (remainingBytes < 0) break
       nodeIds.push(node.id)
     }
@@ -279,7 +285,7 @@ function fitStructureResult(
       native ? describeNativeProperties(node) : undefined
     )
     preview.push(child)
-    previewBudget -= JSON.stringify(child).length + child.id.length
+    previewBudget -= entryBytes(child) + idBytes
     if (previewBudget <= 0) break
   }
   // Check the full envelope including room for the next continuation.

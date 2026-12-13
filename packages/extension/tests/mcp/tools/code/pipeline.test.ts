@@ -98,6 +98,8 @@ describe('get_code bounded tree recovery', () => {
         ).toBeLessThanOrEqual(MCP_NODE_READ_BUDGET_BYTES)
         expect(result.remainingNodeIds).toBeUndefined()
         if (!result.nextChildPage) break
+        // Long multibyte labels used to alternate packed pages with almost empty ones.
+        if (stripe && page > 0) expect(result.roots.length - 1).toBeGreaterThan(100)
         const { nodeIds, options } = GetStructureParametersSchema.parse(result.nextChildPage)
         expect(options).toEqual({ depth: 0, native: true })
         expect(nodeIds![0]).toBe(parent.id)
