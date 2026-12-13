@@ -717,7 +717,7 @@ html.dark .site-skill-dialog-sidebar {
 
   .site-skill-dialog-body,
   .site-skill-dialog-body.has-sidebar {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto auto minmax(0, 1fr);
     grid-template-areas:
       'files'

@@ -29,7 +29,7 @@ function waitForScrollEnd(target: HTMLElement): Promise<void> {
   )
 }
 
-it.each([1280, 768, 390])(
+it.each([1280, 768, 390, 320])(
   'keeps file selection, scrollbars, anchors, and history working at %ipx',
   async (width) => {
     await page.viewport(width, 900)
@@ -157,6 +157,11 @@ it.each([1280, 768, 390])(
     await expect
       .poll(() => element('.site-reader-select-value').textContent)
       .toBe('references/visual-composition.md')
+    if (width <= 900) {
+      const close = page.getByRole('button', { name: 'Close skill preview' })
+      await expect.element(close).toBeInViewport({ ratio: 1 })
+      expect(article.getBoundingClientRect().width).toBe(width)
+    }
     await page.getByRole('button', { name: 'Back to previous file' }).click()
     await expect.poll(() => article.scrollTop).toBe(previousScroll)
 
