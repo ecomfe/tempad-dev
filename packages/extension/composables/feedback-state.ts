@@ -38,7 +38,6 @@ type Editor = { key: string; node: SceneNode } & NonNullable<
 
 type FeedbackCanvasEffects = {
   reset: () => void
-  suppressSelection: () => void
   syncDraftMarkers: () => void
 }
 
@@ -555,7 +554,6 @@ export function useFeedbackState(
       deliveredItems.some((item) => sameFeedbackItem(draft.item, item))
     fadingNodes.value = new Set(drafts.value.filter(submitted).map((draft) => draft.item.nodeId))
     fading.value = true
-    canvas.suppressSelection()
     requestError.value = ''
     clearTimeout(clearTimer)
     clearTimer = setTimeout(() => {

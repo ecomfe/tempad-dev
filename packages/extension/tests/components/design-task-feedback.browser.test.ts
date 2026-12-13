@@ -537,75 +537,53 @@ describe('element feedback drafts', () => {
     expect(await f.store.request({ operation: 'load', scope })).toEqual({ items: [] })
   })
 
-  it('reveals a flat brand add button near the selected frame and leaves the native agent entry clickable', async () => {
+  it('keeps the outline entry immediately left of Agent with and without Ready for dev', async () => {
     const f = fixture()
     f.api.currentPage.selection = [f.nodes[0]!]
-    await expect.poll(() => document.querySelector('.tp-feedback-marker-add')).not.toBeNull()
-    const add = document.querySelector<HTMLButtonElement>('.tp-feedback-marker-add')!
-    expect(getComputedStyle(add).opacity).toBe('0')
-    expect(getComputedStyle(add).pointerEvents).toBe('none')
-
-    // The 2× reference shows a 32px button, 8px below the top, and a 16px gap
-    // beyond the selection outline: 16px size, 4px top, 9px from the node edge in CSS.
-    const native = document.createElement('button')
-    native.textContent = 'Figma agent'
-    Object.assign(native.style, {
-      position: 'fixed',
-      left: '249px',
-      top: '104px',
-      width: '16px',
-      height: '16px'
-    })
-    f.canvas.parentElement!.append(native)
-    const nativeClick = vi.fn()
-    native.addEventListener('click', nativeClick)
-    f.canvas.dispatchEvent(
-      new PointerEvent('pointermove', { bubbles: true, clientX: 200, clientY: 120 })
-    )
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('1')
+    const entry = page.getByRole('button', { name: 'Add comment to Heading' })
+    await expect.element(entry).toBeVisible()
+    const add = entry.element()
+    const icon = add.querySelector('svg')!
+    expect(getComputedStyle(add).opacity).toBe('1')
+    expect(getComputedStyle(add).pointerEvents).toBe('auto')
     expect(getComputedStyle(add).backgroundColor).toBe('rgba(0, 0, 0, 0)')
     expect(getComputedStyle(add).boxShadow).toBe('none')
     expect(getComputedStyle(add).color).toBe('rgb(13, 153, 255)')
-    expect(add.getBoundingClientRect()).toMatchObject({ width: 16, height: 16 })
-    expect(add.querySelector('svg')!.getBoundingClientRect()).toMatchObject({
-      width: 12,
-      height: 12
-    })
-    const commentBounds = add.getBoundingClientRect()
-    const nativeBounds = native.getBoundingClientRect()
-    expect(commentBounds).toMatchObject({ left: 249, top: 128 })
-    expect(commentBounds.left).toBe(nativeBounds.left)
-    expect(commentBounds.top - nativeBounds.bottom).toBe(8)
-    // Leave the frame's dimension row clear, including its bottom-right resize handle.
-    expect(document.elementFromPoint(180, 176)).toBe(f.canvas)
-    expect(document.elementFromPoint(240, 160)).toBe(f.canvas)
-    expect(getComputedStyle(add.querySelector('svg')!).fill).toBe('none')
-    expect(getComputedStyle(add.querySelector('path')!).strokeWidth).toBe('1.6px')
-    expect(getComputedStyle(add).borderTopLeftRadius).toBe('8px')
-    expect(document.elementFromPoint(256, 116)).toBe(native)
-    await page.getByRole('button', { name: 'Figma agent', exact: true }).click()
-    expect(nativeClick).toHaveBeenCalledOnce()
-    await page.elementLocator(f.canvas).hover({ position: { x: 120, y: 100 } })
-    const nativeLeave = vi.fn()
+    expect(icon.getBoundingClientRect()).toMatchObject({ width: 12, height: 12 })
+    expect(getComputedStyle(icon).fill).toBe('none')
+    expect(getComputedStyle(icon.querySelector('path')!).stroke).toBe('rgb(13, 153, 255)')
+    // Figma paints the row on the canvas. The native action centers are 18px apart.
+    const bounds = () => add.getBoundingClientRect()
+    expect(bounds()).toMatchObject({ left: 208, top: 78, width: 16, height: 16 })
+    const nativeClick = vi.fn()
     const nativeDown = vi.fn()
-    f.canvas.addEventListener('pointerleave', nativeLeave)
+    f.canvas.addEventListener('click', nativeClick)
     f.canvas.addEventListener('pointerdown', nativeDown)
-    await page.getByRole('button', { name: 'Add comment to Heading', exact: true }).hover()
+    const hit = (x: number) => document.elementFromPoint(x, 86)
+    expect(hit(234)).toBe(f.canvas)
+    const toggle = document.createElement('input')
+    toggle.type = 'checkbox'
+    toggle.dataset.tooltip = 'toggle-ready-for-dev-status'
+    f.canvas.parentElement!.append(toggle)
+    await expect.poll(() => bounds().left).toBe(190)
+    expect(bounds().top).toBe(78)
+    expect(hit(216)).toBe(f.canvas)
+    expect(hit(234)).toBe(f.canvas)
+    expect(document.elementFromPoint(240, 100)).toBe(f.canvas)
+    expect(document.elementFromPoint(240, 160)).toBe(f.canvas)
+    await page.elementLocator(f.canvas).click({ position: { x: 136, y: 66 } })
+    await page.elementLocator(f.canvas).click({ position: { x: 154, y: 66 } })
+    expect(nativeClick).toHaveBeenCalledTimes(2)
+    toggle.remove()
+    await expect.poll(() => bounds().left).toBe(208)
+    await entry.hover()
     await expect.poll(() => getComputedStyle(add).backgroundColor).toBe('rgb(13, 153, 255)')
-    expect(getComputedStyle(add).pointerEvents).toBe('auto')
-    expect(add.contains(document.elementFromPoint(257, 136))).toBe(true)
-    expect(nativeLeave).toHaveBeenCalledOnce()
-    expect(getComputedStyle(add).color).toBe('rgb(13, 153, 255)')
-    expect(getComputedStyle(add.querySelector('path')!).stroke).toBe('rgb(13, 153, 255)')
-    expect(getComputedStyle(add.querySelector('path')!).fill).toBe('rgb(255, 255, 255)')
-    const innerStroke = add.querySelectorAll('path')[1]!
-    expect(getComputedStyle(innerStroke).stroke).toBe('rgb(255, 255, 255)')
-    expect(innerStroke.getAttribute('clip-path')).toBe(`url(#${add.querySelector('clipPath')!.id})`)
-    expect(getComputedStyle(add).getPropertyValue('corner-shape')).toBe('superellipse(2)')
-    await page.getByRole('button', { name: 'Add comment to Heading', exact: true }).click()
+    expect(getComputedStyle(icon.querySelector('path')!).stroke).toBe('rgb(255, 255, 255)')
+    expect(add.contains(hit(216))).toBe(true)
+    await entry.click()
     const editor = document.querySelector<HTMLElement>('.tp-feedback-editor')!
     expect(getComputedStyle(editor).boxShadow).toBe('rgba(0, 0, 0, 0.2) 0px 2px 6px 0px')
-    expect(nativeDown).not.toHaveBeenCalled()
+    expect(nativeDown).toHaveBeenCalledTimes(2)
   })
 
   it('keeps markers below native tooltips and does not capture clicks through them', async () => {
@@ -620,8 +598,8 @@ describe('element feedback drafts', () => {
     tooltip.textContent = 'Figma agent tooltip'
     Object.assign(tooltip.style, {
       position: 'fixed',
-      left: '249px',
-      top: '128px',
+      left: '208px',
+      top: '78px',
       width: '110px',
       height: '28px',
       background: '#222',
@@ -633,7 +611,7 @@ describe('element feedback drafts', () => {
     expect(getComputedStyle(document.querySelector('.tp-feedback-markers')!).zIndex).toBe('0')
     const nativeClick = vi.fn()
     f.canvas.addEventListener('click', nativeClick)
-    await page.elementLocator(f.canvas).click({ position: { x: 177, y: 116 } })
+    await page.elementLocator(f.canvas).click({ position: { x: 136, y: 66 } })
     expect(nativeClick).toHaveBeenCalledOnce()
     expect(document.querySelector('.tp-feedback-editor')).toBeNull()
     tooltip.style.opacity = '0'
@@ -661,8 +639,8 @@ describe('element feedback drafts', () => {
       isPrimary: true,
       pointerId: 1,
       button: 0,
-      clientX: 257,
-      clientY: 136
+      clientX: 216,
+      clientY: 86
     }
     const nativeDown = vi.fn()
     f.canvas.addEventListener('pointerdown', nativeDown)
@@ -763,138 +741,14 @@ describe('element feedback drafts', () => {
     }
   )
 
-  it('reveals only inside the frame, then retains the entry through its expanded hover area', async () => {
-    await page.viewport(900, 700)
+  it('keeps the entry visible after pointer exit and reachable by keyboard', async () => {
     const f = fixture()
     f.api.currentPage.selection = [f.nodes[0]!]
-    await expect.poll(() => document.querySelector('.tp-feedback-marker-add')).not.toBeNull()
-    const add = document.querySelector<HTMLButtonElement>('.tp-feedback-marker-add')!
-    const move = async (clientX: number, clientY: number) => {
-      await page.elementLocator(f.canvas).hover({
-        position: { x: clientX - 80, y: clientY - 20 },
-        force: true
-      })
-      await new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-      )
-    }
-    const entry = add.getBoundingClientRect()
-    await move(entry.x + 10, entry.y + 10)
-    expect(add.classList.contains('tp-feedback-marker-revealed')).toBe(false)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('0')
-    await move(116, 120)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('0')
-    await move(200, 120)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('1')
-    await move(244, 140)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('1')
-    await move(entry.x + 10, entry.y + 10)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('1')
-    await move(entry.right + 12, entry.bottom + 12)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('0')
-    await move(entry.x + 10, entry.y + 10)
-    expect(add.classList.contains('tp-feedback-marker-revealed')).toBe(false)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('0')
-    await move(200, 120)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('1')
-    f.api.currentPage.selection = [f.nodes[1]!]
-    await expect
-      .element(page.getByRole('button', { name: 'Add comment to Button', exact: true }))
-      .toBeInTheDocument()
-    await expect
-      .poll(() => getComputedStyle(document.querySelector('.tp-feedback-marker-add')!).opacity)
-      .toBe('0')
-  })
-
-  it('does not reveal a partly offscreen selection while the pointer is over the side panel', async () => {
-    const f = fixture()
-    f.nodes[0]!.absoluteBoundingBox.x = -60
-    f.api.currentPage.selection = [f.nodes[0]!]
-    await expect.poll(() => document.querySelector('.tp-feedback-marker-add')).not.toBeNull()
-    window.dispatchEvent(new PointerEvent('pointermove', { clientX: 40, clientY: 120 }))
-    await new Promise<void>((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-    )
-    expect(getComputedStyle(document.querySelector('.tp-feedback-marker-add')!).opacity).toBe('0')
-  })
-
-  it('waits 100ms before hiding and cancels the exit when the pointer returns', async () => {
-    let now = 1000
-    vi.spyOn(performance, 'now').mockImplementation(() => now)
-    const f = fixture()
-    f.api.currentPage.selection = [f.nodes[0]!]
-    await expect.poll(() => document.querySelector('.tp-feedback-marker-add')).not.toBeNull()
-    const add = document.querySelector<HTMLButtonElement>('.tp-feedback-marker-add')!
-    const move = async (clientX: number, clientY: number) => {
-      await page.elementLocator(f.canvas).hover({
-        position: { x: clientX - 80, y: clientY - 20 },
-        force: true
-      })
-      await new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-      )
-    }
-    await move(200, 120)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('1')
-    await move(400, 400)
-    now = 1099
-    await move(400, 400)
-    expect(add.classList.contains('tp-feedback-marker-revealed')).toBe(true)
-    expect(getComputedStyle(add).pointerEvents).toBe('auto')
-    // Reentry through the travel corridor cancels the pending exit.
-    await move(244, 140)
-    now = 1200
-    await move(244, 140)
-    expect(add.classList.contains('tp-feedback-marker-revealed')).toBe(true)
-    await move(400, 400)
-    now = 1299
-    await move(400, 400)
-    expect(add.classList.contains('tp-feedback-marker-revealed')).toBe(true)
-    now = 1300
-    await move(400, 400)
-    expect(add.classList.contains('tp-feedback-marker-revealed')).toBe(false)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('0')
-  })
-
-  it('retains a tall selection through the triangular corridor and hides outside its sloping edge', async () => {
-    const f = fixture()
-    f.nodes[0]!.absoluteBoundingBox.height = 360
-    f.api.currentPage.selection = [f.nodes[0]!]
-    await expect.poll(() => document.querySelector('.tp-feedback-marker-add')).not.toBeNull()
-    const add = document.querySelector<HTMLButtonElement>('.tp-feedback-marker-add')!
-    const move = (clientX: number, clientY: number) =>
-      page.elementLocator(f.canvas).hover({
-        position: { x: clientX - 80, y: clientY - 20 },
-        force: true
-      })
-    await move(200, 200)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('1')
-    // Passive travel retention leaves both the selection and gap on the native canvas.
-    expect(document.elementFromPoint(121, 260)).toBe(f.canvas)
-    await move(244, 300)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('1')
-    expect(document.elementFromPoint(244, 300)).toBe(f.canvas)
-    await move(256, 400)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('0')
-    await move(244, 300)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('0')
-    await move(200, 200)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('1')
-    await move(276, 116)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('0')
-  })
-
-  it('keeps the add button reachable by keyboard and hides it when the pointer leaves the frame', async () => {
-    const f = fixture()
-    f.api.currentPage.selection = [f.nodes[0]!]
-    await expect.poll(() => document.querySelector('.tp-feedback-marker-add')).not.toBeNull()
-    const add = document.querySelector<HTMLButtonElement>('.tp-feedback-marker-add')!
-    f.canvas.dispatchEvent(
-      new PointerEvent('pointermove', { bubbles: true, clientX: 200, clientY: 120 })
-    )
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('1')
+    const entry = page.getByRole('button', { name: 'Add comment to Heading' })
+    await expect.element(entry).toBeVisible()
+    const add = entry.element() as HTMLButtonElement
     window.dispatchEvent(new PointerEvent('pointerout', { relatedTarget: null }))
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('0')
+    await expect.poll(() => getComputedStyle(add).opacity).toBe('1')
     await userEvent.keyboard('{Tab}')
     add.focus()
     await expect.poll(() => getComputedStyle(add).opacity).toBe('1')
@@ -909,7 +763,7 @@ describe('element feedback drafts', () => {
     f.api.currentPage.selection = [selected]
     await expect.poll(() => document.querySelector('.tp-feedback-marker-add')).not.toBeNull()
     const rect = document.querySelector('.tp-feedback-marker-add')!.getBoundingClientRect()
-    expect(rect.right).toBe(f.canvas.getBoundingClientRect().right - 8)
+    expect(rect.right).toBe(f.canvas.getBoundingClientRect().right - 16)
     expect(rect.left).toBeGreaterThanOrEqual(f.canvas.getBoundingClientRect().left)
   })
 
@@ -1660,10 +1514,10 @@ describe('element feedback drafts', () => {
     await expect.poll(() => document.querySelector('.tp-feedback-marker-add')).not.toBeNull()
     click('.tp-feedback-marker-add')
     const popup = () => document.querySelector('.tp-feedback-editor')!.getBoundingClientRect()
-    await expect.poll(() => ({ x: popup().x, y: popup().y })).toEqual({ x: 360, y: 128 })
-    node.absoluteBoundingBox.y = 430
+    await expect.poll(() => ({ x: popup().x, y: popup().y })).toEqual({ x: 319, y: 78 })
+    node.absoluteBoundingBox.y = 480
     await expect.poll(() => popup().bottom).toBe(494)
-    expect(popup().left).toBe(360)
+    expect(popup().left).toBe(319)
     await page
       .getByRole('textbox', { name: 'Element comment', exact: true })
       .fill('One\nTwo\nThree')

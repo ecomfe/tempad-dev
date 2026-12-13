@@ -16,7 +16,7 @@ turn ending pauses work; it does not complete the requested design or close its 
 | `packages/extension/components/DesignTaskStatus.vue`   | Task status and anchored controls                                |
 | `packages/extension/components/DesignTaskFeedback.vue` | Comment presentation, focus, and input events                    |
 | `packages/extension/composables/feedback-state.ts`     | Comment edits, persistence, submission, and delivery receipts    |
-| `packages/extension/composables/feedback-canvas.ts`    | Feedback canvas markers, hover, projection, and popover geometry |
+| `packages/extension/composables/feedback-canvas.ts`    | Feedback canvas markers, scope, projection, and popover geometry |
 | `packages/extension/mcp/broker/`                       | Registered page routing and durable drafts/reviews               |
 | `agent-plugin/src/clients/`                            | Authored Claude lifecycle hooks and hook transport               |
 
@@ -422,11 +422,11 @@ changes hide it. No canvas action implicitly changes the user's page, viewport, 
 
 All overlays share one snapshot of canvas, viewport, page, and selection per update.
 Captured interaction events keep animation-frame updates active for 500 ms; otherwise,
-the scheduler polls every 100 ms and pauses while the document is hidden. Tooltip
-membership is cached until relevant DOM changes, while visibility and geometry are
-measured on each update.
+the scheduler polls every 100 ms and pauses while the document is hidden. The overlay caches
+tooltip and Ready for dev controls until relevant DOM changes and measures tooltip
+visibility and geometry on each update.
 Native geometry determines projection; control sizes remain in screen pixels. Transparent
-wrappers and pointer-travel regions are passive. Feedback popovers sit above the main panel;
+wrappers are passive. Feedback popovers sit above the main panel;
 the panel stays above canvas task controls. Markers stay below native floating layers,
 hide under overlapping tooltips, and cannot intercept clicks while occluded. Old lease DOM
 nodes are replaced. Editors constrain/flip within the canvas and keep their exact target
@@ -437,8 +437,9 @@ An element comment belongs to the one open review whose anchor is the selected n
 or its ancestor. Outside that region, or when multiple reviews contain the selection,
 there is no new element entry. This applies to single reviews too. Moving the selection
 does not retarget saved drafts or disable general comments on the review bar.
-Saved comments become numbered markers in saved order. Editing hides only that marker;
-closing restores it. Delete renumbers remaining comments. The status count includes saved
+The outline TemPad entry stays visible to the left of the native Agent action, leaving
+space for Ready for dev when offered. Saved comments become numbered markers in saved order.
+Editing hides only that marker. Closing restores it. Delete renumbers remaining comments. The status count includes saved
 element comments only; a general comment has no marker and can be sent alone.
 
 - In the element editor, Enter or click saves the current comment without sending.

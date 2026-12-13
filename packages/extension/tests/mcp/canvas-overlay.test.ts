@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { canvasHoverContains, observeCanvasOverlay, placeCanvasPopover } from '@/mcp/canvas-overlay'
+import {
+  observeCanvasOverlay,
+  placeCanvasPopover,
+  selectionActionBounds
+} from '@/mcp/canvas-overlay'
 
 const mocks = vi.hoisted(() => ({
   rect: vi.fn(() => ({ left: 10, top: 20, width: 600, height: 500 }))
@@ -283,23 +287,8 @@ describe('canvas popover placement', () => {
   )
 })
 
-describe('passive canvas hover retention', () => {
-  it('includes the edges of a single selection but ignores zero-area targets', () => {
-    const rect = { x: 70, y: 30, width: 24, height: 16 }
-    expect(canvasHoverContains({ x: 94, y: 46 }, [rect])).toBe(true)
-    expect(canvasHoverContains({ x: 94.01, y: 46 }, [rect])).toBe(false)
-    expect(canvasHoverContains({ x: 70, y: 46 }, [{ ...rect, width: 0 }])).toBe(false)
-  })
-
-  it('retains diagonal travel to the lower-right entry without enlarging the region to a rectangle', () => {
-    const areas = [
-      { x: 120, y: 100, width: 120, height: 360 },
-      { x: 245, y: 488, width: 24, height: 24 }
-    ]
-    expect(canvasHoverContains({ x: 244, y: 300 }, areas)).toBe(true)
-    expect(canvasHoverContains({ x: 256, y: 200 }, areas)).toBe(false)
-    expect(canvasHoverContains({ x: 120, y: 100 }, areas)).toBe(true)
-    expect(canvasHoverContains({ x: 257, y: 500 }, areas)).toBe(true)
-    expect(canvasHoverContains({ x: 0, y: 0 }, [])).toBe(false)
-  })
+it('reserves the native action row above the selection in screen pixels', () => {
+  const rect = { x: 30, y: 40, width: 100, height: 60 }
+  expect(selectionActionBounds(rect)).toEqual({ x: 116, y: 18, width: 16, height: 16 })
+  expect(selectionActionBounds(rect, true)).toEqual({ x: 98, y: 18, width: 34, height: 16 })
 })

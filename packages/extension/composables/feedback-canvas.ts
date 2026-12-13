@@ -1,9 +1,8 @@
-import { useEventListener, useResizeObserver } from '@vueuse/core'
+import { useResizeObserver } from '@vueuse/core'
 import { onScopeDispose, shallowRef, watch, type Ref } from 'vue'
 
 import {
   canvasClipStyle,
-  canvasHoverContains,
   canvasRectsOverlap,
   observeCanvasOverlay,
   placeCanvasPopover,
@@ -18,7 +17,6 @@ type Marker = {
   number: number | null
   x: number
   y: number
-  revealed: boolean
   occluded: boolean
 }
 type FeedbackCanvasState = {
@@ -46,26 +44,6 @@ export function useFeedbackCanvas(
   elements: FeedbackCanvasElements,
   onPageChange: () => void
 ) {
-  let suppressedNode: string | null = null
-  let selectedNodeId: string | null = null
-  const hoveredMarker = shallowRef<string | null>(null)
-  let hideAddAt: number | undefined
-  let pointer: { x: number; y: number } | null = null
-  useEventListener(
-    window,
-    'pointermove',
-    (event) => {
-      pointer = { x: event.clientX, y: event.clientY }
-    },
-    { passive: true, capture: true }
-  )
-  useEventListener(window, 'pointerout', (event) => {
-    if (!event.relatedTarget) pointer = null
-  })
-  useEventListener(window, 'blur', () => {
-    pointer = null
-    hoveredMarker.value = null
-  })
   const editorMultiline = shallowRef(false)
   const commentMultiline = shallowRef(false)
   const editorHeight = shallowRef(220)
@@ -90,15 +68,11 @@ export function useFeedbackCanvas(
     if (!state.enabled || !frame || (frame.fileKey && frame.fileKey !== state.fileKey)) {
       projection.value = null
       previousProjection = ''
-      hideAddAt = undefined
-      hoveredMarker.value = null
       return
     }
     const pageKey = `${frame.fileKey}/${frame.pageId}`
     if (previousPage !== pageKey) {
       previousPage = pageKey
-      hoveredMarker.value = null
-      hideAddAt = undefined
       onPageChange()
     }
     editorMultiline.value = (elements.editorInput.value?.offsetHeight ?? 28) > 28
@@ -127,15 +101,12 @@ export function useFeedbackCanvas(
       }
     }
     const selectionRect = selected && project(selected)
-    const nativeControls = selectionActionBounds(selectionRect)
-    if (selected?.id !== selectedNodeId) {
-      suppressedNode = null
-      hoveredMarker.value = null
-      hideAddAt = undefined
-    }
-    selectedNodeId = selected?.id ?? null
+    const nativeControls =
+      selectionRect && selectionActionBounds(selectionRect, frame.hasReadyForDevAction)
     const markers: Marker[] = []
-    function position(rect: ReturnType<typeof project>, allowOffscreen = false) {
+    function position(node: SceneNode, allowOffscreen = false) {
+      const isSelected = node.id === selected?.id
+      const rect = isSelected ? selectionRect : project(node)
       if (
         !rect ||
         (!allowOffscreen &&
@@ -145,18 +116,17 @@ export function useFeedbackCanvas(
             rect.y > canvas.height))
       )
         return null
-      const point = { x: rect.x + rect.width + 9, y: rect.y + 28 }
+      const actions = isSelected && nativeControls ? nativeControls : selectionActionBounds(rect)
+      const point = { x: actions.x - 18, y: actions.y }
       if (allowOffscreen) return point
       const size = 16
       return {
-        // Align below the native 16px Agent entry, with an 8px gap.
         x: Math.max(8, Math.min(point.x, canvas.width - size - 8)),
         y: Math.max(8, Math.min(point.y, canvas.height - size - 8))
       }
     }
     function add(node: SceneNode, number: number | null): void {
-      const rect = node === selected ? selectionRect : project(node)
-      const point = position(rect)
+      const point = position(node)
       if (!point) return
       const size = 16
       // Nested elements can share a corner. Keep their numbered targets independently clickable.
@@ -173,47 +143,13 @@ export function useFeedbackCanvas(
           point.y = Math.max(8, point.y - 32)
         } else return
       }
-      const x = pointer ? pointer.x - canvas.left : null
-      const y = pointer ? pointer.y - canvas.top : null
-      const wasRevealed = projection.value?.markers.some(
-        (marker) => marker.nodeId === node.id && marker.number === null && marker.revealed
-      )
-      // The selected element is a canvas shape; its entry test must use projection.
-      // Retain travel passively so native controls and resize handles keep their hit targets.
-      let revealed =
-        number !== null ||
-        state.editor?.nodeId === node.id ||
-        hoveredMarker.value === node.id ||
-        !!(
-          rect &&
-          x !== null &&
-          y !== null &&
-          x >= 0 &&
-          x <= canvas.width &&
-          y >= 0 &&
-          y <= canvas.height &&
-          canvasHoverContains({ x, y }, [
-            rect,
-            ...(wasRevealed
-              ? [{ x: point.x - 4, y: point.y - 4, width: size + 8, height: size + 8 }]
-              : [])
-          ])
-        )
-      if (number === null) {
-        if (revealed) hideAddAt = undefined
-        else if (wasRevealed) {
-          const now = performance.now()
-          hideAddAt ??= now + 100
-          revealed = now < hideAddAt
-        }
-      }
       const occluded = (frame!.tooltips ?? []).some((tooltip) =>
         canvasRectsOverlap(
           { x: canvas.left + point.x, y: canvas.top + point.y, width: size, height: size },
           tooltip
         )
       )
-      markers.push({ node, nodeId: node.id, number, ...point, revealed, occluded })
+      markers.push({ node, nodeId: node.id, number, ...point, occluded })
     }
     state.drafts.forEach((draft, index) => {
       if (draft.node) add(draft.node, index + 1)
@@ -222,7 +158,6 @@ export function useFeedbackCanvas(
       state.canAdd &&
       selected &&
       selectionRect &&
-      selected.id !== suppressedNode &&
       selectionOwner === state.taskId &&
       !state.drafts.some((draft) => draft.item.nodeId === selected.id)
     )
@@ -230,7 +165,7 @@ export function useFeedbackCanvas(
     const target =
       state.editor &&
       (markers.find((marker) => marker.nodeId === state.editor!.nodeId) ??
-        position(project(state.editor.node), true))
+        position(state.editor.node, true))
     const width = Math.max(0, Math.min(300, canvas.width - 16))
     const popup =
       target &&
@@ -297,13 +232,6 @@ export function useFeedbackCanvas(
     previousProjection = ''
     previousPage = ''
     projection.value = null
-    suppressedNode = null
-    hoveredMarker.value = null
-    hideAddAt = undefined
-  }
-
-  function suppressSelection(): void {
-    suppressedNode = selectedNodeId
   }
 
   function syncDraftMarkers(): void {
@@ -325,11 +253,9 @@ export function useFeedbackCanvas(
 
   return {
     projection,
-    hoveredMarker,
     editorMultiline,
     commentMultiline,
     reset,
-    suppressSelection,
     syncDraftMarkers
   }
 }

@@ -11,6 +11,7 @@ export type CanvasOverlayFrame = {
   pageId: string
   fileKey: string | null
   selectedNode: SceneNode | null
+  hasReadyForDevAction?: boolean
   tooltips?: Rect[]
 }
 
@@ -19,9 +20,11 @@ let frameId: number | undefined
 let idleTimer: ReturnType<typeof setTimeout> | undefined
 let currentFrame: CanvasOverlayFrame | null = null
 let activeUntil = 0
-const tooltipSelector = '[role="tooltip"]'
-let tooltipElements: Set<Element> | undefined
-let tooltipObserver: MutationObserver | undefined
+// The native canvas actions are painted. The toolbar exposes whether Ready for dev is offered.
+const readySelector = '[data-tooltip="toggle-ready-for-dev-status"]'
+const overlaySelector = `[role="tooltip"], ${readySelector}`
+let overlayElements: Set<Element> | undefined
+let overlayObserver: MutationObserver | undefined
 const ACTIVITY_EVENTS = [
   'pointerdown',
   'pointermove',
@@ -60,42 +63,44 @@ function onVisibilityChange() {
   }
 }
 
-function updateTooltips(records: MutationRecord[]) {
-  if (!tooltipElements) return
+function updateOverlays(records: MutationRecord[]) {
+  if (!overlayElements) return
   for (const record of records) {
     if (record.type === 'attributes') {
       const element = record.target as Element
-      if (element.matches(tooltipSelector)) tooltipElements.add(element)
-      else tooltipElements.delete(element)
+      if (element.matches(overlaySelector)) overlayElements.add(element)
+      else overlayElements.delete(element)
       continue
     }
     for (const node of record.addedNodes) {
       if (!(node instanceof Element)) continue
-      if (node.matches(tooltipSelector)) tooltipElements.add(node)
+      if (node.matches(overlaySelector)) overlayElements.add(node)
       if (node.firstElementChild) {
-        for (const tooltip of node.querySelectorAll(tooltipSelector)) tooltipElements.add(tooltip)
+        for (const tooltip of node.querySelectorAll(overlaySelector)) overlayElements.add(tooltip)
       }
     }
   }
   // Test final membership after the whole batch, including removals and moves.
-  for (const tooltip of tooltipElements) {
-    if (!document.contains(tooltip)) tooltipElements.delete(tooltip)
+  for (const tooltip of overlayElements) {
+    if (!document.contains(tooltip)) overlayElements.delete(tooltip)
   }
 }
 
-function readTooltips(): Rect[] {
-  tooltipElements ??= new Set(document.querySelectorAll(tooltipSelector))
-  const rects: Rect[] = []
-  for (const element of tooltipElements) {
-    if (
-      element.closest('tempad') ||
-      !element.checkVisibility({ opacityProperty: true, visibilityProperty: true })
-    )
+function readOverlays() {
+  overlayElements ??= new Set(document.querySelectorAll(overlaySelector))
+  const tooltips: Rect[] = []
+  let hasReadyForDevAction = false
+  for (const element of overlayElements) {
+    if (element.closest('tempad')) continue
+    if (element.matches(readySelector)) {
+      hasReadyForDevAction = true
       continue
+    }
+    if (!element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue
     const { left, top, width, height } = element.getBoundingClientRect()
-    rects.push({ x: left, y: top, width, height })
+    tooltips.push({ x: left, y: top, width, height })
   }
-  return rects
+  return { tooltips, hasReadyForDevAction }
 }
 
 function readFrame(): CanvasOverlayFrame | null {
@@ -115,7 +120,7 @@ function readFrame(): CanvasOverlayFrame | null {
       pageId: page.id,
       fileKey: readFigmaFileKey(api),
       selectedNode: selection.length === 1 ? selection[0]! : null,
-      tooltips: readTooltips()
+      ...readOverlays()
     }
   } catch {
     return null
@@ -147,12 +152,12 @@ export function observeCanvasOverlay(
   const firstObserver = !observers.size
   if (firstObserver) {
     // Cache membership only: visibility and geometry can change without DOM mutations.
-    tooltipObserver = new MutationObserver(updateTooltips)
-    tooltipObserver.observe(document, {
+    overlayObserver = new MutationObserver(updateOverlays)
+    overlayObserver.observe(document, {
       subtree: true,
       childList: true,
       attributes: true,
-      attributeFilter: ['role']
+      attributeFilter: ['role', 'data-tooltip']
     })
     activeUntil = performance.now() + 500
     for (const event of ACTIVITY_EVENTS)
@@ -173,9 +178,9 @@ export function observeCanvasOverlay(
     if (!observers.size) {
       cancelScheduledFrame()
       currentFrame = null
-      tooltipObserver?.disconnect()
-      tooltipObserver = undefined
-      tooltipElements = undefined
+      overlayObserver?.disconnect()
+      overlayObserver = undefined
+      overlayElements = undefined
       for (const event of ACTIVITY_EVENTS) window.removeEventListener(event, markActivity, true)
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
@@ -194,52 +199,14 @@ export function projectCanvasAnchor(anchor: Rect, bounds: Rect, zoom: number): R
   }
 }
 
-/** Leave the selected frame's upper-right action area to Figma's native controls. */
-export function selectionActionBounds(rect: Rect | null): Rect | null {
-  return rect ? { x: rect.x + rect.width + 4, y: rect.y + 4, width: 24, height: 24 } : null
+/** Figma's rightmost action is centered 6px inside and 14px above the selection. */
+export function selectionActionBounds(rect: Rect, hasReadyForDevAction = false): Rect {
+  const width = hasReadyForDevAction ? 34 : 16
+  return { x: rect.x + rect.width + 2 - width, y: rect.y - 22, width, height: 16 }
 }
 
 export function canvasRectsOverlap(a: Rect, b: Rect): boolean {
   return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
-}
-
-/** The convex envelope keeps diagonal travel between a selection and its controls reachable. */
-export function canvasHoverContains(point: { x: number; y: number }, areas: Rect[]): boolean {
-  if (areas.length === 1) {
-    const { x, y, width, height } = areas[0]!
-    return (
-      width > 0 &&
-      height > 0 &&
-      point.x >= x &&
-      point.x <= x + width &&
-      point.y >= y &&
-      point.y <= y + height
-    )
-  }
-  const points = areas
-    .flatMap(({ x, y, width, height }) => [
-      { x, y },
-      { x: x + width, y },
-      { x: x + width, y: y + height },
-      { x, y: y + height }
-    ])
-    .sort((a, b) => a.x - b.x || a.y - b.y)
-  const cross = (a: typeof point, b: typeof point, c: typeof point) =>
-    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
-  function chain(points: (typeof point)[]) {
-    const edge: (typeof point)[] = []
-    for (const point of points) {
-      while (edge.length >= 2 && cross(edge[edge.length - 2]!, edge[edge.length - 1]!, point) <= 0)
-        edge.pop()
-      edge.push(point)
-    }
-    return edge.slice(0, -1)
-  }
-  const hull = [...chain(points), ...chain([...points].reverse())]
-  return (
-    hull.length >= 3 &&
-    hull.every((vertex, index) => cross(vertex, hull[(index + 1) % hull.length]!, point) >= 0)
-  )
 }
 
 /** Replace the trigger in place; flip its anchored corner before shifting inside the canvas. */

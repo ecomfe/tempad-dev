@@ -34,7 +34,7 @@ it('reuses tooltip membership while still measuring visibility, geometry and DOM
   const receive = vi.fn()
   stop = observeCanvasOverlay(receive)
   const scans = () =>
-    query.mock.calls.filter(([selector]) => selector === '[role="tooltip"]').length
+    query.mock.calls.filter(([selector]) => selector.includes('[role="tooltip"]')).length
   expect(scans()).toBe(1)
   for (let i = 0; i < 20; i++) frame(i)
   expect(scans()).toBe(1)

@@ -8,6 +8,7 @@ import ArrowUp from '@/components/icons/ArrowUp.vue'
 import Check from '@/components/icons/Check.vue'
 import Comment from '@/components/icons/Comment.vue'
 import Spinner from '@/components/icons/Spinner.vue'
+import TemPadOutline from '@/components/icons/TemPadOutline.vue'
 import Times from '@/components/icons/Times.vue'
 import { useFeedbackCanvas } from '@/composables/feedback-canvas'
 import {
@@ -199,7 +200,7 @@ const canvas = useFeedbackCanvas(
   },
   () => void hydrateNodes()
 )
-const { projection, hoveredMarker, editorMultiline, commentMultiline } = canvas
+const { projection, editorMultiline, commentMultiline } = canvas
 
 watch(dismissBlocked, (blocked) => emit('dismissBlocked', blocked), { immediate: true })
 bindCanvas(canvas)
@@ -242,8 +243,6 @@ bindCanvas(canvas)
         v-show="!marker.occluded && editor?.nodeId !== marker.nodeId"
         class="tp-feedback-marker-position"
         :style="{ transform: `translate(${marker.x}px, ${marker.y}px)` }"
-        @mouseenter="hoveredMarker = marker.nodeId"
-        @mouseleave="hoveredMarker === marker.nodeId && (hoveredMarker = null)"
       >
         <button
           type="button"
@@ -251,8 +250,7 @@ bindCanvas(canvas)
           :class="{
             'tp-feedback-marker-sent': fadingNodes.has(marker.nodeId),
             'tp-feedback-marker-draft': marker.number !== null,
-            'tp-feedback-marker-add': marker.number === null,
-            'tp-feedback-marker-revealed': marker.revealed
+            'tp-feedback-marker-add': marker.number === null
           }"
           :disabled="busy || marker.occluded"
           :aria-label="
@@ -264,7 +262,7 @@ bindCanvas(canvas)
           data-tooltip-type="text"
           @click.stop="openEditor(marker)"
         >
-          <Comment v-if="marker.number === null" aria-hidden="true" /><span v-else>{{
+          <TemPadOutline v-if="marker.number === null" aria-hidden="true" /><span v-else>{{
             marker.number
           }}</span>
         </button>
@@ -635,21 +633,10 @@ bindCanvas(canvas)
 }
 .tp-feedback-marker-add {
   background: transparent;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 120ms ease-out;
-}
-.tp-feedback-marker-add svg {
-  stroke-width: 1.6;
-}
-.tp-feedback-marker-add.tp-feedback-marker-revealed,
-.tp-feedback-marker-add:focus-visible {
-  opacity: 1;
-  pointer-events: auto;
 }
 .tp-feedback-marker-add:hover,
 .tp-feedback-marker-add:focus-visible {
-  --comment-inner-stroke: var(--color-icon-onbrand, #fff);
+  color: var(--color-icon-onbrand, #fff);
   background: var(--color-bg-brand, #0d99ff);
 }
 .tp-feedback-editor-warned {
@@ -672,12 +659,6 @@ bindCanvas(canvas)
   }
   84% {
     transform: translateX(2px) rotate(0.5deg);
-  }
-}
-@media (hover: none) {
-  .tp-feedback-marker-add {
-    opacity: 1;
-    pointer-events: auto;
   }
 }
 .tp-feedback-marker-sent {
