@@ -159,6 +159,13 @@ const visible = computed(
         (props.task.status !== 'cancelled' || hasAnchor.value || cancelledCleanupFailed.value)))
 )
 const executing = computed(() => active.value && !!props.task?.operation)
+const showProgress = computed(() => {
+  if (!active.value) return false
+  const capabilities = props.task?.capabilities
+  if (!feedbackSupported.value || !capabilities) return true
+  // The queue alone cannot tell us whether the desktop turn is still running.
+  return executing.value || capabilities.steer || capabilities.interrupt
+})
 const canLocate = computed(() => visible.value && local.value && hasAnchor.value)
 function locate() {
   if (!canLocate.value) return
@@ -207,6 +214,7 @@ const activity = computed(() => {
   if (props.task?.status === 'completed') return `${name} finished the design task`
   if (props.task && ['paused', 'expired', 'interrupted'].includes(props.task.status))
     return `${name}'s design task is paused`
+  if (!showProgress.value) return `${name}'s design task is active`
   if (!local.value) return `${name} is working in another tab`
   if (props.task?.operation === 'writing') return `${name} is updating the design`
   if (props.task?.operation === 'reading') return `${name} is reviewing the design`
@@ -216,7 +224,9 @@ const activity = computed(() => {
 const label = computed(() =>
   props.reviewAnchors ? `${props.task?.title} · ${activity.value}` : activity.value
 )
-const panelDesigning = computed(() => props.task?.status === 'active' && local.value)
+const panelDesigning = computed(
+  () => showProgress.value && props.task?.status === 'active' && local.value
+)
 const panelLabel = computed(() =>
   props.reviewAnchors
     ? `${props.task?.title} · ${props.task?.status}`
@@ -491,14 +501,14 @@ onScopeDispose(() => {
         <TemPadLogo
           v-if="hasAnchor"
           class="tp-design-logo"
-          :loading="active && hasAnchor"
+          :loading="showProgress"
           aria-hidden="true"
         />
         <div class="tp-design-feedback-content" :inert="!!exitPhase">
           <span v-if="hasAnchor" class="tp-design-anchor-label">
             <span
               class="tp-design-label-text"
-              :class="{ 'tp-design-shimmer': active }"
+              :class="{ 'tp-design-shimmer': showProgress }"
               aria-hidden="true"
               >{{ label }}</span
             >

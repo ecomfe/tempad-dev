@@ -406,7 +406,9 @@ anchor. The tool does not modify nodes or move the viewport. Exact task/file/nod
 is restored without navigation; a newer anchor, Done, or cancellation wins over stale reads.
 
 The canvas bar shows the agent-reported name, activity from existing read/write signals,
-comments, and Stop/Done. The panel status locates that same anchor. With no usable anchor,
+comments, and Stop/Done. Without live turn controls, the Codex status bar shows an active
+task between confirmed reads and writes. When interruption is unavailable, Stop's tooltip
+describes its effect in Figma. The panel status locates that same anchor. With no usable anchor,
 task controls remain in the panel while canvas/comment/Locate controls are unavailable;
 drafts are retained. Paused, expired, interrupted, and completed open tasks retain comments
 when anchored. Stopping and cancelled tasks hide them. Stop acts immediately without a

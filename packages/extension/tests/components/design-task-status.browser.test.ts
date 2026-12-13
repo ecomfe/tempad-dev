@@ -431,6 +431,29 @@ describe('design task status and canvas overlay', () => {
     expect(f.api.notify).not.toHaveBeenCalled()
   })
 
+  it('shows an active task between confirmed operations on queue-only connections', async () => {
+    const f = fixture()
+    f.anchor.value = f.node as unknown as SceneNode
+    f.task.value = {
+      ...f.initial,
+      client: { kind: 'codex-app', name: 'Codex' },
+      capabilities: { interrupt: false, queue: true, steer: false, continue: false }
+    }
+    await nextTick()
+    const label = document.querySelector('.tp-design-label-text')!
+    expect(label.textContent).toBe("Codex's design task is active")
+    expect(f.panel.textContent).toBe(label.textContent)
+    expect(document.querySelector('.tp-design-shimmer, .tp-logo-loading')).toBeNull()
+    expect(document.querySelector('.tp-design-stop')).not.toBeNull()
+    f.task.value = { ...f.task.value, operation: 'writing' }
+    await nextTick()
+    expect(label.textContent).toBe('Codex is updating the design')
+    expect(label.classList.contains('tp-design-shimmer')).toBe(true)
+    f.task.value = { ...f.task.value, operation: null, status: 'expired' }
+    await nextTick()
+    expect(label.textContent).toBe("Codex's design task is paused")
+  })
+
   it('uses the reported client name in one sentence for the existing activity signals', async () => {
     const f = fixture()
     f.anchor.value = f.node as unknown as SceneNode
