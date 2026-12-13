@@ -40,10 +40,10 @@ const feedback: DesignFeedback = {
   createdAt: 1000
 }
 
-async function fixture(connected = true) {
+async function fixture(connected = true, native?: CodexAppFeedback) {
   let id = 0
   const tasks = new DesignTasks({ createId: () => `task-${++id}`, now: () => 1000 })
-  const clients = new AgentClients(tasks)
+  const clients = new AgentClients(tasks, native)
 
   let invocation = 0
   const hook = (event: ClientHook['event'], turnId = 'turn-a') =>
@@ -705,6 +705,21 @@ describe('bound client actions', () => {
       expect((await f.clients.describe(f.owner)).capabilities.queue).toBe(false)
     }
   )
+
+  it('keeps queue-only capabilities when the desktop accepts feedback', async () => {
+    const native = new CodexAppFeedback('/unused')
+    vi.spyOn(native, 'route').mockResolvedValue('queue')
+    vi.spyOn(native, 'enqueue').mockResolvedValue()
+    const f = await fixture(true, native)
+    try {
+      const { capabilities } = f.record.task
+      expect(capabilities).toMatchObject({ queue: true, steer: false, interrupt: false })
+      expect((await f.clients.action(f.action())).status).toBe('delivered')
+      expect(f.record.task.capabilities).toEqual(capabilities)
+    } finally {
+      f.clients.close()
+    }
+  })
 
   it('rejects queued Steer promotion without injecting context through hooks', async () => {
     const f = await fixture()

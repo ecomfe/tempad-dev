@@ -628,13 +628,8 @@ export class AgentClients {
             'This design task was stopped or replaced. Its queued comments will not be sent.'
           )
       }
+      // Queue admission proves nothing about access to the running turn.
       await this.codex.enqueue(binding, action.taskId, feedback, signal, beforeSend, onDispatch)
-      this.tasks.attachClient(
-        record.ownerId,
-        binding.client,
-        CODEX_APP_FEEDBACK,
-        binding.hostContext
-      )
       return result('delivered', 'Feedback sent to the bound agent conversation.')
     } catch (error) {
       return result(
