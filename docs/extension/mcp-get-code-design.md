@@ -36,6 +36,9 @@ Vector export checks the same deadline between candidates, after color analysis,
 export batch. Cached or immediately resolved reads cannot defer cancellation until collection or
 export finishes. Media and vector helpers also check after native byte reads or exports and before
 starting uploads, fallback exports, or the next fill; their fallback handlers preserve cancellation.
+In hidden tabs each SVG batch starts in a fresh browser task. This breaks chains of native
+exports that can stall under background timer throttling. The first batch also needs this
+boundary because a single request can process several roots in sequence.
 Optional Tile dimensions share one second of dimension-wait time across each node's image fills;
 required byte reads and uploads do not consume that budget. Each shared dimension read has its
 own one-second timeout. A shorter node wait does not cache a premature failure for later roots

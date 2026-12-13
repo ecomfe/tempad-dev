@@ -50,7 +50,11 @@ export async function exportVectorAssets(
   }
 
   for (let index = 0; index < candidates.length; index += VECTOR_EXPORT_CONCURRENCY) {
-    assertActive()
+    // Start a fresh task even for the first batch of a later root. Chained
+    // native exports can stall until the next hidden-tab timer wake-up.
+    if (globalThis.document?.hidden)
+      await scheduler.postTask(assertActive, { signal: cache?.signal })
+    else assertActive()
     const batch = candidates.slice(index, index + VECTOR_EXPORT_CONCURRENCY)
     const results = await Promise.all(
       batch.map(async ({ id, node }) => {

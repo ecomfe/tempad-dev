@@ -4,7 +4,11 @@ vi.mock('@/mcp/assets', () => ({ ensureAssetUploaded: vi.fn() }))
 vi.mock('@/utils/log', () => ({ logger: { warn: vi.fn() } }))
 
 import { ensureAssetUploaded } from '@/mcp/assets'
+import { exportVectorAssets } from '@/mcp/tools/code/assets/export'
 import { exportSvgEntry, extractSvgAttributes } from '@/mcp/tools/code/assets/vector'
+import { createGetCodeCacheContext } from '@/mcp/tools/code/cache'
+
+import { createSnapshot, createTree } from '../test-helpers'
 
 const fixtures = [
   { frame: [636, 743], size: [1102.423, 956.631], position: [-575.458, -213.744] },
@@ -12,6 +16,32 @@ const fixtures = [
 ] as const
 
 const pxConfig = { cssUnit: 'px', rootFontSize: 16, scale: 1 } as const
+
+it('lets a pending cancellation stop the next hidden-tab SVG batch', async () => {
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  vi.mocked(ensureAssetUploaded).mockRejectedValue(new Error('offline'))
+  const controller = new AbortController()
+  const svg = new TextEncoder().encode('<svg width="8" height="8"></svg>')
+  const exportAsync = vi.fn(async () => {
+    if (exportAsync.mock.calls.length === 1)
+      void scheduler.postTask(() => controller.abort(), { priority: 'user-blocking' })
+    return svg
+  })
+  const vectors = ['a', 'b', 'c'].map((id) => createSnapshot({ id, type: 'VECTOR' }))
+  for (const { node } of vectors) Object.assign(node, { width: 8, height: 8, exportAsync })
+  const tree = createTree(vectors)
+  const result = exportVectorAssets(
+    tree,
+    { vectorRoots: new Set(tree.rootIds), skippedIds: new Set() },
+    pxConfig,
+    new Map(),
+    'smart',
+    { ...createGetCodeCacheContext(), signal: controller.signal }
+  )
+  expect(exportAsync).not.toHaveBeenCalled()
+  await expect(result).rejects.toMatchObject({ name: 'AbortError' })
+  expect(exportAsync).toHaveBeenCalledTimes(2)
+})
 
 function imageOf(svg: string): Promise<HTMLImageElement> {
   const image = new Image()
