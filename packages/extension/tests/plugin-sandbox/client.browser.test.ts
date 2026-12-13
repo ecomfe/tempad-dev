@@ -24,14 +24,14 @@ const echoBroker = `<script>
   parent.postMessage({ type: message.ready, version }, '*')
 </script>`
 
-function createSandboxClient(srcdoc = echoBroker) {
+function createSandboxClient(html = echoBroker) {
   const frames: HTMLIFrameElement[] = []
   const append = document.documentElement.append.bind(document.documentElement)
   vi.spyOn(document.documentElement, 'append').mockImplementation((...nodes) => {
     for (const node of nodes) {
       if (!(node instanceof HTMLIFrameElement)) continue
       frames.push(node)
-      node.srcdoc = srcdoc
+      node.src = `data:text/html,${encodeURIComponent(html)}`
     }
     append(...nodes)
   })
@@ -53,7 +53,7 @@ it.each(['remove', 'reload'])(
       // A second round trip guarantees the pending request has been dispatched.
       await expect(request('second')).resolves.toBe('second')
       if (action === 'remove') frame.remove()
-      else frame.srcdoc = '<title>New sandbox document</title>'
+      else frame.src = 'data:text/html,New%20sandbox%20document'
 
       await expect(pending).resolves.toMatchObject({ message: 'Plugin sandbox was disconnected.' })
       await expect(request('replacement')).resolves.toBe('replacement')
@@ -106,6 +106,24 @@ it('rejects a request interrupted after connection and preserves its replacement
     vi.useRealTimers()
   }
 })
+
+it.each(['', echoBroker])(
+  'refuses an overridden sandbox document before dispatch (%#)',
+  async (srcdoc) => {
+    const { client, frames } = createSandboxClient()
+    try {
+      const request = client.request(PLUGIN_SANDBOX_WORKER.codegen, 'first')
+      frames[0]!.srcdoc = srcdoc
+      await expect(request).rejects.toMatchObject({
+        message: 'Plugin sandbox document was replaced.'
+      })
+      await expect(client.request(PLUGIN_SANDBOX_WORKER.codegen, 'retry')).resolves.toBe('retry')
+      expect(frames).toHaveLength(2)
+    } finally {
+      client.dispose()
+    }
+  }
+)
 
 it('disconnects an unanswered handshake when its iframe is removed', async () => {
   const { client, frames } = createSandboxClient('')

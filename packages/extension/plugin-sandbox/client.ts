@@ -161,7 +161,13 @@ export class PluginSandboxClient {
 
       // A port can silently lose its peer when the iframe is removed or navigates.
       const observer = new MutationObserver(() => {
-        if (!iframe.isConnected) this.#disconnect()
+        if (!iframe.isConnected) return this.#disconnect()
+        // Even an empty srcdoc overrides the extension URL and its broker.
+        if (iframe.hasAttribute('srcdoc')) {
+          this.#reset(
+            new PluginSandboxError('protocol-error', 'Plugin sandbox document was replaced.')
+          )
+        }
       })
       iframe.onload = () => {
         iframe.onload = () => this.#disconnect()
@@ -182,6 +188,7 @@ export class PluginSandboxClient {
       }
       window.addEventListener('message', onReady)
       observer.observe(document.documentElement, { childList: true })
+      observer.observe(iframe, { attributeFilter: ['srcdoc'] })
       document.documentElement.append(iframe)
     })
   }
