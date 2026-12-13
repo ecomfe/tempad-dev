@@ -14,6 +14,23 @@ some of the early findings without establishing support for newer host builds.
 
 ## Release-blocking installed-host findings
 
+### 2026-12-13 desktop Queue and Stop
+
+On macOS with **ChatGPT 26.1209.41427, build 40556** and bundled CLI **0.177.4**,
+two Figma reviews delivered comments to their respective desktop conversations.
+Stop fenced the selected task and removed only its pending comment. The bound
+turn ID matched the running turn, but `thread-owner-discovery` returned
+`no-client-found`. The desktop turn subsequently ended as `completed`. This
+installation exposed no app-server control socket for the running owner.
+
+An isolated two-process check with the same CLI and a shared temporary Codex
+home reproduced the boundary. The companion could call `thread/queue/list`
+while the thread remained absent from its `thread/loaded/list`. Its
+`turn/interrupt` returned `-32600 thread not found`. The owner accepted the same
+thread and turn IDs and emitted `turn/completed` with status `interrupted`.
+Verify that final event or an exact owner acknowledgement before claiming
+desktop interruption. Queue access alone establishes no control over a live turn.
+
 ### 2026-09-20 implementation follow-up
 
 Rechecked installed Codex App **26.915.31945, build 9922**, with bundled CLI
@@ -890,8 +907,8 @@ It is not a claim about a published release.
 | Identity     | Host-supplied MCP metadata, then exact owner discovery                          | Focused windows never establish identity                                         |
 | Lifecycle    | Follows v11 snapshots/patches with a minimal turn projection                    | Full initial snapshot still transfers                                            |
 | Queue        | Native server add, or legacy snapshot/merge/replacement when selected           | Tested desktop coexistence passes; legacy composer races remain possible         |
-| Steer        | Idle Start path; busy owner uses native Steer                                   | Promotion of an already admitted batch is unavailable                            |
-| Stop         | Permanent task fence, expected-turn interruption, targeted native queue removal | A consumed message cannot be recalled; failed removal retries after reconnection |
+| Steer        | Idle Start or native Steer through the conversation owner                       | Unavailable on queue-only connections and for already admitted batches           |
+| Stop         | Permanent task fence, queue cleanup and interruption through the verified owner | A consumed message cannot be recalled. Failed removal retries after reconnection |
 | Windows      | Fixed local pipe, OS URL handler, deterministic tests                           | Native Windows host verification is outstanding                                  |
 | Reconnection | Durable identities and reconciliation; never restore absent uncertain messages  | Absence is not evidence of execution                                             |
 
