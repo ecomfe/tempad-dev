@@ -236,9 +236,7 @@ export function useFeedbackState(
 
   function installSnapshot(snapshot: FeedbackDraftSnapshot, knownNode?: SceneNode): void {
     const previous = drafts.value
-    const previousComment = savedComment.value
     savedComment.value = snapshot.comment ?? ''
-    if (commentText.value.trim() === previousComment) commentText.value = savedComment.value
     ready.value = true
     drafts.value = snapshot.items.map((item) => ({
       item,
@@ -266,6 +264,9 @@ export function useFeedbackState(
     let snapshot = await requestDrafts(request)
     while (token === generation) {
       if (revision === deliveryRevision) {
+        // An autosave acknowledges its own text. The user may already have cleared or reverted it.
+        if (request.operation !== 'comment' && commentText.value.trim() === savedComment.value)
+          commentText.value = snapshot.comment ?? ''
         installSnapshot(snapshot, knownNode)
         return snapshot
       }

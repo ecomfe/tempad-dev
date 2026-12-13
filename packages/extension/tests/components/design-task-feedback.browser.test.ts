@@ -2295,35 +2295,48 @@ describe('element feedback drafts', () => {
     )
   })
 
-  it('waits for guidance already saving and queues the latest edit only once', async () => {
-    await page.viewport(900, 700)
-    const f = fixture()
-    await openBatch()
-    await expect.element(page.getByRole('textbox', { name: 'General comment' })).toBeEnabled()
-    let finishSave!: () => Promise<void>
-    f.requestDrafts.mockImplementationOnce(
-      (request) =>
-        new Promise((resolve) => {
-          finishSave = async () => resolve(await f.store.request(request))
-        })
-    )
-    await writeComment('Initial guidance')
-    await expect.poll(() => typeof finishSave).toBe('function')
-    await expect.element(page.getByRole('textbox', { name: 'General comment' })).toBeEnabled()
-    await writeComment('Edited while saving')
-    const queue = page.getByRole('button', { name: 'Queue comments' })
-    await expect.element(queue).toBeEnabled()
-    await queue.click()
-    await queue.click()
-    expect(f.send).not.toHaveBeenCalled()
-    await finishSave()
-    await expect.poll(() => f.send.mock.calls.length).toBe(1)
-    expect(f.send.mock.calls[0]![0]).toMatchObject({
-      mode: 'queue',
-      comment: 'Edited while saving',
-      items: []
-    })
-  })
+  it.each([
+    { original: '', latest: 'Edited while saving' },
+    { original: '', latest: '' },
+    { original: 'Original guidance', latest: 'Original guidance' }
+  ])(
+    'queues only the latest guidance "$latest" during an autosave',
+    async ({ original, latest }) => {
+      await page.viewport(900, 700)
+      const f = fixture()
+      if (!latest) await save(f, 0, 'Layer note')
+      await openBatch()
+      await expect.element(page.getByRole('textbox', { name: 'General comment' })).toBeEnabled()
+      if (original) {
+        await writeComment(original)
+        await expect
+          .poll(async () => (await f.store.request({ operation: 'load', scope })).comment)
+          .toBe(original)
+      }
+      let finishSave!: () => Promise<void>
+      f.requestDrafts.mockImplementationOnce(
+        (request) =>
+          new Promise((resolve) => {
+            finishSave = async () => resolve(await f.store.request(request))
+          })
+      )
+      await writeComment('Initial guidance')
+      await expect.poll(() => typeof finishSave).toBe('function')
+      await expect.element(page.getByRole('textbox', { name: 'General comment' })).toBeEnabled()
+      await writeComment(latest)
+      const queue = page.getByRole('button', { name: 'Queue comments' })
+      await expect.element(queue).toBeEnabled()
+      await queue.click()
+      await queue.click()
+      expect(f.send).not.toHaveBeenCalled()
+      await finishSave()
+      await expect.poll(() => f.send.mock.calls.length).toBe(1)
+      const sent = f.send.mock.calls[0]![0]
+      expect(sent.mode).toBe('queue')
+      expect(sent.comment).toBe(latest || undefined)
+      expect(sent.items.map((item) => item.text)).toEqual(latest ? [] : ['Layer note'])
+    }
+  )
 
   it('sends overall guidance by itself and clears it only after delivered acknowledgement', async () => {
     const f = fixture()
