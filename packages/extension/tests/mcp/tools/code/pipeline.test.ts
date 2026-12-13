@@ -69,13 +69,17 @@ describe('get_code bounded tree recovery', () => {
     [220, 0],
     [800, 0],
     [220, 239],
-    [800, 239]
+    [800, 239],
+    [120, 0, 7]
   ])(
     'enumerates a wide frame with exact node IDs after compaction (padding %i from child %i)',
-    (padding, start) => {
-      const leaves = Array.from({ length: 2000 }, (_, i) =>
-        node(`leaf-${i}-${'a'.repeat(i < start ? 0 : padding)}`, 'RECTANGLE', 0, i)
-      )
+    (padding, start, stripe = 0) => {
+      const leaves = Array.from({ length: 2000 }, (_, i) => {
+        const short = i < start || (stripe > 0 && Math.floor(i / stripe) % 2 === 0)
+        const child = node(`leaf-${i}-${'a'.repeat(short ? 0 : padding)}`, 'RECTANGLE', 0, i)
+        if (stripe) child.name = '卡片组件数字和价格'.repeat(6)
+        return child
+      })
       const hidden = Object.assign(node('hidden', 'RECTANGLE', 0, 0), { visible: false })
       const children = [...leaves]
       children.splice(239, 0, hidden)
@@ -109,6 +113,32 @@ describe('get_code bounded tree recovery', () => {
       expect(ids).toEqual(leaves.map((child) => child.id))
     }
   )
+
+  it('bounds a continuation by the next native properties and skips hidden siblings', () => {
+    const children = Array.from({ length: 250 }, (_, i) => node(String(i), 'FRAME', 0, i))
+    const parent = node('parent', 'FRAME', 0, 0, children)
+    for (const child of children) Object.assign(child, { parent })
+    const guides = Array.from({ length: 1100 }, (_, offset) => ({ axis: 'X', offset }))
+    Object.assign(children[239]!, { guides })
+    Object.assign(children[240]!, { visible: false })
+    Object.assign(children[241]!, { guides })
+    const first = handleGetStructure([parent], 1, true)
+    expect(first.nextChildPage?.nodeIds).toEqual(['parent', '239'])
+    const second = handleGetStructure([parent, children[239]!], 0, true)
+    expect(second.remainingNodeIds).toBeUndefined()
+    expect(second.roots[1]?.native?.guides).toEqual(guides)
+    expect(second.nextChildPage?.nodeIds[1]).toBe('241')
+  })
+
+  it('does not offer unrelated siblings for a disjoint exact-root read', () => {
+    const children = Array.from({ length: 5 }, (_, i) => node(String(i), 'RECTANGLE', 0, i))
+    const parent = node('parent', 'FRAME', 0, 0, children)
+    for (const child of children) Object.assign(child, { parent })
+    const selection = [parent, children[3]!, children[0]!]
+    const result = handleGetStructure(selection, 0)
+    expect(result.roots.map((root) => root.id)).toEqual(selection.map((root) => root.id))
+    expect(result.nextChildPage).toBeUndefined()
+  })
 
   it('keeps the full tree when oversized whitespace has no styled runs and renders empty', async () => {
     vi.stubGlobal('__DEV__', false)

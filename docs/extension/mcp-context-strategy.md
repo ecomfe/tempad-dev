@@ -63,8 +63,11 @@ This document records the current context-control strategy for TemPad Dev MCP ou
    - For a wide frame, read one parent with `options.depth: 1`. Follow `nextChildPage` with
      the same session or task until absent. Each request uses ordinary exact node IDs at depth
      zero. The first root repeats the parent and the remaining roots are its next visible
-     children in document order. Handle deferred roots separately via `remainingNodeIds`.
-     If children change during enumeration, restart from the parent.
+     children in document order. The extension sizes each continuation for both the current
+     ID list and the next response, including native properties and room to continue.
+     For an exact selection, follow only `remainingNodeIds` and ignore sibling suggestions.
+     Older extensions may defer roots during traversal. Read those IDs before continuing
+     with the original page's `nextChildPage`. If children change, restart from the parent.
    - Bound outline construction to the nodes needed for the node limit and truncation signal;
      automatic depth selection also stops counting once it can determine the cap.
    - Normalize/trim long names.

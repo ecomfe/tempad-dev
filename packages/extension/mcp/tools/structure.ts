@@ -8,7 +8,8 @@ import type {
 import {
   MCP_NODE_READ_BUDGET_BYTES,
   buildGetStructureToolResult,
-  measureToolResultBudgetBytes
+  measureToolResultBudgetBytes,
+  utf8Bytes
 } from '@tempad-dev/shared'
 
 import { buildBoundedStructureOutline } from '@/mcp/semantic-tree'
@@ -55,19 +56,12 @@ export function handleGetStructure(
       ...(remainingNodeIds.length ? { remainingNodeIds } : {}),
       ...(observedNodes > nodeLimit ? { truncated: true } : {})
     }
-    if (!page && !errors?.length) {
-      const count = candidate.truncated && compactRoots[0]?.children?.length
-      // Direct children follow the single root in breadth-first order.
-      const lastChild = roots.length === 1 && count ? physicalNodes[count] : undefined
-      const next = nextChildPage(
-        roots,
-        depthLimit === 0 ? roots.at(-1) : lastChild,
-        includeNative,
-        nodeLimit
-      )
-      if (next) candidate.nextChildPage = next
-    }
-    if (fitStructureResult(candidate, depthLimit)) return candidate
+    // Direct children follow the single root in breadth-first order.
+    const count = candidate.truncated && compactRoots[0]?.children?.length
+    const lastChild = roots.length === 1 && count ? physicalNodes[count] : undefined
+    const anchor = depthLimit === 0 ? roots.at(-1) : lastChild
+    const following = !page && !errors?.length && anchor ? followingChildren(roots, anchor) : []
+    if (fitStructureResult(candidate, following, includeNative)) return candidate
     if (!outline.length) break
   }
 
@@ -76,32 +70,48 @@ export function handleGetStructure(
   )
 }
 
-// Continue with an ordinary exact-root read. Keeping the parent first bounds
-// discovery to the requested subtree, even when the selection changes.
-function nextChildPage(
-  roots: SceneNode[],
-  anchor: SceneNode | undefined,
-  native: boolean,
-  limit: number
-): GetStructureResult['nextChildPage'] {
-  const parent = roots[0]
-  if (!parent || !anchor || anchor === parent || !('children' in parent)) return
-  if (roots.length > 1) {
-    if (roots.some((node) => node !== parent && node.parent?.id !== parent.id)) return
-    // A shorter page need not cap all subsequent pages.
-    limit = Math.min(limit, 1 + 2 * (roots.length - 1))
-  }
+// Only a contiguous run of direct children can continue a traversal.
+function followingChildren(roots: SceneNode[], anchor: SceneNode): SceneNode[] {
+  const parent = roots[0]!
+  if (parent === anchor || !('children' in parent)) return []
+  if (roots.length > 1 && anchor.parent?.id !== parent.id) return []
   const children = parent.children
   let index = children.indexOf(anchor)
   if (index < 0) index = children.findIndex((node) => node.id === anchor.id)
-  if (index < 0) return
-  const nodeIds = [parent.id]
-  while (++index < children.length && nodeIds.length < limit) {
-    const child = children[index]!
-    if (child.visible) nodeIds.push(child.id)
+  if (index < 0) return []
+  let previous = index
+  for (let i = roots.length - 2; i > 0; i--) {
+    do {
+      previous--
+    } while (previous >= 0 && !children[previous]!.visible)
+    if (children[previous]?.id !== roots[i]!.id) return []
   }
-  if (nodeIds.length > 1)
-    return { nodeIds, options: { depth: 0, ...(native ? { native: true } : {}) } }
+  // Keep one extra ID for the smallest possible continuation after the next page.
+  const following: SceneNode[] = []
+  while (++index < children.length && following.length < STRUCTURE_NODE_LIMIT_STEPS[0]) {
+    const child = children[index]!
+    if (child.visible) following.push(child)
+  }
+  return following
+}
+
+function compactNode(
+  node: Omit<StructureNode, 'children'>,
+  index: number,
+  authoringKey?: string,
+  native?: OutlineNativeProperties
+): StructureNode {
+  return {
+    id: sanitizeId(node.id, `node-${index}`),
+    name: sanitizeName(node.name),
+    type: sanitizeType(node.type),
+    x: sanitizeNumber(node.x),
+    y: sanitizeNumber(node.y),
+    width: sanitizeNumber(node.width),
+    height: sanitizeNumber(node.height),
+    ...(authoringKey ? { authoringKey } : {}),
+    ...(native ? { native } : {})
+  }
 }
 
 function compactByNodeLimit(
@@ -112,33 +122,14 @@ function compactByNodeLimit(
 ): StructureNode[] {
   let seen = 0
 
-  const compactNode = (node: StructureNode): StructureNode => {
-    seen += 1
-    const authoringKey = authoringKeys.get(node.id)
-    const native = nativeById.get(node.id)
-
-    const compact: StructureNode = {
-      id: sanitizeId(node.id, `node-${seen}`),
-      name: sanitizeName(node.name),
-      type: sanitizeType(node.type),
-      x: sanitizeNumber(node.x),
-      y: sanitizeNumber(node.y),
-      width: sanitizeNumber(node.width),
-      height: sanitizeNumber(node.height),
-      ...(authoringKey ? { authoringKey } : {}),
-      ...(native ? { native } : {})
-    }
-
-    return compact
-  }
-
   const compactRoots: StructureNode[] = []
   const queue: Array<{ nodes: StructureNode[]; parent?: StructureNode }> = [{ nodes: roots }]
   for (let index = 0; index < queue.length && seen < nodeLimit; index += 1) {
     const { nodes, parent } = queue[index]!
     for (const node of nodes) {
       if (seen >= nodeLimit) break
-      const compact = compactNode(node)
+      seen++
+      const compact = compactNode(node, seen, authoringKeys.get(node.id), nativeById.get(node.id))
       if (parent) (parent.children ??= []).push(compact)
       else compactRoots.push(compact)
       if (node.children?.length) queue.push({ nodes: node.children, parent: compact })
@@ -247,15 +238,60 @@ function sanitizeNumber(value: unknown): number {
   return Math.round(value * STRUCTURE_COORD_PRECISION) / STRUCTURE_COORD_PRECISION
 }
 
-function fitStructureResult(result: GetStructureResult, depth: number | undefined): boolean {
-  // Instance paths may be much longer than the IDs on the previous page.
-  // Shorten the next request before deferring roots already requested by ID.
-  const nextIds = depth === 0 ? result.nextChildPage?.nodeIds : undefined
-  while (
-    measureToolResultBudgetBytes(buildGetStructureToolResult(result)) > MCP_NODE_READ_BUDGET_BYTES
-  ) {
-    if (!nextIds || nextIds.length <= 2) return false
-    nextIds.length = 1 + Math.floor(nextIds.length / 2)
+function resultBytes(payload: GetStructureResult): number {
+  return measureToolResultBudgetBytes(buildGetStructureToolResult(payload))
+}
+
+function fitStructureResult(
+  result: GetStructureResult,
+  following: SceneNode[],
+  native: boolean
+): boolean {
+  if (!following.length) return resultBytes(result) <= MCP_NODE_READ_BUDGET_BYTES
+
+  const parent = result.roots[0]!
+  const options: NonNullable<GetStructureResult['nextChildPage']>['options'] = {
+    depth: 0,
+    ...(native ? { native: true } : {})
+  }
+  const nodeIds = [parent.id, following[0]!.id]
+  result.nextChildPage = { nodeIds, options }
+  let remainingBytes = MCP_NODE_READ_BUDGET_BYTES - resultBytes(result)
+  if (remainingBytes < 0) return false
+  if (following.length === 1) return true
+
+  // Budget each ID twice, once here and once with the next page's actual
+  // geometry and native data. Stop before reading properties further ahead.
+  const preview: StructureNode[] = [{ ...parent, children: undefined }]
+  let previewBudget = MCP_NODE_READ_BUDGET_BYTES
+  for (let i = 0; i < following.length && preview.length < STRUCTURE_NODE_LIMIT_STEPS[0]; i++) {
+    const node = following[i]!
+    if (i > 0) {
+      // The CLI embeds the ID array as JSON text inside its own JSON envelope.
+      remainingBytes -= utf8Bytes(JSON.stringify(JSON.stringify(node.id)))
+      if (remainingBytes < 0) break
+      nodeIds.push(node.id)
+    }
+    const child = compactNode(
+      node,
+      i + 2,
+      readOwnedNodeKey(node),
+      native ? describeNativeProperties(node) : undefined
+    )
+    preview.push(child)
+    previewBudget -= JSON.stringify(child).length + child.id.length
+    if (previewBudget <= 0) break
+  }
+  // Check the full envelope including room for the next continuation.
+  while (nodeIds.length > 2) {
+    const more = following[nodeIds.length - 1]
+    const size = resultBytes({
+      roots: preview,
+      ...(more ? { nextChildPage: { nodeIds: [parent.id, more.id], options } } : {})
+    })
+    if (size <= MCP_NODE_READ_BUDGET_BYTES) break
+    nodeIds.length = Math.max(2, Math.floor((nodeIds.length * MCP_NODE_READ_BUDGET_BYTES) / size))
+    preview.length = nodeIds.length
   }
   return true
 }
