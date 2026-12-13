@@ -415,6 +415,22 @@ describe('design task status and canvas overlay', () => {
     expect(f.api.viewport.scrollAndZoomIntoView).toHaveBeenCalledExactlyOnceWith([target])
   })
 
+  it('describes local Stop without changing the button or requiring turn control', async () => {
+    const f = fixture()
+    const capabilities = { interrupt: true, queue: true, steer: true, continue: false }
+    f.task.value = { ...f.initial, capabilities }
+    await nextTick()
+    const stop = f.panel.querySelector<HTMLButtonElement>('.tp-design-stop')!
+    expect(stop.dataset.tooltip).toBe('Stop design task')
+    f.task.value = { ...f.initial, capabilities: { ...capabilities, interrupt: false } }
+    await nextTick()
+    expect(stop.dataset.tooltip).toBe('Stop editing in Figma')
+    expect(stop.textContent?.trim()).toBe('Stop')
+    stop.click()
+    expect(f.stop).toHaveBeenCalledOnce()
+    expect(f.api.notify).not.toHaveBeenCalled()
+  })
+
   it('uses the reported client name in one sentence for the existing activity signals', async () => {
     const f = fixture()
     f.anchor.value = f.node as unknown as SceneNode

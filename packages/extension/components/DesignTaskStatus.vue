@@ -523,7 +523,9 @@ onScopeDispose(() => {
             v-if="stoppable"
             class="tp-design-stop"
             :aria-label="task.status === 'stopping' ? 'Stopping design task' : 'Stop design task'"
-            data-tooltip="Stop design task"
+            :data-tooltip="
+              task.capabilities?.interrupt === false ? 'Stop editing in Figma' : 'Stop design task'
+            "
             data-tooltip-type="text"
             :disabled="task.status === 'stopping'"
             @pointerdown.stop
