@@ -113,10 +113,6 @@ const CONNECTIVITY_ERROR_CODES = new Set<TempadMcpErrorCode>([
   TEMPAD_MCP_ERROR_CODES.TRANSPORT_NOT_CONNECTED
 ])
 
-const SELECTION_ERROR_CODES = new Set<TempadMcpErrorCode>([
-  TEMPAD_MCP_ERROR_CODES.INVALID_SELECTION,
-  TEMPAD_MCP_ERROR_CODES.NODE_NOT_VISIBLE
-])
 const KNOWN_ERROR_CODES = new Set<string>(Object.values(TEMPAD_MCP_ERROR_CODES))
 
 const CONNECTIVITY_TROUBLESHOOTING_LINES = [
@@ -321,8 +317,8 @@ function isConnectivityToolError(code: TempadMcpErrorCode | undefined, message: 
 }
 
 function isSelectionToolError(code: TempadMcpErrorCode | undefined, message: string): boolean {
+  if (code) return code === TEMPAD_MCP_ERROR_CODES.INVALID_SELECTION
   return (
-    (code ? SELECTION_ERROR_CODES.has(code) : false) ||
     /select exactly one visible node/i.test(message) ||
     /select one or more visible nodes/i.test(message) ||
     /no visible node found/i.test(message)

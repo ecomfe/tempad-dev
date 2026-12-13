@@ -566,6 +566,19 @@ describe('tools response helpers', () => {
     expect(result.content).toHaveLength(2)
   })
 
+  it.each([
+    ['get_structure', 'Page key "review" does not exist.'],
+    ['get_code', 'Node "4:2" is hidden.']
+  ])('does not suggest a different selection for a missing %s target', (tool, message) => {
+    const error = createToolErrorResponse(tool, {
+      code: TEMPAD_MCP_ERROR_CODES.NODE_NOT_VISIBLE,
+      message
+    })
+    const text = textContent(error.content[0])
+    expect(text).toContain(message)
+    expect(text).not.toContain('Tip: Select')
+  })
+
   it('formats inline budget errors with recovery guidance', () => {
     const result = createInlineBudgetExceededToolResponse('get_structure', 70000)
     expect(result.isError).toBe(true)
