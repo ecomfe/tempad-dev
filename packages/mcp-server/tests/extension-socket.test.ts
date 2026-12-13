@@ -491,8 +491,10 @@ describe('extension socket lifecycle', () => {
     await waitUntil(() => onDesignAction.mock.calls.length === 1)
     expect(onDesignAction).toHaveBeenCalledWith(registry.list()[0], 'tab-a', action)
 
+    const activationState = once(client, 'message')
     client.send(JSON.stringify({ type: 'activate' }))
-    await waitUntil(() => onActivated.mock.calls.length === 1 && received.length >= 3)
+    await activationState
+    expect(onActivated).toHaveBeenCalledExactlyOnceWith('ext-1')
     expect(registry.getActiveId()).toBe('ext-1')
     expect(received.at(-1)).toMatchObject({ activeId: 'ext-1', type: 'state' })
 
