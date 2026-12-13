@@ -32,7 +32,7 @@ const props = defineProps<{
   anchor: SceneNode | null
   sessionId: string
   restored?: boolean
-  multiple?: boolean
+  reviewAnchors?: ReadonlyMap<string, string | null>
   actionResult?: DesignActionResult | null
   sendFeedback?: (feedback: DesignFeedback) => Promise<DesignActionResult>
   closeReview?: (taskId: string) => Promise<void>
@@ -209,11 +209,11 @@ const activity = computed(() => {
 })
 
 const label = computed(() =>
-  props.multiple ? `${props.task?.title} · ${activity.value}` : activity.value
+  props.reviewAnchors ? `${props.task?.title} · ${activity.value}` : activity.value
 )
 const panelDesigning = computed(() => props.task?.status === 'active' && local.value)
 const panelLabel = computed(() =>
-  props.multiple
+  props.reviewAnchors
     ? `${props.task?.title} · ${props.task?.status}`
     : panelDesigning.value
       ? `${props.task?.client?.name || 'The agent'} is designing`
@@ -505,6 +505,7 @@ onScopeDispose(() => {
             v-if="!exitPhase && feedbackSupported"
             ref="feedbackComponent"
             :canvas-enabled="visible && hasAnchor"
+            :review-anchors="reviewAnchors"
             :task="task"
             :session-id="sessionId"
             :restored="restored"

@@ -145,7 +145,7 @@ describe('design task status and canvas overlay', () => {
             h(DesignTaskStatus, {
               key: task.taskId,
               task,
-              multiple: true,
+              reviewAnchors: new Map(),
               sessionId: 'tab-a',
               anchor: null,
               onStop: () => stop(task.taskId)

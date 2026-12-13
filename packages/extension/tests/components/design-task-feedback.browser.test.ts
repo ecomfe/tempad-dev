@@ -114,6 +114,7 @@ function fixture(storage = storageFixture(), sessionId = 'tab-a') {
     capabilities: { interrupt: true, queue: true, continue: false, steer: true }
   })
   const anchor = shallowRef<SceneNode | null>(nodes[0] as unknown as SceneNode)
+  const reviewAnchors = shallowRef<ReadonlyMap<string, string | null>>()
   const host = mount(
     defineComponent(
       () => () =>
@@ -121,6 +122,7 @@ function fixture(storage = storageFixture(), sessionId = 'tab-a') {
           task: task.value,
           sessionId,
           anchor: anchor.value,
+          reviewAnchors: reviewAnchors.value,
           restored: restored.value,
           sendFeedback: send,
           requestDrafts,
@@ -161,7 +163,8 @@ function fixture(storage = storageFixture(), sessionId = 'tab-a') {
     canvas,
     actionResult,
     restored,
-    anchor
+    anchor,
+    reviewAnchors
   }
 }
 
@@ -215,6 +218,52 @@ afterEach(() => {
 })
 
 describe('element feedback drafts', () => {
+  it('adds a comment only to the review containing the selection and keeps its saved draft', async () => {
+    const f = fixture()
+    const peer = {
+      ...f.task.value,
+      taskId: 'task-b',
+      client: { ...f.task.value.client!, sessionId: 'thread-b' }
+    }
+    const [first, second, outside] = f.nodes
+    const anchors = new Map([
+      [first!.id, 'task-a'],
+      [second!.id, 'task-b']
+    ])
+    f.reviewAnchors.value = anchors
+    mount(
+      defineComponent(
+        () => () =>
+          h(DesignTaskStatus, {
+            task: peer,
+            sessionId: 'tab-a',
+            anchor: second as unknown as SceneNode,
+            reviewAnchors: f.reviewAnchors.value,
+            requestDrafts: f.requestDrafts
+          })
+      )
+    )
+    const addButtons = () => document.querySelectorAll('.tp-feedback-marker-add').length
+    f.pageA.selection = [outside]
+    await expect.poll(addButtons).toBe(2)
+    const child = { ...first, id: 'child', name: 'Title', parent: first }
+    f.pageA.selection = [child]
+    await expect.poll(addButtons).toBe(1)
+    click('[aria-label="Add comment to Title"]')
+    await page.getByRole('textbox', { name: 'Element comment', exact: true }).fill('East only')
+    click('.tp-feedback-editor [type="submit"]')
+    await expect
+      .poll(async () => (await f.store.request({ operation: 'load', scope })).items)
+      .toMatchObject([{ nodeId: 'child', text: 'East only' }])
+    f.pageA.selection = [second]
+    await expect
+      .poll(() => document.querySelectorAll('[aria-label="Add comment to Button"]').length)
+      .toBe(1)
+    expect(markers()).toHaveLength(1)
+    f.reviewAnchors.value = new Map([[second!.id, null]])
+    await expect.poll(addButtons).toBe(2)
+  })
+
   it.each(
     ['Meta', 'Control'].flatMap((modifier) =>
       ['Enter', 'click'].map((action) => ({ modifier, action }))

@@ -23,6 +23,8 @@ type Marker = {
 }
 type FeedbackCanvasState = {
   enabled: boolean
+  taskId: string
+  reviewAnchors?: ReadonlyMap<string, string | null>
   fileKey?: string
   canDraft: boolean
   canAdd: boolean
@@ -36,16 +38,6 @@ type FeedbackCanvasElements = {
   batch: Readonly<Ref<HTMLElement | null>>
   commentInput: Readonly<Ref<HTMLTextAreaElement | null>>
   batchTrigger: () => Element | null | undefined
-}
-
-function visibleNodePage(node: SceneNode): string | null {
-  if (node.removed) return null
-  let page: BaseNode | null = node
-  while (page && page.type !== 'PAGE') {
-    if ('visible' in page && !page.visible) return null
-    page = page.parent
-  }
-  return page?.id ?? null
 }
 
 // Canvas interaction owns no draft storage or delivery state.
@@ -113,9 +105,22 @@ export function useFeedbackCanvas(
     commentMultiline.value = (elements.commentInput.value?.offsetHeight ?? 28) > 28
     const { canvas, pageId, bounds, zoom } = frame
     const selected = frame.selectedNode
+    let selectionOwner: string | null | undefined
     function project(node: SceneNode) {
       try {
-        if (visibleNodePage(node) !== pageId) return null
+        if (node.removed) return null
+        const anchors = node === selected && state.reviewAnchors
+        let current: BaseNode | null = node
+        while (current && current.type !== 'PAGE') {
+          if ('visible' in current && !current.visible) return null
+          if (anchors) {
+            // A shared anchor or multiple enclosing reviews leave the choice unresolved.
+            const owner = anchors.get(current.id)
+            if (owner !== undefined) selectionOwner = selectionOwner === undefined ? owner : null
+          }
+          current = current.parent
+        }
+        if (current?.id !== pageId) return null
         const box = node.absoluteBoundingBox
         return box && projectCanvasAnchor(box, bounds, zoom)
       } catch {
@@ -217,7 +222,9 @@ export function useFeedbackCanvas(
     if (
       state.canAdd &&
       selected &&
+      selectionRect &&
       selected.id !== suppressedNode &&
+      (!selectionOwner || selectionOwner === state.taskId) &&
       !state.drafts.some((draft) => draft.item.nodeId === selected.id)
     )
       add(selected, null)

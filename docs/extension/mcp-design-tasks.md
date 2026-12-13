@@ -426,6 +426,8 @@ when selection changes. Feedback failures cannot fail a canvas transaction. Moti
 reduced-motion preferences, and the scheduler stops when its last observer leaves.
 
 During an open anchored review, entering a selected element reveals its comment entry.
+If exactly one review anchor contains the selection, only that review offers a new
+element comment. Shared or unmatched selections keep their existing behavior.
 Saved comments become numbered markers in saved order. Editing hides only that marker;
 closing restores it. Delete renumbers remaining comments. The status count includes saved
 element comments only; a general comment has no marker and can be sent alone.

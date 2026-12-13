@@ -20,7 +20,11 @@ import { FEEDBACK_DRAFT_CONFLICT_MESSAGE } from '@/mcp/design-feedback'
 import { readFigmaSession } from '@/mcp/figma-session'
 import { getContainingPage } from '@/mcp/local-resources'
 
-const props = defineProps<FeedbackStateOptions>()
+const props = defineProps<
+  FeedbackStateOptions & {
+    reviewAnchors?: ReadonlyMap<string, string | null>
+  }
+>()
 const { show: showError } = useToast()
 const emit = defineEmits<{
   dismissBlocked: [blocked: boolean]
@@ -177,6 +181,8 @@ onClickOutside(editorElement, dismissEditor, {
 const canvas = useFeedbackCanvas(
   () => ({
     enabled: commentsEnabled.value,
+    taskId: props.task.taskId,
+    reviewAnchors: props.reviewAnchors,
     fileKey: scope.value?.fileKey,
     canDraft: canDraft.value,
     canAdd: canDraft.value && ready.value && !busy.value,

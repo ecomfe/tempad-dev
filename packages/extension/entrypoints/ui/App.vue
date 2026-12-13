@@ -46,6 +46,16 @@ const {
   requestLocalHostPermission
 } = useMcp(refreshAfterApply)
 
+const reviewAnchors = computed(() => {
+  if (designReviews.value.length < 2) return
+  const anchors = new Map<string, string | null>()
+  for (const { task, anchor } of designReviews.value) {
+    if (!anchor || anchor.removed || task.reviewClosed || task.status === 'cancelled') continue
+    anchors.set(anchor.id, anchors.has(anchor.id) ? null : task.taskId)
+  }
+  return anchors
+})
+
 const isMcpConnected = computed(() => status.value === 'connected')
 
 const mcpBadgeTone = computed(() => {
@@ -193,7 +203,7 @@ function activateMcp() {
     <DesignTaskStatus
       v-for="review in designReviews"
       :key="review.task.taskId"
-      :multiple="designReviews.length > 1"
+      :review-anchors="reviewAnchors"
       :task="review.task"
       :anchor="review.anchor"
       :action-result="review.result"
