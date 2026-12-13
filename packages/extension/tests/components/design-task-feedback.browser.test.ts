@@ -548,7 +548,7 @@ describe('element feedback drafts', () => {
     expect(getComputedStyle(add).pointerEvents).toBe('auto')
     expect(getComputedStyle(add).backgroundColor).toBe('rgba(0, 0, 0, 0)')
     expect(getComputedStyle(add).boxShadow).toBe('none')
-    expect(getComputedStyle(add).color).toBe('rgb(13, 153, 255)')
+    expect(getComputedStyle(add).color).toBe('rgb(0, 123, 229)')
     const brandIcon = await (await fetch('/icon.svg')).text()
     const original = new DOMParser().parseFromString(brandIcon, 'image/svg+xml').documentElement
     const geometry = (svg: Element) => ({
@@ -564,7 +564,7 @@ describe('element feedback drafts', () => {
     for (const path of icon.querySelectorAll('path')) {
       const style = getComputedStyle(path)
       expect(style.fill).toBe('none')
-      expect(style.stroke).toBe('rgb(13, 153, 255)')
+      expect(style.stroke).toBe('rgb(0, 123, 229)')
       expect(style.clipPath).toContain(style.d)
       const { a, b, c, d } = path.getScreenCTM()!
       expect(Math.hypot(a, b)).toBeCloseTo(Math.hypot(c, d), 8)
@@ -637,6 +637,32 @@ describe('element feedback drafts', () => {
       true,
       false
     ])
+  })
+
+  it('matches Agent contrast at the action row, including changes behind the same selection', async () => {
+    const f = fixture()
+    const fill = (value: number, opacity = 1) => ({
+      type: 'SOLID',
+      color: { r: value, g: value, b: value },
+      opacity
+    })
+    const surface = Object.assign(f.region, { fills: [fill(0.1)] })
+    const selected = f.nodes[1]!
+    f.pageA.selection = [selected]
+    const entry = page.getByRole('button', { name: 'Add comment to Button', exact: true })
+    await expect.element(entry).toBeVisible()
+    const stroke = () => getComputedStyle(entry.element().querySelector('path')!).stroke
+    await expect.poll(stroke).toBe('rgb(128, 202, 255)')
+    // Group opacity applies once, even with multiple opaque paints.
+    Object.assign(surface, { fills: [fill(0), fill(0)], opacity: 0.25 })
+    await expect.poll(stroke).toBe('rgb(0, 123, 229)')
+    Object.assign(f.pageA, { backgrounds: [fill(0.1)] })
+    await expect.poll(stroke).toBe('rgb(128, 202, 255)')
+    // The row can sit above its dark parent, over the page itself.
+    Object.assign(surface, { opacity: 1 })
+    Object.assign(f.pageA, { backgrounds: [fill(1)] })
+    selected.absoluteBoundingBox.y = surface.absoluteBoundingBox.y
+    await expect.poll(stroke).toBe('rgb(0, 123, 229)')
   })
 
   it('keeps markers below native tooltips and does not capture clicks through them', async () => {

@@ -250,7 +250,8 @@ bindCanvas(canvas)
           :class="{
             'tp-feedback-marker-sent': fadingNodes.has(marker.nodeId),
             'tp-feedback-marker-draft': marker.number !== null,
-            'tp-feedback-marker-add': marker.number === null
+            'tp-feedback-marker-add': marker.number === null,
+            'tp-feedback-marker-light': marker.lightIcon
           }"
           :disabled="busy || marker.occluded"
           :aria-label="
@@ -613,7 +614,6 @@ bindCanvas(canvas)
   border-radius: 8px;
   corner-shape: squircle;
   background: var(--color-bg, light-dark(#fff, #2c2c2c));
-  color: var(--color-icon-brand, #0d99ff);
   box-shadow: none;
   font: 500 11px/1 var(--font-family-ui, Inter, sans-serif);
   cursor: default;
@@ -633,6 +633,10 @@ bindCanvas(canvas)
 }
 .tp-feedback-marker-add {
   background: transparent;
+  color: #007be5;
+}
+.tp-feedback-marker-light {
+  color: #80caff;
 }
 .tp-feedback-marker-add:hover,
 .tp-feedback-marker-add:focus-visible {

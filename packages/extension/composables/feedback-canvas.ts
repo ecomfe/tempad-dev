@@ -18,6 +18,7 @@ type Marker = {
   x: number
   y: number
   occluded: boolean
+  lightIcon: boolean
 }
 type FeedbackCanvasState = {
   enabled: boolean
@@ -36,6 +37,51 @@ type FeedbackCanvasElements = {
   batch: Readonly<Ref<HTMLElement | null>>
   commentInput: Readonly<Ref<HTMLTextAreaElement | null>>
   batchTrigger: () => Element | null | undefined
+}
+
+function linear(channel: number): number {
+  return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+}
+
+function fillsAt(layer: BaseNode, x: number, y: number): readonly Paint[] {
+  if (layer.type === 'PAGE') return layer.backgrounds ?? []
+  if (!('fills' in layer)) return []
+  const box = layer.absoluteBoundingBox
+  if (!box || x < box.x || x > box.x + box.width || y < box.y || y > box.y + box.height) return []
+  const paints = layer.fills
+  return Array.isArray(paints) ? paints : []
+}
+
+// Composite solid ancestor fills at the action row without reading back Figma's GPU canvas.
+function prefersLightIcon(node: SceneNode, x: number, y: number): boolean {
+  let r = 0,
+    g = 0,
+    b = 0,
+    remaining = 1
+  for (let layer = node.parent; layer; layer = layer.parent) {
+    const paints = remaining ? fillsAt(layer, x, y) : []
+    for (let i = paints.length - 1; i >= 0 && remaining; i--) {
+      const paint = paints[i]!
+      if (paint.type !== 'SOLID' || paint.visible === false) continue
+      const alpha = remaining * (paint.opacity ?? 1)
+      r += paint.color.r * alpha
+      g += paint.color.g * alpha
+      b += paint.color.b * alpha
+      remaining -= alpha
+    }
+    // Layer opacity applies to the combined contents, including nested frames.
+    const opacity = 'opacity' in layer ? layer.opacity : 1
+    if (opacity < 1) {
+      r *= opacity
+      g *= opacity
+      b *= opacity
+      remaining = 1 - (1 - remaining) * opacity
+    }
+  }
+  const luminance =
+    0.2126 * linear(r + remaining) + 0.7152 * linear(g + remaining) + 0.0722 * linear(b + remaining)
+  // The two Agent blues (#007be5 and #80caff) have equal contrast at this luminance.
+  return luminance < 0.33286
 }
 
 // Canvas interaction owns no draft storage or delivery state.
@@ -149,7 +195,15 @@ export function useFeedbackCanvas(
           tooltip
         )
       )
-      markers.push({ node, nodeId: node.id, number, ...point, occluded })
+      const lightIcon =
+        number === null &&
+        !occluded &&
+        prefersLightIcon(
+          node,
+          bounds.x + (point.x + size / 2) / zoom,
+          bounds.y + (point.y + size / 2) / zoom
+        )
+      markers.push({ node, nodeId: node.id, number, ...point, occluded, lightIcon })
     }
     state.drafts.forEach((draft, index) => {
       if (draft.node) add(draft.node, index + 1)
