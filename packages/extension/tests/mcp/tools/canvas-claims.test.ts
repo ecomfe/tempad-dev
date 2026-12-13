@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { handleApplyCanvas } from '@/mcp/tools/canvas'
 import { CanvasClaims } from '@/mcp/tools/canvas/claims'
+import { pageSnapshot } from '@/mcp/tools/canvas/identity'
 
 import { createFixture } from '../../fakes/figma'
 
@@ -87,6 +88,33 @@ it('keeps destructive and page-wide work out of another active region', async ()
   expect(page.name).toBe(original)
   expect(fixture.getNode(a.root).removed).toBe(false)
 })
+
+it.each(['id', 'key'])(
+  'requires a read of the exact page before a stale edit by %s',
+  async (by) => {
+    const { claims, tasks } = setup()
+    const pageKey = 'review'
+    const created = await handleApplyCanvas(
+      { mode: 'create', page: { pageKey, name: 'Review' } },
+      claims.check('a')
+    )
+    const page = created.page!
+    tasks.get('a')!.status = 'completed'
+    claims.sync(tasks)
+    const other = pageSnapshot(figma.currentPage)
+    expect(page.id).not.toBe(other.id)
+    claims.read('b', { roots: [], page: other })
+    const identity = by === 'id' ? { id: page.id } : { pageKey }
+    const update = () =>
+      handleApplyCanvas(
+        { mode: 'update', page: { ...identity, name: 'Revised' } },
+        claims.check('b')
+      )
+    await expect(update()).rejects.toThrow(`Reread page "${page.id}" with get_structure`)
+    claims.read('b', { roots: [], page })
+    expect((await update()).page?.name).toBe('Revised')
+  }
+)
 
 it('protects a whole existing top-level region across native and markup edits', async () => {
   const { claims, fixture, rename } = setup()

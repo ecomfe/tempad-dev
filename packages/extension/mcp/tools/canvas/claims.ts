@@ -5,7 +5,7 @@ import { TEMPAD_MCP_ERROR_CODES } from '@tempad-dev/shared'
 import type { ParsedCanvasInput } from './model'
 
 import { createCodedError } from '../../errors'
-import { lookupNodeById, walkSpecs } from './reconcile/nodes'
+import { lookupNodeById, pageByKey, walkSpecs } from './reconcile/nodes'
 import { walkAuthoringNodes } from './traversal'
 
 export type CheckCanvasWrite = (input: ParsedCanvasInput) => Promise<(() => void) | undefined>
@@ -143,17 +143,22 @@ export class CanvasClaims {
         (owner.fileChanged || owner.stale.has(root.id)) &&
         !owner.reread.has(root.id) &&
         !owner.reread.has(target.id)
-      const pageId = 'page' in input ? input.page?.id : undefined
-      const staleFile =
-        !root &&
-        file &&
-        (owner.fileChanged || owner.stale.size) &&
-        (pageId ? !owner.reread.has(pageId) : !owner.reread.size)
-      if (staleTarget || staleFile)
+      if (staleTarget)
         throw createCodedError(
           TEMPAD_MCP_ERROR_CODES.DESIGN_TARGET_CHANGED,
-          'Another task changed this region. Reread the affected target or page with get_code or get_structure and recompute the edit.'
+          'Reread the target or its top-level region with get_code or get_structure before recomputing this edit.'
         )
+      if (!root && file && (owner.fileChanged || owner.stale.size)) {
+        const page = 'page' in input ? input.page : undefined
+        const pageId = page?.id ?? (page?.pageKey ? pageByKey(page.pageKey)?.id : undefined)
+        if (pageId ? !owner.reread.has(pageId) : !owner.reread.size)
+          throw createCodedError(
+            TEMPAD_MCP_ERROR_CODES.DESIGN_TARGET_CHANGED,
+            pageId
+              ? `Reread page "${pageId}" with get_structure using pageId before recomputing this edit.`
+              : 'Reread the affected design with get_code or get_structure before recomputing this edit.'
+          )
+      }
       if (file) owner.file = true
       if (root) owner.roots.add(root.id)
       // A resource import can have side effects even when the subsequent apply fails.
