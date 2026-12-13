@@ -595,7 +595,7 @@ describe('element feedback drafts', () => {
     expect(nativeDown).toHaveBeenCalledTimes(2)
   })
 
-  it('keeps both outer edges and the open centers of the rendered TemPad planes', async () => {
+  it('keeps the two outlined parallelograms and their overlap open at icon size', async () => {
     const f = fixture()
     f.pageA.selection = [f.nodes[0]]
     const entry = page.getByRole('button', { name: 'Add comment to Heading' })
@@ -615,20 +615,14 @@ describe('element feedback drafts', () => {
     pixels.height = image.height
     const ctx = pixels.getContext('2d')!
     ctx.drawImage(image, 0, 0)
-    const ink = (x: number) =>
-      ctx.getImageData((x / width) * pixels.width, pixels.height / 2, 1, 1).data[0]! < 128
-    // Sample both strokes, the hollow parts, the gap and the outside of the mark.
-    expect([0.5, 1.5, 3, 4.6, 7, 9.4, 11, 12.5, 13.5].map(ink)).toEqual([
-      false,
-      true,
-      false,
-      true,
-      false,
-      true,
-      false,
-      true,
-      false
-    ])
+    const scaleX = pixels.width / width
+    const scaleY = pixels.height / height
+    const ink = (x: number, y: number) =>
+      ctx.getImageData(x * scaleX, y * scaleY, 1, 1).data[0]! < 128
+    // Four upright strokes across the middle, with a hollow intersection.
+    const across = [1, 2, 4, 5.5, 7, 8.5, 10, 12, 13]
+    expect(across.filter((x) => ink(x, 7))).toEqual([2, 5.5, 8.5, 12])
+    expect([5.5, 7, 8.5].map((y) => ink(7, y))).toEqual([true, false, true])
   })
 
   it('matches Agent contrast at the action row, including changes behind the same selection', async () => {
