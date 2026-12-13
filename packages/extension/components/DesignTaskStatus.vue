@@ -24,6 +24,7 @@ import {
   type CanvasOverlayFrame
 } from '@/mcp/canvas-overlay'
 import { getContainingPage } from '@/mcp/local-resources'
+import { readTabRecords, saveTabRecords } from '@/mcp/tab-records'
 import { getCanvas } from '@/utils/figma'
 
 const props = defineProps<{
@@ -266,16 +267,19 @@ useDraggable(toolbar, {
   onEnd: (_, event) => endDrag(event)
 })
 
+function savedPositions() {
+  return readTabRecords(positionStorageKey).filter(
+    (item): item is { key: string; x: number; y: number } =>
+      typeof item.key === 'string' && Number.isFinite(item.x) && Number.isFinite(item.y)
+  )
+}
+
 function savePosition() {
-  if (!positionKey.value) return
-  try {
-    window.sessionStorage.setItem(
-      positionStorageKey,
-      JSON.stringify({ key: positionKey.value, ...offset })
-    )
-  } catch {
-    // Moving the bar still works when tab storage is unavailable.
-  }
+  const key = positionKey.value
+  if (!key) return
+  const positions = savedPositions().filter((item) => item.key !== key)
+  if (offset.x || offset.y) positions.push({ key, ...offset })
+  saveTabRecords(positionStorageKey, positions.slice(-256))
 }
 
 function finishDrag(commit: boolean) {
@@ -399,14 +403,8 @@ watch(
   positionKey,
   (key) => {
     finishDrag(false)
-    offset = { x: 0, y: 0 }
-    try {
-      const saved = JSON.parse(window.sessionStorage.getItem(positionStorageKey) ?? 'null')
-      if (key && saved?.key === key && Number.isFinite(saved.x) && Number.isFinite(saved.y))
-        offset = { x: saved.x, y: saved.y }
-    } catch {
-      // Ignore an unavailable or malformed saved position.
-    }
+    const saved = key && savedPositions().find((item) => item.key === key)
+    offset = saved ? { x: saved.x, y: saved.y } : { x: 0, y: 0 }
     updateProjection(lastFrame)
   },
   { immediate: true }

@@ -42,6 +42,7 @@ import { readFigmaSession } from '@/mcp/figma-session'
 import { getContainingPage, getNodeById } from '@/mcp/local-resources'
 import { MCP_LOCAL_HOST_PERMISSION_ERROR, MCP_PERMISSION_REQUEST_EVENT } from '@/mcp/permissions'
 import { runMcpTool } from '@/mcp/runtime'
+import { readTabRecords, saveTabRecords } from '@/mcp/tab-records'
 import { CanvasClaims } from '@/mcp/tools/canvas/claims'
 import { observeCanvasPlacement } from '@/mcp/tools/canvas/feedback'
 import { layoutReady, options, runtimeMode } from '@/ui/state'
@@ -66,28 +67,6 @@ function isDesignRegion(
       node.type === 'COMPONENT' ||
       node.type === 'COMPONENT_SET')
   )
-}
-
-function readTabRecords(key: string): unknown[] {
-  try {
-    const value: unknown = JSON.parse(window.sessionStorage.getItem(key) ?? '[]')
-    return Array.isArray(value) ? value : [value]
-  } catch {
-    return []
-  }
-}
-
-function saveTabRecords(key: string, records: unknown[]) {
-  try {
-    if (!records.length) window.sessionStorage.removeItem(key)
-    else
-      window.sessionStorage.setItem(
-        key,
-        JSON.stringify(records.length === 1 ? records[0] : records)
-      )
-  } catch {
-    // Storage is best effort. Live controls still work without it.
-  }
 }
 
 type DesignReview = {
@@ -559,10 +538,7 @@ export const useMcp = createSharedComposable((onApplied?: CanvasListener) => {
   async function restoreDesignAnchor(review: DesignReview): Promise<void> {
     const { task } = review
     if (task.status === 'cancelled') return
-    const saved = readTabRecords(anchorStorageKey).find(
-      (item): item is Record<string, unknown> =>
-        !!item && typeof item === 'object' && 'taskId' in item && item.taskId === task.taskId
-    )
+    const saved = readTabRecords(anchorStorageKey).find((item) => item.taskId === task.taskId)
     if (saved?.fileKey !== task.target.fileKey || typeof saved.nodeId !== 'string') return
     if (task.target.sessionId !== sessionId && !review.restored) {
       if (!RESUMABLE_DESIGN_TASK_STATUSES.includes(task.status)) return

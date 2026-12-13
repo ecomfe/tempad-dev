@@ -619,11 +619,14 @@ describe('design task status and canvas overlay', () => {
     }
   )
 
-  it('resets with a double click without focusing the bar or stealing button actions', async () => {
+  it('resets only the double-clicked bar without stealing focus or button actions', async () => {
     await page.viewport(900, 700)
     window.sessionStorage.setItem(
       'tempad-dev:design-status-position',
-      JSON.stringify({ key: JSON.stringify(['file-a', 'task-a', 'node-a']), x: -40, y: 50 })
+      JSON.stringify([
+        { key: JSON.stringify(['file-a', 'task-a', 'node-a']), x: -40, y: 50 },
+        { key: JSON.stringify(['file-a', 'task-b', 'node-b']), x: -20, y: 10 }
+      ])
     )
     const f = fixture()
     f.anchor.value = f.node as unknown as SceneNode
@@ -643,6 +646,12 @@ describe('design task status and canvas overlay', () => {
     expect(f.stop).toHaveBeenCalledOnce()
     expect(toolbarPosition()).toEqual({ x: 240, y: 116 })
     expect(f.api.viewport.scrollAndZoomIntoView).not.toHaveBeenCalled()
+    f.task.value = { ...f.initial, taskId: 'task-b' }
+    f.anchor.value = { ...f.node, id: 'node-b' } as unknown as SceneNode
+    await expect.poll(toolbarPosition).toEqual({ x: 200, y: 136 })
+    f.task.value = f.initial
+    f.anchor.value = f.node as unknown as SceneNode
+    await expect.poll(toolbarPosition).toEqual({ x: 240, y: 116 })
   })
 
   it('clips the toolbar at the canvas edges without changing its anchor offset or width', async () => {
