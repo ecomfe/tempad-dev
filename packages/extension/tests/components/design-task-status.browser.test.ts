@@ -57,6 +57,7 @@ function fixture(
     parent: { id: 'page-a', type: 'PAGE', parent: null }
   }
   const anchor = shallowRef<SceneNode | null>(null)
+  const reviewAnchors = shallowRef<ReadonlyMap<string, string | null>>()
   const restored = shallowRef(false)
   const stop = vi.fn()
   const done = vi.fn()
@@ -66,6 +67,7 @@ function fixture(
         h(DesignTaskStatus, {
           task: task.value,
           anchor: anchor.value,
+          reviewAnchors: reviewAnchors.value,
           sessionId: 'tab-a',
           restored: restored.value,
           sendFeedback,
@@ -92,6 +94,7 @@ function fixture(
     initial,
     restored,
     anchor,
+    reviewAnchors,
     node,
     stop,
     done,
@@ -161,6 +164,31 @@ describe('design task status and canvas overlay', () => {
     rows[1]!.querySelector<HTMLButtonElement>('.tp-design-stop')!.click()
     expect(stop.mock.calls).toEqual([['task-b']])
   })
+  it('keeps the live state visible beside long task titles on the canvas and in the panel', async () => {
+    const f = fixture()
+    const title = 'Gallery 57426bc2 '.repeat(5).trim()
+    f.task.value = { ...f.initial, title }
+    f.anchor.value = f.node as unknown as SceneNode
+    f.reviewAnchors.value = new Map([[f.node.id, f.initial.taskId]])
+    f.panel.style.width = '220px'
+    await nextTick()
+    const canvas = document.querySelector<HTMLElement>('.tp-design-label-text')!
+    const panel = f.panel.querySelector<HTMLElement>('.tp-design-locate > span')!
+    for (const label of [canvas, panel]) {
+      expect(label.textContent).toBe(`${title} · active`)
+      expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth)
+      const name = label.querySelector('.tp-design-title')!
+      expect(name.scrollWidth).toBeGreaterThan(name.clientWidth)
+    }
+    f.task.value = { ...f.task.value, operation: 'reading' }
+    await nextTick()
+    expect(canvas.textContent).toBe(`${title} · reading`)
+    f.task.value = { ...f.task.value, operation: null, status: 'completed' }
+    await nextTick()
+    expect(canvas.textContent).toBe(`${title} · completed`)
+    expect(canvas.scrollWidth).toBeLessThanOrEqual(canvas.clientWidth)
+  })
+
   it('stops immediately without confirmation and clears drafts after cancellation', async () => {
     const requestDrafts = vi
       .fn<NonNullable<InstanceType<typeof DesignTaskStatus>['$props']['requestDrafts']>>()

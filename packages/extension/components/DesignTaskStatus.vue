@@ -221,8 +221,8 @@ const activity = computed(() => {
   return `${name} is working on the design`
 })
 
-const label = computed(() =>
-  props.reviewAnchors ? `${props.task?.title} · ${activity.value}` : activity.value
+const canvasState = computed(() =>
+  props.task?.status === 'active' ? (props.task.operation ?? 'active') : props.task?.status
 )
 const panelDesigning = computed(
   () => showProgress.value && props.task?.status === 'active' && local.value
@@ -232,7 +232,7 @@ const panelLabel = computed(() =>
     ? `${props.task?.title} · ${props.task?.status}`
     : panelDesigning.value
       ? `${props.task?.client?.name || 'The agent'} is designing`
-      : label.value
+      : activity.value
 )
 
 onMounted(() => {
@@ -463,7 +463,12 @@ onScopeDispose(() => {
         :disabled="!canLocate"
         @click.stop="locate"
       >
-        <span :class="{ 'tp-design-shimmer': panelDesigning }">{{ panelLabel }}</span>
+        <span :class="{ 'tp-design-shimmer': panelDesigning }">
+          <template v-if="reviewAnchors"
+            ><span class="tp-design-title">{{ task.title }}</span> · {{ task.status }}</template
+          >
+          <template v-else>{{ panelLabel }}</template>
+        </span>
       </button>
       <div ref="panelControls" class="tp-design-panel-actions" />
     </div>
@@ -510,8 +515,12 @@ onScopeDispose(() => {
               class="tp-design-label-text"
               :class="{ 'tp-design-shimmer': showProgress }"
               aria-hidden="true"
-              >{{ label }}</span
             >
+              <template v-if="reviewAnchors"
+                ><span class="tp-design-title">{{ task.title }}</span> · {{ canvasState }}</template
+              >
+              <template v-else>{{ activity }}</template>
+            </span>
             <span class="tp-design-live-label" role="status" aria-live="polite">{{
               panelLabel
             }}</span>
@@ -719,6 +728,16 @@ onScopeDispose(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   font-weight: 500;
+}
+.tp-design-label-text:has(> .tp-design-title),
+.tp-design-locate > span:has(> .tp-design-title) {
+  display: flex;
+  white-space: pre;
+}
+.tp-design-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .tp-design-live-label {
   position: absolute;

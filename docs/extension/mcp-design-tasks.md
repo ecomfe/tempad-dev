@@ -407,7 +407,8 @@ is restored without navigation; a newer anchor, Done, or cancellation wins over 
 
 The canvas bar shows the agent-reported name, activity from existing read/write signals,
 comments, and Stop/Done. Without live turn controls, the Codex status bar shows an active
-task between confirmed reads and writes. When interruption is unavailable, Stop's tooltip
+task between confirmed reads and writes. With multiple reviews, only the task title can
+truncate. The status remains visible beside it. When interruption is unavailable, Stop's tooltip
 describes its effect in Figma. The panel status locates that same anchor. With no usable anchor,
 task controls remain in the panel while canvas/comment/Locate controls are unavailable;
 drafts are retained. Paused, expired, interrupted, and completed open tasks retain comments
