@@ -24,6 +24,12 @@ export class CodexDiscoveryError extends CodexIpcError {
   }
 }
 
+export class CodexIpcUnavailable extends CodexIpcError {
+  constructor() {
+    super('Codex App IPC is unavailable. Open the original conversation in Codex.')
+  }
+}
+
 export function codexSocketPaths(context: HostContext): string[] {
   if (process.platform === 'win32') return [WINDOWS_PIPE]
   if (!process.getuid) return []
@@ -166,9 +172,7 @@ export class CodexIpc {
         client?.close()
       }
     }
-    throw new CodexIpcError(
-      'Codex App IPC is unavailable. Open the original conversation in Codex.'
-    )
+    throw new CodexIpcUnavailable()
   }
 
   private receive(message: Message): void {

@@ -9,7 +9,7 @@ import type { ServerQueuedMessage } from '../src/agent-clients/codex-queue-rpc'
 import type { CodexServerQueueState } from '../src/agent-clients/codex-server-queue'
 
 import { CodexAppFeedback } from '../src/agent-clients/codex-feedback'
-import { CodexIpcError } from '../src/agent-clients/codex-ipc'
+import { CodexIpcError, CodexIpcUnavailable } from '../src/agent-clients/codex-ipc'
 import {
   CodexNativeQueue,
   CodexQueueUnavailable,
@@ -90,11 +90,14 @@ async function fixture(existing?: string) {
     },
     onDisconnect: () => () => {}
   }
+  const desktopThread = vi.fn<(id: string) => Promise<boolean>>().mockResolvedValue(false)
+  const load = vi.fn()
+  const open = vi.fn(async () => connection)
   const native = new CodexAppFeedback(directory, {
-    open: async () => connection,
+    open,
     retryMs: 1,
-    load: vi.fn(),
-    nativeQueue: new CodexNativeQueue(read, readServer, server)
+    load,
+    nativeQueue: new CodexNativeQueue(read, readServer, server, desktopThread)
   })
   cleanups.push(() => native.close())
   const controller = new AbortController()
@@ -104,6 +107,9 @@ async function fixture(existing?: string) {
     native.enqueue(binding, 'task-a', value, controller.signal, validate, dispatched)
   return {
     directory,
+    desktopThread,
+    load,
+    open,
     messages: () => messages,
     setMessages: (value: CodexQueuedMessage[]) => {
       messages = value
@@ -148,6 +154,67 @@ async function seedReceipts(f: Awaited<ReturnType<typeof fixture>>, count: numbe
 }
 
 describe('native Codex queue admission', () => {
+  it('also accepts a verified server queue on a desktop without any legacy socket', async () => {
+    const f = await fixture()
+    f.desktopThread.mockResolvedValue(true)
+    f.readServer.mockResolvedValue({ hasMessages: false })
+    f.open.mockRejectedValue(new CodexIpcUnavailable())
+    await f.send()
+    expect(f.serverMessages().map((message) => message.clientUserMessageId)).toEqual([feedback.id])
+    expect(f.load).not.toHaveBeenCalled()
+  })
+
+  it('uses the exact persisted desktop queue without opening a conversation or claiming Steer', async () => {
+    const f = await fixture()
+    f.connection.owner.mockRejectedValue(new CodexIpcError('no-client-found'))
+    f.desktopThread.mockResolvedValue(true)
+    f.readServer.mockResolvedValue({ hasMessages: false })
+    expect(await f.native.route(binding)).toBe('queue')
+    await f.send()
+    await f.send()
+    expect(f.desktopThread).toHaveBeenCalledWith('thread-a')
+    expect(f.server.add).toHaveBeenCalledExactlyOnceWith(
+      'thread-a',
+      feedback.id,
+      expect.stringContaining('Markdown'),
+      expect.any(AbortSignal)
+    )
+    expect(f.load).not.toHaveBeenCalled()
+    expect(f.connection.broadcast).not.toHaveBeenCalled()
+    expect(f.request).not.toHaveBeenCalled()
+    await expect(f.send({ ...feedback, mode: 'steer', id: 'steer' })).rejects.toThrow(/Steer/)
+    expect(f.server.add).toHaveBeenCalledOnce()
+    await f.native.cancelQueued('task-a')
+    expect(f.serverMessages()).toHaveLength(0)
+  })
+
+  it('rechecks desktop membership and never bypasses a populated legacy queue', async () => {
+    const f = await fixture()
+    f.connection.owner.mockRejectedValue(new CodexIpcError('no-client-found'))
+    f.desktopThread.mockResolvedValue(true)
+    f.readServer.mockResolvedValue({ hasMessages: false })
+    expect(await f.native.route(binding)).toBe('queue')
+    f.setMessages([{ id: 'native' }])
+    f.load.mockRejectedValue(new Error('unloaded'))
+    await expect(f.send()).rejects.toThrow('unloaded')
+    expect(f.server.add).not.toHaveBeenCalled()
+    expect(f.messages()).toEqual([{ id: 'native' }])
+  })
+
+  it('does not bypass an incompatible owner or an uncertain discovery', async () => {
+    const f = await fixture()
+    f.desktopThread.mockResolvedValue(true)
+    f.readServer.mockResolvedValue({ hasMessages: false })
+    for (const error of [
+      new CodexIpcError('unsupported'),
+      new CodexIpcError('no-client-found', true)
+    ]) {
+      f.connection.owner.mockRejectedValue(error)
+      await expect(f.send()).rejects.toBe(error)
+    }
+    expect(f.server.add).not.toHaveBeenCalled()
+  })
+
   it('appends to the server queue without replacing existing native messages', async () => {
     const f = await fixture()
     f.readServer.mockResolvedValue({ hasMessages: true })

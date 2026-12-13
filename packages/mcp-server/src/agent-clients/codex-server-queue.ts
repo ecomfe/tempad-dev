@@ -3,6 +3,26 @@ import { join } from 'node:path'
 
 export type CodexServerQueueState = { hasMessages: boolean } | null
 
+/** The queue store alone cannot distinguish a Desktop conversation from a CLI thread. */
+export async function isDesktopThread(conversationId: string, home: string): Promise<boolean> {
+  try {
+    const { DatabaseSync } = await import('node:sqlite')
+    const database = new DatabaseSync(join(home, 'state_5.sqlite'), { readOnly: true })
+    try {
+      return !!database
+        .prepare(
+          "SELECT 1 FROM threads WHERE id = ? AND originator = 'Codex Desktop' AND archived = 0"
+        )
+        .get(conversationId)
+    } finally {
+      database.close()
+    }
+  } catch {
+    // A missing database or an unknown schema is not evidence of a desktop conversation.
+    return false
+  }
+}
+
 /** A missing database identifies an older store; an unreadable store is never empty. */
 export async function readCodexServerQueue(
   conversationId: string,

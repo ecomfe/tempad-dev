@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { readCodexServerQueue } from '../src/agent-clients/codex-server-queue'
+import { isDesktopThread, readCodexServerQueue } from '../src/agent-clients/codex-server-queue'
 
 let directory: string
 let database: DatabaseSync | undefined
@@ -31,6 +31,21 @@ function createDatabase() {
 }
 
 describe('Codex server queue observation', () => {
+  it('requires a live desktop record in the originating store without creating or changing it', async () => {
+    expect(await isDesktopThread('a', directory)).toBe(false)
+    expect(await readdir(directory)).toEqual([])
+    database = new DatabaseSync(join(directory, 'state_5.sqlite'))
+    database.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE threads (id TEXT PRIMARY KEY, originator TEXT, archived INTEGER);
+      INSERT INTO threads VALUES ('a', 'Codex Desktop', 0), ('b', 'Codex Desktop', 1), ('c', 'cli', 0);
+    `)
+    expect(await isDesktopThread('a', directory)).toBe(true)
+    for (const id of ['b', 'c', 'other']) expect(await isDesktopThread(id, directory)).toBe(false)
+    database.exec('DROP TABLE threads')
+    expect(await isDesktopThread('a', directory)).toBe(false)
+  })
+
   it('distinguishes an absent database without creating one', async () => {
     expect(await readCodexServerQueue('thread-a', directory)).toBeNull()
     expect(await readdir(directory)).toEqual([])

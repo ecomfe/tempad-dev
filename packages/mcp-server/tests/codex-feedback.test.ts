@@ -683,14 +683,14 @@ describe('Codex feedback delivery', () => {
 
   it('discovers exact conversations and sends the review directly as user input', async () => {
     const f = await fixture()
-    expect(await f.native.available(binding)).toBe(true)
+    expect(await f.native.route(binding)).toBe('owner')
     expect(f.owner).toHaveBeenCalledWith('thread-a', undefined, 2000)
     expect(
-      await f.native.available({
+      await f.native.route({
         client: { kind: 'claude', name: 'Claude', sessionId: 'thread-a' }
       })
-    ).toBe(false)
-    expect(await f.native.available({ client: { kind: 'codex', name: 'Codex' } })).toBe(false)
+    ).toBeUndefined()
+    expect(await f.native.route({ client: { kind: 'codex', name: 'Codex' } })).toBeUndefined()
     await f.send()
     expect(f.owner).toHaveBeenCalledWith('thread-a', expect.any(AbortSignal))
     const [method, version, params, owner] = f.request.mock.calls[0]!
@@ -844,7 +844,7 @@ describe('Codex feedback delivery', () => {
   it('leaves unloaded conversations alone during polls and loads only the explicitly submitted conversation', async () => {
     const f = await fixture()
     f.owner.mockRejectedValue(new CodexIpcError('no-client-found'))
-    expect(await f.native.available(binding)).toBe(false)
+    expect(await f.native.route(binding)).toBeUndefined()
     expect(f.load).not.toHaveBeenCalled()
     f.load.mockImplementationOnce(async () => {
       f.owner.mockRejectedValueOnce(new CodexIpcError('no-client-found'))
@@ -853,7 +853,7 @@ describe('Codex feedback delivery', () => {
     await f.send()
     expect(f.load).toHaveBeenCalledExactlyOnceWith('thread-a', expect.any(AbortSignal), undefined)
     expect(f.request).toHaveBeenCalledOnce()
-    expect(await f.native.available(binding)).toBe(true)
+    expect(await f.native.route(binding)).toBe('owner')
   })
 
   it('rediscovers an owner that loads after the first post-open query', async () => {

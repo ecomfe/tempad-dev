@@ -654,7 +654,7 @@ describe('Hub runtime module', () => {
       HOME: `${fixture.directory}/host-b`,
       TMPDIR: fixture.directory
     })
-    const available = vi.spyOn(CodexAppFeedback.prototype, 'available').mockResolvedValue(true)
+    const available = vi.spyOn(CodexAppFeedback.prototype, 'route').mockResolvedValue('owner')
     vi.spyOn(CodexAppLifecycle.prototype, 'watch').mockImplementation(() => {})
     const attach = vi.spyOn(DesignTasks.prototype, 'attachClient')
     const { startHub } = await loadRuntime()

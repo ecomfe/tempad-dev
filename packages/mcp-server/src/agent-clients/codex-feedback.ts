@@ -13,7 +13,13 @@ import type { ClientBinding } from './types'
 
 import { HISTORY_RETENTION_MS } from '../history-retention'
 import { hostEnvironment } from '../process-environment'
-import { CodexDiscoveryError, CodexIpc, CodexIpcError, codexSocketPaths } from './codex-ipc'
+import {
+  CodexDiscoveryError,
+  CodexIpc,
+  CodexIpcError,
+  CodexIpcUnavailable,
+  codexSocketPaths
+} from './codex-ipc'
 import {
   CodexNativeQueue,
   CodexQueueUnavailable,
@@ -39,6 +45,16 @@ export const CODEX_APP_FEEDBACK: AgentCapabilities = {
   steerDelivery: 'native',
   reason:
     'Queue waits for the current response to finish. Steer sends comments to the active response.'
+}
+
+export const CODEX_QUEUE_ONLY: AgentCapabilities = {
+  interrupt: false,
+  continue: false,
+  queue: true,
+  steer: false,
+  queueDelivery: 'native',
+  reason:
+    'Codex accepts queued comments. Stop blocks further design edits but cannot interrupt the active response.'
 }
 
 export function codexFeedbackTurn(
@@ -97,6 +113,7 @@ export function codexFeedbackSteer(
 }
 
 type Connection = Pick<CodexIpc, 'owner' | 'close'> & CodexQueueConnection
+type FeedbackRoute = 'owner' | 'queue' | undefined
 type Receipt = {
   signature: string
   status: string
@@ -180,7 +197,7 @@ export class CodexAppFeedback {
   private readonly cancelledTasks = new Set<string>()
   private readonly pendingTasks = new Map<string, Promise<void>>()
   private readonly queues = new Map<string, { pending: Promise<void>; contexts: Set<string> }>()
-  private readonly availability = new Map<string, { available: boolean; expiresAt: number }>()
+  private readonly availability = new Map<string, { route: FeedbackRoute; expiresAt: number }>()
   private readonly hostQueues = new Map<string, CodexNativeQueue>()
   private receiptScan?: AsyncGenerator<string>
   private reconciliation?: Promise<void>
@@ -245,26 +262,55 @@ export class CodexAppFeedback {
     }
   }
 
-  async available(binding: ClientBinding): Promise<boolean> {
+  /** Only an absent owner can fall back to the desktop queue. A rejection is final. */
+  private async discover(
+    id: string,
+    context?: HostContext,
+    signal?: AbortSignal,
+    load?: (connection: Connection) => Promise<string>
+  ) {
+    let connection: Connection | undefined
+    let owner: string | undefined
+    try {
+      try {
+        connection = await this.open(context)
+        owner = signal
+          ? await connection.owner(id, signal)
+          : await connection.owner(id, undefined, 2000)
+      } catch (error) {
+        const unloaded = isUnloadedConversation(error)
+        if (
+          (unloaded || error instanceof CodexIpcUnavailable) &&
+          (context || this.nativeQueue) &&
+          (await this.queue(context).supportsQueueOnly(id))
+        )
+          return
+        if (!unloaded || !connection || !load) throw error
+        owner = await load(connection)
+      }
+      return { connection, owner }
+    } finally {
+      if (!owner) connection?.close()
+    }
+  }
+
+  async route(binding: ClientBinding): Promise<FeedbackRoute> {
     const { sessionId } = binding.client
-    if (!sessionId || !nativeFeedback(binding.client) || this.shutdown.signal.aborted) return false
+    if (!sessionId || !nativeFeedback(binding.client) || this.shutdown.signal.aborted) return
     const key = hostConversationKey(sessionId, binding.hostContext)
     const cached = this.availability.get(key)
-    if (cached && cached.expiresAt > Date.now()) return cached.available
-    let connection: Connection | undefined
-    let available = false
+    if (cached && cached.expiresAt > Date.now()) return cached.route
+    let route: FeedbackRoute
     try {
-      connection = await this.open(binding.hostContext)
-      await connection.owner(sessionId, undefined, 2000)
-      available = true
+      const target = await this.discover(sessionId, binding.hostContext)
+      target?.connection.close()
+      route = target ? 'owner' : 'queue'
     } catch {
       /* Keep drafts until native conversation delivery becomes available. */
-    } finally {
-      connection?.close()
     }
     if (this.availability.size >= 256) this.availability.clear()
-    this.availability.set(key, { available, expiresAt: Date.now() + 10000 })
-    return available
+    this.availability.set(key, { route, expiresAt: Date.now() + 10000 })
+    return route
   }
 
   enqueue(
@@ -407,18 +453,24 @@ export class CodexAppFeedback {
         await delay(this.retryMs, undefined, { signal })
         continue
       }
-      const connection = await this.open(context)
+      const target = await this.discover(
+        conversationId,
+        context,
+        signal,
+        loaded
+          ? undefined
+          : (ipc) => {
+              signal.throwIfAborted()
+              validate()
+              loaded = true
+              return this.loadOwner(ipc, conversationId, signal, validate, context)
+            }
+      )
+      if (!target && feedback.mode === 'steer')
+        throw new Error(
+          'Steer is unavailable in this Codex App. Comments are saved. Use Queue to send them.'
+        )
       try {
-        let owner: string
-        try {
-          owner = await connection.owner(conversationId, signal)
-        } catch (error) {
-          if (!isUnloadedConversation(error) || loaded) throw error
-          signal.throwIfAborted()
-          validate()
-          loaded = true
-          owner = await this.loadOwner(connection, conversationId, signal, validate, context)
-        }
         this.availability.delete(hostConversationKey(conversationId, context))
         signal.throwIfAborted()
         validate()
@@ -434,7 +486,7 @@ export class CodexAppFeedback {
           await unlink(path)
           throw error
         }
-        if (feedback.mode === 'queue' && !nativeQueueUnavailable) {
+        if (!target || (feedback.mode === 'queue' && !nativeQueueUnavailable)) {
           const receipt: Receipt = {
             ...pendingReceipt,
             delivery: 'queue',
@@ -445,8 +497,8 @@ export class CodexAppFeedback {
           let attempted = false
           try {
             await this.queue(context).admit(
-              connection,
-              owner,
+              target?.connection,
+              target?.owner,
               conversationId,
               taskId,
               feedback,
@@ -472,7 +524,7 @@ export class CodexAppFeedback {
           } catch (error) {
             if (!attempted || (error instanceof CodexIpcError && !error.uncertain)) {
               await unlink(path)
-              if (!(error instanceof CodexQueueUnavailable)) throw error
+              if (!target || !(error instanceof CodexQueueUnavailable)) throw error
               // Avoid repeating full conversation snapshots on every busy-turn retry.
               nativeQueueUnavailable = true
               // Recheck both queues before the bounded idle-turn fallback. A pending
@@ -503,6 +555,7 @@ export class CodexAppFeedback {
             }
           }
         }
+        const { connection, owner } = target
         let response: Record<string, unknown>
         let steered = false
         try {
@@ -595,7 +648,7 @@ export class CodexAppFeedback {
           return
         }
       } finally {
-        connection.close()
+        target?.connection.close()
       }
       await delay(this.retryMs, undefined, { signal })
     }

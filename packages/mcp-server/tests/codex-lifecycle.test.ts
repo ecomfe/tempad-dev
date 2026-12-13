@@ -329,7 +329,7 @@ describe('hook-free task lifecycle', () => {
       }
     })
     const feedback = {
-      available: vi.fn().mockResolvedValue(true),
+      route: vi.fn().mockResolvedValue('owner'),
       cancelQueued: vi.fn().mockResolvedValue(undefined),
       close: vi.fn()
     } as unknown as NonNullable<ConstructorParameters<typeof AgentClients>[1]>

@@ -507,7 +507,7 @@ describe('connection-scoped native routing', () => {
     const store = new DesignTaskStore(join(root, 'tasks.json'))
     let tasks = new DesignTasks({ createId: () => 'task-a', store })
     const feedback = new CodexAppFeedback(root)
-    const available = vi.spyOn(feedback, 'available').mockResolvedValue(true)
+    const available = vi.spyOn(feedback, 'route').mockResolvedValue('owner')
     const interrupt = vi.fn(async () => true)
     const native = {
       watch: vi.fn(),
@@ -610,10 +610,10 @@ describe('connection-scoped native routing', () => {
     const feedback = new CodexAppFeedback(await directory())
     cleanups.push(() => feedback.close())
     expect(
-      await feedback.available({
+      await feedback.route({
         client: { kind: 'codex-app', name: 'Codex', sessionId: 'thread' }
       })
-    ).toBe(false)
+    ).toBeUndefined()
     const clients = new AgentClients(new DesignTasks({ createId: () => 'unused' }), feedback)
     cleanups.push(() => clients.close())
     clients.event('legacy', {

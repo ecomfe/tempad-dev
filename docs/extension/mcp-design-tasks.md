@@ -287,7 +287,15 @@ Remote and arbitrary pipe names are rejected. It identifies itself as `tempad-de
 the exact conversation owner, and requires `supportsUntrustedAppInput`. It does not alter
 host/model/approval settings.
 
-Only an explicit submission can load an absent conversation: on macOS or Windows an exact
+Desktop builds without a follower IPC owner can still accept Queue through the
+shared server store. Only an absent IPC service or a definitive `no-client-found`
+permits this path. The exact bound thread must be an unarchived Codex Desktop
+record in the originating SQLite home. Check the server store and the empty
+legacy queue before admission. A missing or incompatible record, an ambiguous
+failure, or a rejected owner cannot authorize a queue write. Only the desktop
+executes queued work. This path does not provide Steer or turn interruption.
+
+When that route is unavailable, only an explicit submission can load an absent conversation. On macOS or Windows an exact
 `no-client-found` response opens its `codex://threads/<id>` link through the registered OS
 handler, then retries discovery for up to five seconds. Capability polls never navigate.
 Other failures retain drafts and

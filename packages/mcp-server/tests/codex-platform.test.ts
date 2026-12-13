@@ -195,7 +195,7 @@ describe('Codex Windows integration', () => {
       callback(null, '', '')
     }) as typeof execFile)
     try {
-      expect(await native.available(binding)).toBe(false)
+      expect(await native.route(binding)).toBeUndefined()
       expect(execFile).not.toHaveBeenCalled()
       await native.enqueue(
         binding,

@@ -8,7 +8,7 @@ import type { ClientBinding } from './types'
 import { getVerifiedTaskClient, type DesignTasks } from '../design-tasks'
 import { HISTORY_RETENTION_MS } from '../history-retention'
 import { log } from '../shared'
-import { CODEX_APP_FEEDBACK, type CodexAppFeedback } from './codex-feedback'
+import { CODEX_APP_FEEDBACK, CODEX_QUEUE_ONLY, type CodexAppFeedback } from './codex-feedback'
 import { ClientHooks, type ClientHook } from './hooks'
 import {
   HostContextSchema,
@@ -412,16 +412,20 @@ export class AgentClients {
   async describe(ownerId: string) {
     const binding = this.binding(ownerId)
     const conversationId = nativeConversation(binding?.client)
-    if (conversationId) this.lifecycle?.watch(conversationId, binding?.hostContext)
+    const route = binding && (await this.codex?.route(binding))
+    if (conversationId && route !== 'queue')
+      this.lifecycle?.watch(conversationId, binding?.hostContext)
     return {
       client: binding?.client ?? clientDescriptor('other'),
       ...(binding?.hostContext ? { hostContext: binding.hostContext } : {}),
       capabilities:
-        binding && (await this.codex?.available(binding))
+        route === 'owner'
           ? { ...CODEX_APP_FEEDBACK, interrupt: !!this.interruptionTarget(binding) }
-          : binding
-            ? this.unavailable(binding)
-            : CANVAS_ONLY
+          : route === 'queue'
+            ? CODEX_QUEUE_ONLY
+            : binding
+              ? this.unavailable(binding)
+              : CANVAS_ONLY
     }
   }
 

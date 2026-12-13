@@ -223,7 +223,7 @@ describe('client identity and capabilities', () => {
       }
       const native = new CodexAppFeedback('/unused')
       const enqueue = vi.spyOn(native, 'enqueue').mockResolvedValue()
-      const available = vi.spyOn(native, 'available').mockResolvedValue(true)
+      const available = vi.spyOn(native, 'route').mockResolvedValue('owner')
       const clients = new AgentClients(tasks, native)
       try {
         const record = tasks.find('browser-only')!
