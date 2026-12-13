@@ -8,7 +8,7 @@ import ArrowUp from '@/components/icons/ArrowUp.vue'
 import Check from '@/components/icons/Check.vue'
 import Comment from '@/components/icons/Comment.vue'
 import Spinner from '@/components/icons/Spinner.vue'
-import TemPadOutline from '@/components/icons/TemPadOutline.vue'
+import TemPadLogo from '@/components/icons/TemPadLogo.vue'
 import Times from '@/components/icons/Times.vue'
 import { useFeedbackCanvas } from '@/composables/feedback-canvas'
 import {
@@ -262,7 +262,7 @@ bindCanvas(canvas)
           data-tooltip-type="text"
           @click.stop="openEditor(marker)"
         >
-          <TemPadOutline v-if="marker.number === null" aria-hidden="true" /><span v-else>{{
+          <TemPadLogo v-if="marker.number === null" outline aria-hidden="true" /><span v-else>{{
             marker.number
           }}</span>
         </button>
@@ -623,8 +623,8 @@ bindCanvas(canvas)
     opacity 220ms ease-in;
 }
 .tp-feedback-marker svg {
-  width: 12px;
-  height: 12px;
+  width: 14px;
+  height: 14px;
 }
 .tp-feedback-marker-draft {
   background: var(--color-bg-brand, #0d99ff);

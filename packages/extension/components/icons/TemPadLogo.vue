@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onScopeDispose, shallowRef, watch } from 'vue'
 
-const props = defineProps<{ loading?: boolean }>()
+const props = defineProps<{ loading?: boolean; outline?: boolean }>()
 const svg = shallowRef<SVGSVGElement | null>(null)
 const phase = shallowRef<'idle' | 'loading' | 'finishing' | 'restoring'>(
   props.loading ? 'loading' : 'idle'
@@ -40,7 +40,9 @@ watch(
 )
 
 onScopeDispose(() => clearTimeout(settleTimer))
+</script>
 
+<script lang="ts">
 // The source is two 240 × 300 rectangles in a y-sheared coordinate system.
 // Their (120, 150) offset leaves an L after intersection removal. Preserve the
 // source's five rounded corner runs, then move their vertices with the rectangle
@@ -76,7 +78,7 @@ function pathAt(inset: number): string {
     .join(' ')
 }
 
-const restingPath = pathAt(0)
+const restingPath = cornerRuns.join(' ')
 // The visible L arms range from 90 to 150 source units (120 at rest): ±25%.
 // Move the outer plane and its cutout in opposite directions to expose the
 // overlap change even at the 20px status-bar size.
@@ -91,6 +93,7 @@ const motion = {
   <svg
     ref="svg"
     :class="{
+      'tp-logo-outline': outline,
       'tp-logo-loading': phase === 'loading' || phase === 'finishing',
       'tp-logo-restoring': phase === 'restoring'
     }"
@@ -120,6 +123,13 @@ const motion = {
 </template>
 
 <style scoped>
+/* Keep the stroke inside the original silhouette so the two planes stay separate. */
+.tp-logo-outline .tp-logo-plane {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 72;
+  clip-path: var(--tp-logo-rest);
+}
 .tp-logo-loading .tp-logo-plane {
   animation: tp-logo-overlap 2s cubic-bezier(0.45, 0, 0.2, 1) infinite;
 }

@@ -549,9 +549,26 @@ describe('element feedback drafts', () => {
     expect(getComputedStyle(add).backgroundColor).toBe('rgba(0, 0, 0, 0)')
     expect(getComputedStyle(add).boxShadow).toBe('none')
     expect(getComputedStyle(add).color).toBe('rgb(13, 153, 255)')
-    expect(icon.getBoundingClientRect()).toMatchObject({ width: 12, height: 12 })
-    expect(getComputedStyle(icon).fill).toBe('none')
-    expect(getComputedStyle(icon.querySelector('path')!).stroke).toBe('rgb(13, 153, 255)')
+    const brandIcon = await (await fetch('/icon.svg')).text()
+    const original = new DOMParser().parseFromString(brandIcon, 'image/svg+xml').documentElement
+    const geometry = (svg: Element) => ({
+      viewBox: svg.getAttribute('viewBox'),
+      group: svg.querySelector('g')?.getAttribute('transform'),
+      planes: [...svg.querySelectorAll('path')].map((path) => [
+        path.getAttribute('d'),
+        path.getAttribute('transform')
+      ])
+    })
+    expect(geometry(icon)).toEqual(geometry(original))
+    expect(icon.getBoundingClientRect()).toMatchObject({ width: 14, height: 14 })
+    for (const path of icon.querySelectorAll('path')) {
+      const style = getComputedStyle(path)
+      expect(style.fill).toBe('none')
+      expect(style.stroke).toBe('rgb(13, 153, 255)')
+      expect(style.clipPath).toBe(style.d)
+      const { a, b, c, d } = path.getScreenCTM()!
+      expect(Math.hypot(a, b)).toBeCloseTo(Math.hypot(c, d), 8)
+    }
     // Figma paints the row on the canvas. The native action centers are 18px apart.
     const bounds = () => add.getBoundingClientRect()
     expect(bounds()).toMatchObject({ left: 208, top: 78, width: 16, height: 16 })
