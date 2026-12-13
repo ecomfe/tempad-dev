@@ -1577,6 +1577,55 @@ describe('element feedback drafts', () => {
     expect(f.send).not.toHaveBeenCalled()
   })
 
+  it('keeps an unsaved inline comment anchored when a blank click removes Ready for dev', async () => {
+    const f = fixture()
+    const node = f.nodes[0]!
+    // Losing one native action here would flip the editor across the layer.
+    node.absoluteBoundingBox.x = 210
+    f.pageA.selection = [node]
+    const ready = document.createElement('button')
+    ready.dataset.tooltip = 'toggle-ready-for-dev-status'
+    f.canvas.parentElement!.append(ready)
+    const entry = page.getByRole('button', { name: 'Add comment to Heading' })
+    await expect.element(entry).toBeVisible()
+    const { x, y } = entry.element().getBoundingClientRect()
+    await entry.click()
+    const input = page.getByRole('textbox', { name: 'Element comment', exact: true })
+    await input.fill('Keep this thought')
+    const editor = document.querySelector<HTMLElement>('.tp-feedback-editor')!
+    expect(editor.getBoundingClientRect()).toMatchObject({ x, y })
+
+    f.canvas.addEventListener('pointerdown', () => {
+      f.pageA.selection = []
+      ready.remove()
+    })
+    await page.elementLocator(f.canvas).click({ position: { x: 40, y: 400 } })
+    await expect.poll(() => document.querySelector('.tp-feedback-marker-add')).toBeNull()
+    await expect.element(input).toHaveValue('Keep this thought')
+    // Ignore the intentional warning animation and check the actual layout.
+    const canvas = f.canvas.getBoundingClientRect()
+    expect(editor.offsetLeft).toBe(x - canvas.x)
+    expect(editor.offsetTop).toBe(y - canvas.y)
+    f.api.viewport.bounds.x += 12
+    await expect.poll(() => editor.offsetLeft).toBe(x - canvas.x - 12)
+  })
+
+  it('retains the displacement from a nearby numbered comment after deselection', async () => {
+    const f = fixture()
+    f.nodes[1]!.absoluteBoundingBox = f.nodes[0]!.absoluteBoundingBox
+    await save(f, 0, 'First layer')
+    f.pageA.selection = [f.nodes[1]]
+    const entry = page.getByRole('button', { name: 'Add comment to Button' })
+    await expect.element(entry).toBeVisible()
+    const { y } = entry.element().getBoundingClientRect()
+    expect(y).toBeGreaterThan(markers()[0]!.getBoundingClientRect().y)
+    await entry.click()
+    await page.getByRole('textbox', { name: 'Element comment', exact: true }).fill('Second layer')
+    f.pageA.selection = []
+    await expect.poll(() => document.querySelector('.tp-feedback-marker-add')).toBeNull()
+    expect(document.querySelector('.tp-feedback-editor')!.getBoundingClientRect().y).toBe(y)
+  })
+
   it('replaces the entry in place and flips upward while keeping its corner attached', async () => {
     const f = fixture()
     const node = f.nodes[0]!

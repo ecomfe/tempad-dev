@@ -20,6 +20,7 @@ type Marker = {
   occluded: boolean
   lightIcon: boolean
 }
+type Editor = { node: SceneNode; nodeId: string }
 type FeedbackCanvasState = {
   enabled: boolean
   taskId: string
@@ -28,7 +29,7 @@ type FeedbackCanvasState = {
   canDraft: boolean
   canAdd: boolean
   drafts: readonly { node: SceneNode | null; item: { nodeId: string } }[]
-  editor: { node: SceneNode; nodeId: string } | null
+  editor: Editor | null
   batchOpen: boolean
 }
 type FeedbackCanvasElements = {
@@ -109,6 +110,7 @@ export function useFeedbackCanvas(
   } | null>(null)
   let previousProjection = ''
   let previousPage = ''
+  let editorAnchor: { editor: Editor; readyForDev: boolean; dx: number; dy: number } | null = null
   function updateProjection(frame: CanvasOverlayFrame | null): void {
     const state = readState()
     if (!state.enabled || !frame || (frame.fileKey && frame.fileKey !== state.fileKey)) {
@@ -123,7 +125,7 @@ export function useFeedbackCanvas(
     }
     editorMultiline.value = (elements.editorInput.value?.offsetHeight ?? 28) > 28
     commentMultiline.value = (elements.commentInput.value?.offsetHeight ?? 28) > 28
-    const { canvas, pageId, bounds, zoom } = frame
+    const { canvas, pageId, bounds, zoom, hasReadyForDevAction, tooltips } = frame
     const selected = frame.selectedNode
     let selectionOwner: string | null | undefined
     function project(node: SceneNode) {
@@ -148,33 +150,34 @@ export function useFeedbackCanvas(
     }
     const selectionRect = selected && project(selected)
     const nativeControls =
-      selectionRect && selectionActionBounds(selectionRect, frame.hasReadyForDevAction)
+      selectionRect && selectionActionBounds(selectionRect, hasReadyForDevAction)
+    const { editor } = state
+    const editorRect =
+      editor && (editor.nodeId === selected?.id ? selectionRect : project(editor.node))
+    if (editorAnchor && editorAnchor.editor !== editor) editorAnchor = null
     const markers: Marker[] = []
-    function position(node: SceneNode, allowOffscreen = false) {
-      const isSelected = node.id === selected?.id
-      const rect = isSelected ? selectionRect : project(node)
-      if (
-        !rect ||
-        (!allowOffscreen &&
-          (rect.x + rect.width < 0 ||
-            rect.y + rect.height < 0 ||
-            rect.x > canvas.width ||
-            rect.y > canvas.height))
-      )
-        return null
-      const actions = isSelected && nativeControls ? nativeControls : selectionActionBounds(rect)
-      const point = { x: actions.x - 18, y: actions.y }
-      if (allowOffscreen) return point
-      const size = 16
+    const size = 16
+    function markerPoint(actions: { x: number; y: number }) {
       return {
-        x: Math.max(8, Math.min(point.x, canvas.width - size - 8)),
-        y: Math.max(8, Math.min(point.y, canvas.height - size - 8))
+        x: Math.max(8, Math.min(actions.x - 18, canvas.width - size - 8)),
+        y: Math.max(8, Math.min(actions.y, canvas.height - size - 8))
       }
     }
     function add(node: SceneNode, number: number | null): void {
-      const point = position(node)
-      if (!point) return
-      const size = 16
+      const isSelected = node.id === selected?.id
+      const editing = node.id === editor?.nodeId
+      const rect = isSelected ? selectionRect : editing ? editorRect : project(node)
+      if (
+        !rect ||
+        rect.x + rect.width < 0 ||
+        rect.y + rect.height < 0 ||
+        rect.x > canvas.width ||
+        rect.y > canvas.height
+      )
+        return
+      const actions = isSelected && nativeControls ? nativeControls : selectionActionBounds(rect)
+      const point = markerPoint(actions)
+      const { x, y } = point
       // Nested elements can share a corner. Keep their numbered targets independently clickable.
       while (
         (nativeControls &&
@@ -189,7 +192,16 @@ export function useFeedbackCanvas(
           point.y = Math.max(8, point.y - 32)
         } else return
       }
-      const occluded = (frame!.tooltips ?? []).some((tooltip) =>
+      // The selection and its native actions can disappear while a draft stays open.
+      if (editing && !editorAnchor) {
+        editorAnchor = {
+          editor,
+          readyForDev: isSelected && !!hasReadyForDevAction,
+          dx: point.x - x,
+          dy: point.y - y
+        }
+      }
+      const occluded = (tooltips ?? []).some((tooltip) =>
         canvasRectsOverlap(
           { x: canvas.left + point.x, y: canvas.top + point.y, width: size, height: size },
           tooltip
@@ -217,14 +229,16 @@ export function useFeedbackCanvas(
     )
       add(selected, null)
     const target =
-      state.editor &&
-      (markers.find((marker) => marker.nodeId === state.editor!.nodeId) ??
-        position(state.editor.node, true))
+      editorRect && markerPoint(selectionActionBounds(editorRect, editorAnchor?.readyForDev))
+    if (target && editorAnchor) {
+      target.x += editorAnchor.dx
+      target.y += editorAnchor.dy
+    }
     const width = Math.max(0, Math.min(300, canvas.width - 16))
     const popup =
       target &&
       placeCanvasPopover(
-        { ...target, width: 16, height: 16 },
+        { ...target, width: size, height: size },
         { width, height: Math.min(editorHeight.value, Math.max(0, canvas.height - 16)) },
         canvas
       )
