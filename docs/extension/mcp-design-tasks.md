@@ -20,9 +20,11 @@ turn ending pauses work; it does not complete the requested design or close its 
 | `packages/extension/mcp/broker/`                       | Registered page routing and durable drafts/reviews               |
 | `agent-plugin/src/clients/`                            | Authored Claude lifecycle hooks and hook transport               |
 
-The Hub owns task records; the page enforces the last write fence. The latest task
-owns a file's displayed state. An older task's update cannot replace its controls,
-reset its editor, or regain ownership after a newer task releases the file.
+The Hub owns task records and serializes file operations. The executing page
+enforces edit scope. Protocol 16 allows distinct callers in the same Figma
+session to keep independent reviews, each with its own status bar, anchor,
+drafts, Stop and Done. The Hub includes the other current task IDs with each
+state update. Protocol 15 keeps one current task per file.
 
 Runtime metadata establishes conversation identity. Codex supplies thread/turn IDs
 per request; the CLI handshake describes its own process, independently of the
@@ -47,7 +49,7 @@ readable to preserve drafts; current delivery uses Queue or Steer.
 ## Task lifecycle
 
 - Badge activation chooses the default Figma session. `list_design_sessions` exposes
-  exact choices; `manage_design_task({ action: "begin", title, requestId, sessionId? })` reserves the file
+  exact choices. `manage_design_task({ action: "begin", title, requestId, sessionId? })` binds a task
   and requires its page to acknowledge the session, file, page, and epoch. Reuse a
   request ID only for the same begin request; changing its title or explicit session
   returns `REQUEST_ID_CONFLICT` without changing the original task.
@@ -59,7 +61,7 @@ readable to preserve drafts; current delivery uses Queue or Steer.
   checks, and UI activity do not. `get_design_task` supplies recovery state without
   renewing ownership.
 - `manage_design_task({ action: "resume", taskId, epoch })` resumes a paused, expired, interrupted, or
-  completed task only while it is the current task and its review is open. It
+  completed task only while its review remains current and open. It
   repeats the page acknowledgement, increments the epoch, and requires a successful
   `get_structure` or `get_code` read before writing. A new pass clears the previous
   result snapshot while retaining accumulated result node IDs; its first completion
@@ -84,8 +86,24 @@ readable to preserve drafts; current delivery uses Queue or Steer.
 
 Respect Stop without automatically replacing its task. Further requested or necessary
 work may explicitly begin a fresh task after the running operation drains; no separate
-Figma unlock or additional user turn is required. Another task can acquire a file after
-idle expiry, leaving the previous task permanently superseded.
+Figma unlock or additional user turn is required. A new task from the same caller
+supersedes its previous inactive review. A different tab still requires an idle
+file and takes over the previous reviews.
+
+### Concurrent edits
+
+Begin binds the conversation before research. An ordinary edit claims the
+top-level page child containing its target. A new independent root is claimed
+by its returned ID after native placement. This keeps edits beneath the same
+Section or layout parent together. Page operations, removals, shared resources,
+components and uncertain scopes require exclusive editing. An anchor controls
+placement of the status bar and grants no write authority.
+
+Claims last through verification and end with the active lease. A peer that
+could have read an earlier state must reread the changed region before editing.
+The page checks ancestry again after asynchronous preparation. This protects
+cooperating tasks in the same document. Human edits and other runtimes do not
+participate in these claims.
 
 The Hub serializes operations per file across connected tabs. Independent reads can
 run between operations; taskless writes still obey file occupancy and Stop fences.
@@ -145,11 +163,11 @@ replacement. An interrupted task receives a fresh epoch and acknowledgement; pau
 expired, and completed tasks retain their status. No alternative tab is selected by
 elimination. A live original session wins over a copied or stale tab snapshot.
 
-The tab keeps its task, acknowledged IDs, anchor, and toolbar offset in session storage.
+The tab keeps its reviews, acknowledged IDs, anchors, and toolbar offset in session storage.
 An unacknowledged snapshot restores controls but never authorizes execution. Running
 snapshots appear interrupted until confirmed by the Hub. Wrong-file, malformed, missing,
-or unavailable storage cannot attach unrelated state. The page includes its saved review
-in its enable handshake; the broker retains the latest review per file and synchronizes
+or unavailable storage cannot attach unrelated state. The page includes its saved reviews
+in its enable handshake. The broker retains current reviews by task ID and synchronizes
 matching claims through session inventory. A saved tab may recover a missing review with
 an inactive lease only if no newer task owns the file and no retained cleanup fence exists.
 

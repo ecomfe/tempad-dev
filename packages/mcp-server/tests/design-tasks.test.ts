@@ -56,6 +56,43 @@ function fixture() {
 }
 
 describe('design task leases', () => {
+  it('keeps independent reviews in one tab while serializing operations and fencing Stop', () => {
+    const f = fixture()
+    const begin = (owner: string, target = session) => {
+      const record = f.tasks.begin(
+        owner,
+        'extension-a',
+        target,
+        'Design',
+        owner + '-request',
+        undefined,
+        undefined,
+        { browserId: 'browser-a', origin: 'chrome-extension://tempad', protocolVersion: 16 }
+      )
+      return f.tasks.confirm(record.task.taskId, owner).task
+    }
+    const a = begin('caller-a')
+    const b = begin('caller-b')
+    expect(f.tasks.peerIds(a)).toEqual([b.taskId])
+    expect(() => begin('caller-c', { ...session, sessionId: 'another' })).toThrow('occupied')
+    expect(() => f.begin('legacy')).toThrow('occupied')
+    f.call('edit', a.taskId)
+    expect(() => f.tasks.checkOperation('caller-b', session, b.taskId, true)).toThrow(
+      'not finished'
+    )
+    f.tasks.stop(a.taskId, 'cancelled')
+    expect(a.status).toBe('stopping')
+    f.tasks.finishOperation('edit', 'extension-a')
+    expect(a.status).toBe('cancelled')
+    f.tasks.checkOperation('caller-b', session, b.taskId, true)
+    f.tasks.stop(b.taskId, 'completed')
+    const c = begin('caller-c')
+    expect(f.tasks.peerIds(c)).toEqual([b.taskId])
+    f.tasks.resume(b.taskId, 'caller-b', 0, session)
+    expect(b.needsRead).toBe(true)
+    f.tasks.closeReview(c.taskId)
+    expect(b.status).toBe('active')
+  })
   const originalDocument = { ...session, tabId: 1, documentId: 'document-before' }
   const refreshedSession = {
     ...originalDocument,

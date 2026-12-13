@@ -24,7 +24,7 @@ import {
   parseBridgeToPageMessage
 } from '@tempad-dev/shared'
 import { createSharedComposable, useEventListener, useIntervalFn } from '@vueuse/core'
-import { computed, shallowRef, watch } from 'vue'
+import { computed, shallowReactive, shallowRef, watch } from 'vue'
 
 import {
   type AssetDownloader,
@@ -42,6 +42,7 @@ import { readFigmaSession } from '@/mcp/figma-session'
 import { getContainingPage, getNodeById } from '@/mcp/local-resources'
 import { MCP_LOCAL_HOST_PERMISSION_ERROR, MCP_PERMISSION_REQUEST_EVENT } from '@/mcp/permissions'
 import { runMcpTool } from '@/mcp/runtime'
+import { CanvasClaims } from '@/mcp/tools/canvas/claims'
 import { observeCanvasPlacement } from '@/mcp/tools/canvas/feedback'
 import { layoutReady, options, runtimeMode } from '@/ui/state'
 
@@ -67,6 +68,36 @@ function isDesignRegion(
   )
 }
 
+function readTabRecords(key: string): unknown[] {
+  try {
+    const value: unknown = JSON.parse(window.sessionStorage.getItem(key) ?? '[]')
+    return Array.isArray(value) ? value : [value]
+  } catch {
+    return []
+  }
+}
+
+function saveTabRecords(key: string, records: unknown[]) {
+  try {
+    if (!records.length) window.sessionStorage.removeItem(key)
+    else
+      window.sessionStorage.setItem(
+        key,
+        JSON.stringify(records.length === 1 ? records[0] : records)
+      )
+  } catch {
+    // Storage is best effort. Live controls still work without it.
+  }
+}
+
+type DesignReview = {
+  task: DesignTask
+  anchor: SceneNode | null
+  restored: boolean
+  closing: boolean
+  result: DesignActionResult | null
+}
+
 type CanvasListener = (result: ApplyCanvasResult, resourcesChanged: boolean) => void
 
 export const useMcp = createSharedComposable((onApplied?: CanvasListener) => {
@@ -81,11 +112,17 @@ export const useMcp = createSharedComposable((onApplied?: CanvasListener) => {
   const count = shallowRef(0)
   const activeSessionId = shallowRef<string | null>(null)
   const errorMessage = shallowRef<string | null>(null)
-  const designTask = shallowRef<DesignTask | null>(null)
+  const designReviews = shallowRef<DesignReview[]>([])
+  const singleReview = computed(() =>
+    designReviews.value.length === 1 ? designReviews.value[0] : undefined
+  )
+  const designTask = computed(() => singleReview.value?.task ?? null)
+  const designAnchor = computed(() => singleReview.value?.anchor ?? null)
+  const designTaskRestored = computed(() => !!singleReview.value?.restored)
   const dismissedTaskIds = new Set<string>()
   const taskStorageKey = 'tempad-dev:design-task'
   const dismissedStorageKey = 'tempad-dev:dismissed-design-tasks'
-  const restoredTaskId = shallowRef<string | null>(null)
+  const restoredIds = new Set<string>()
   try {
     const saved: unknown = JSON.parse(window.sessionStorage.getItem(dismissedStorageKey) ?? '[]')
     if (Array.isArray(saved))
@@ -94,10 +131,7 @@ export const useMcp = createSharedComposable((onApplied?: CanvasListener) => {
   } catch {
     // Current-tab controls still work when storage is unavailable.
   }
-  const designTaskRestored = computed(
-    () => !!designTask.value && designTask.value.taskId === restoredTaskId.value
-  )
-  const designActionResult = shallowRef<DesignActionResult | null>(null)
+  const designActionResult = computed(() => singleReview.value?.result ?? null)
   const pendingDesignActions = new Map<
     string,
     PendingRequest<DesignActionResult> & { local: boolean }
@@ -107,57 +141,74 @@ export const useMcp = createSharedComposable((onApplied?: CanvasListener) => {
     PendingRequest<FeedbackDraftSnapshot> & { action: string }
   >()
   const sentDesignActions = new Set<string>()
-  const designAnchor = shallowRef<SceneNode | null>(null)
-  let anchorRevision = 0
   const anchorStorageKey = 'tempad-dev:design-anchor'
 
   let enabled = false
   let disableRequested = false
-  let closingReviewId: string | null = null
   let lastSessionInfo = ''
+  const claims = new CanvasClaims()
   const taskGuard: PageDesignTasks = new PageDesignTasks({
     session: () => readFigmaSession(sessionId, taskGuard.busy),
     stoppedStorage: () => window.sessionStorage,
-    onChange: () => {
-      const previous = designTask.value
-      if (taskGuard.task?.target.sessionId === sessionId) restoredTaskId.value = null
-      designTask.value =
-        taskGuard.task?.reviewClosed && closingReviewId === previous?.taskId
-          ? previous
-          : taskGuard.task &&
-              !taskGuard.task.reviewClosed &&
-              !dismissedTaskIds.has(taskGuard.task.taskId)
-            ? { ...taskGuard.task }
-            : null
-      if (
-        previous?.taskId !== designTask.value?.taskId ||
-        previous?.target.sessionId !== designTask.value?.target.sessionId ||
-        !designTask.value
-      ) {
-        designAnchor.value = null
-        anchorRevision++
-        void restoreDesignAnchor()
-      }
-      if (taskGuard.task?.reviewClosed && !closingReviewId) {
-        dismissedTaskIds.add(taskGuard.task.taskId)
-        try {
-          window.sessionStorage.setItem(dismissedStorageKey, JSON.stringify([...dismissedTaskIds]))
-          window.sessionStorage.removeItem(taskStorageKey)
-          window.sessionStorage.removeItem(anchorStorageKey)
-        } catch {
-          /* The broker retains the durable Done fence. */
-        }
-      }
-      if (designTask.value && ownsDesignTask(designTask.value)) {
-        try {
-          window.sessionStorage.setItem(taskStorageKey, JSON.stringify(designTask.value))
-        } catch {
-          // The live task remains usable without persistence.
-        }
-      }
-      publishSessionInfo()
-    }
+    onChange: syncReviews
   })
+
+  function reviewFor(id?: string) {
+    return id ? designReviews.value.find((r) => r.task.taskId === id) : singleReview.value
+  }
+
+  function syncReviews() {
+    claims.sync(taskGuard.tasks)
+    const next: DesignReview[] = []
+    const restore: DesignReview[] = []
+    for (const task of taskGuard.tasks.values()) {
+      const id = task.taskId
+      const current = reviewFor(id)
+      if (task.reviewClosed && !current?.closing && !dismissedTaskIds.has(id)) {
+        rememberDismissal(id)
+        saveDesignAnchor(id, null)
+      }
+      if (dismissedTaskIds.has(id)) continue
+      if (current && current.task.target.sessionId === task.target.sessionId) {
+        if (!task.reviewClosed) current.task = task
+        next.push(current)
+      } else {
+        const review = shallowReactive<DesignReview>({
+          task,
+          anchor: null,
+          restored: restoredIds.has(id) && task.target.sessionId !== sessionId,
+          closing: false,
+          result: null
+        })
+        next.push(review)
+        restore.push(review)
+      }
+    }
+    designReviews.value = next
+    for (const review of restore) void restoreDesignAnchor(review)
+    saveTabRecords(taskStorageKey, localTasks())
+    publishSessionInfo()
+  }
+
+  function localTasks() {
+    return [...taskGuard.tasks.values()].filter(
+      (task) =>
+        (task.target.sessionId === sessionId || restoredIds.has(task.taskId)) &&
+        !task.reviewClosed &&
+        (!dismissedTaskIds.has(task.taskId) || task.status === 'cancelled')
+    )
+  }
+
+  function rememberDismissal(id: string) {
+    dismissedTaskIds.add(id)
+    if (dismissedTaskIds.size > 256)
+      dismissedTaskIds.delete(dismissedTaskIds.values().next().value!)
+    try {
+      window.sessionStorage.setItem(dismissedStorageKey, JSON.stringify([...dismissedTaskIds]))
+    } catch {
+      // The broker retains the durable Done fence.
+    }
+  }
   const pendingAssetUploads = new Map<string, PendingRequest<void>>()
   const pendingAssetDownloads = new Map<string, PendingRequest<AssetDownloadPayload>>()
 
@@ -180,21 +231,25 @@ export const useMcp = createSharedComposable((onApplied?: CanvasListener) => {
     status.value = 'connecting'
     errorMessage.value = null
     const document = readSessionDocument()
-    if (document) restoreDesignTask()
-    const saved = readSavedDesignTask()
-    const stopped = taskGuard.task?.status === 'cancelled' ? taskGuard.task : undefined
-    const reviewTask =
-      designTask.value && ownsDesignTask(designTask.value)
-        ? designTask.value
-        : stopped && ownsDesignTask(stopped) && stopped.target.fileKey === document?.fileKey
-          ? stopped
-          : saved?.status === 'cancelled'
-            ? saved
-            : undefined
+    const saved = readTabRecords(taskStorageKey).flatMap((value) => {
+      const parsed = DesignTaskSchema.strip().safeParse(value)
+      return parsed.success && parsed.data.target.fileKey === document?.fileKey ? [parsed.data] : []
+    })
+    if (!taskGuard.tasks.size)
+      for (const task of saved) {
+        if (dismissedTaskIds.has(task.taskId) || task.reviewClosed || task.status === 'cancelled')
+          continue
+        restoredIds.add(task.taskId)
+        taskGuard.restore(task)
+      }
+    const tasks = localTasks().filter((task) => task.target.fileKey === document?.fileKey)
+    for (const task of saved)
+      if (task.status === 'cancelled' && !tasks.some((t) => t.taskId === task.taskId))
+        tasks.push(task)
     postPageMessage({
       ...pageMessageBase,
       type: 'mcp.enable',
-      ...(reviewTask ? { reviewTask } : {}),
+      ...(tasks.length > 1 ? { reviewTasks: tasks } : tasks.length ? { reviewTask: tasks[0] } : {}),
       ...(document ? { document } : {})
     })
   }
@@ -284,7 +339,8 @@ export const useMcp = createSharedComposable((onApplied?: CanvasListener) => {
       message.type === 'mcp.designActionResult' &&
       sentDesignActions.has(message.result.requestId)
     ) {
-      designActionResult.value = message.result
+      const review = reviewFor(message.result.taskId)
+      if (review) review.result = message.result
       // Acceptance ends the short transport deadline. Keep listening for a final
       // receipt; native delivery can happen much later than the initial request.
       const pending = takePending(pendingDesignActions, message.result.requestId)
@@ -301,7 +357,7 @@ export const useMcp = createSharedComposable((onApplied?: CanvasListener) => {
       taskGuard.closeReview(message.taskId)
 
     if (message.type === 'mcp.designTaskState') {
-      taskGuard.receive(message.task, message.gatewayId)
+      taskGuard.receive(message.task, message.gatewayId, message.peerIds)
     }
   }
 
@@ -363,24 +419,34 @@ export const useMcp = createSharedComposable((onApplied?: CanvasListener) => {
           result = await setDesignAnchor(args, route)
         } else {
           if (name === 'apply_canvas' && route?.taskId) {
-            stopFeedback = trackCanvasAnchor(args)
+            stopFeedback = trackCanvasAnchor(route.taskId, args)
           }
           // Resolve an implicit create page before asynchronous font/asset work;
           // manual page switching must not move the task's output to another page.
           const input =
             args && typeof args === 'object' ? (args as Record<string, unknown>) : undefined
           const page = input?.page as { id?: string; pageKey?: string } | undefined
+          const bound = route?.taskId && taskGuard.tasks.get(route.taskId)
           const pinnedArgs =
             route?.taskId &&
             name === 'apply_canvas' &&
             input?.mode === 'create' &&
             !page?.id &&
             !page?.pageKey &&
-            taskGuard.task
-              ? { ...input, page: { ...page, id: taskGuard.task.target.pageId } }
+            bound
+              ? { ...input, page: { ...page, id: bound.target.pageId } }
               : args
           handlerStarted = true
-          result = await runMcpTool(name, pinnedArgs)
+          result =
+            bound && name === 'apply_canvas'
+              ? await runMcpTool(name, pinnedArgs, claims.check(bound.taskId))
+              : await runMcpTool(name, pinnedArgs)
+          if (bound && (name === 'get_structure' || name === 'get_code'))
+            claims.read(
+              bound.taskId,
+              result as Parameters<CanvasClaims['read']>[1],
+              typeof input?.nodeId === 'string' ? input.nodeId : undefined
+            )
           if (name === 'apply_canvas') {
             const applied = result as ApplyCanvasResult
             try {
@@ -388,8 +454,10 @@ export const useMcp = createSharedComposable((onApplied?: CanvasListener) => {
             } catch {
               // Inspector refresh must not turn a committed write into a failed tool call.
             }
-            if (route?.taskId && input?.mode === 'create')
+            if (route?.taskId && input?.mode === 'create') {
+              if (applied?.rootNodeId) claims.created(route.taskId, applied.rootNodeId)
               await recordCreatedAnchor(applied, route.taskId)
+            }
           }
         }
       }
@@ -424,76 +492,41 @@ export const useMcp = createSharedComposable((onApplied?: CanvasListener) => {
     }
   }
 
-  function ownsDesignTask(task: DesignTask): boolean {
-    return task.target.sessionId === sessionId || task.taskId === restoredTaskId.value
-  }
-
-  function restoreDesignTask(): void {
-    if (taskGuard.task) return
-    const task = readSavedDesignTask()
-    if (
-      !task ||
-      dismissedTaskIds.has(task.taskId) ||
-      task.status === 'cancelled' ||
-      task.reviewClosed
-    )
-      return
-    restoredTaskId.value = task.taskId
-    taskGuard.restore(task)
-  }
-
-  function readSavedDesignTask(): DesignTask | undefined {
-    try {
-      const parsed = DesignTaskSchema.strip().safeParse(
-        JSON.parse(window.sessionStorage.getItem(taskStorageKey) ?? 'null')
-      )
-      if (
-        !parsed.success ||
-        parsed.data.target.fileKey !== readFigmaSession(sessionId, false)?.fileKey
-      )
-        return
-      return parsed.data
-    } catch {
-      // Restore only a valid task saved by this tab; never select a different file.
-    }
-  }
-
-  function trackCanvasAnchor(args: unknown): () => void {
+  function trackCanvasAnchor(taskId: string, args: unknown): () => void {
     const creating = args && typeof args === 'object' && 'mode' in args && args.mode === 'create'
-    const previous = designAnchor.value
+    const previous = reviewFor(taskId)?.anchor
     const stop = observeCanvasPlacement((node) => {
-      if (creating) bindCreatedAnchor(node)
+      if (creating) bindCreatedAnchor(taskId, node)
     })
     return () => {
       stop()
-      // A rolled-back first create must not prevent the next successful region binding.
-      if (!previous && designAnchor.value?.removed) saveDesignAnchor(null)
+      if (!previous && reviewFor(taskId)?.anchor?.removed) saveDesignAnchor(taskId, null)
     }
   }
 
-  function bindCreatedAnchor(node: SceneNode): void {
+  function bindCreatedAnchor(taskId: string, node: SceneNode): void {
     if (
-      !designAnchor.value &&
+      !reviewFor(taskId)?.anchor &&
       node.type === 'FRAME' &&
       node.parent?.type === 'PAGE' &&
       !node.removed
     )
-      saveDesignAnchor(node)
+      saveDesignAnchor(taskId, node)
   }
 
   async function setDesignAnchor(args: unknown, route?: DesignToolRoute) {
-    const task = taskGuard.task
-    if (!route?.taskId || !task || task.taskId !== route.taskId)
+    const task = route?.taskId && taskGuard.tasks.get(route.taskId)
+    if (!task)
       throw createCodedError(
         TEMPAD_MCP_ERROR_CODES.DESIGN_TASK_INACTIVE,
         'A bound active design task is required.'
       )
     const nodeId = args && typeof args === 'object' && 'nodeId' in args ? args.nodeId : undefined
     const node = typeof nodeId === 'string' ? await getNodeById(nodeId) : null
+    const current = taskGuard.tasks.get(task.taskId)
     if (
-      taskGuard.task?.taskId !== task.taskId ||
-      taskGuard.task.status !== 'active' ||
-      taskGuard.task.epoch !== task.epoch ||
+      current?.status !== 'active' ||
+      current.epoch !== task.epoch ||
       readFigmaSession(sessionId, taskGuard.busy)?.fileKey !== task.target.fileKey
     )
       throw createCodedError(
@@ -506,78 +539,58 @@ export const useMcp = createSharedComposable((onApplied?: CanvasListener) => {
         TEMPAD_MCP_ERROR_CODES.NODE_NOT_VISIBLE,
         'Choose an existing Frame, Section, Component, or ComponentSet as the design region.'
       )
-    saveDesignAnchor(node)
+    saveDesignAnchor(task.taskId, node)
     return { nodeId: node.id, pageId: page.id }
   }
 
-  function saveDesignAnchor(node: SceneNode | null): void {
-    anchorRevision++
-    designAnchor.value = node
-    const task = designTask.value
-    if (!task || !ownsDesignTask(task)) return
-    try {
-      if (node)
-        window.sessionStorage.setItem(
-          anchorStorageKey,
-          JSON.stringify({ taskId: task.taskId, fileKey: task.target.fileKey, nodeId: node.id })
-        )
-      else window.sessionStorage.removeItem(anchorStorageKey)
-    } catch {
-      // Storage is best effort; current-tab controls must still work.
-    }
+  function saveDesignAnchor(taskId: string, node: SceneNode | null): void {
+    const review = reviewFor(taskId)
+    if (review) review.anchor = node
+    saveTabRecords(
+      anchorStorageKey,
+      designReviews.value.flatMap(({ task, anchor, restored }) =>
+        anchor && (task.target.sessionId === sessionId || restored)
+          ? [{ taskId: task.taskId, fileKey: task.target.fileKey, nodeId: anchor.id }]
+          : []
+      )
+    )
   }
 
-  async function restoreDesignAnchor(): Promise<void> {
-    const task = designTask.value
-    if (!task || task.status === 'cancelled') return
-    const revision = anchorRevision
+  async function restoreDesignAnchor(review: DesignReview): Promise<void> {
+    const { task } = review
+    if (task.status === 'cancelled') return
+    const saved = readTabRecords(anchorStorageKey).find(
+      (item): item is Record<string, unknown> =>
+        !!item && typeof item === 'object' && 'taskId' in item && item.taskId === task.taskId
+    )
+    if (saved?.fileKey !== task.target.fileKey || typeof saved.nodeId !== 'string') return
+    if (task.target.sessionId !== sessionId && !review.restored) {
+      if (!RESUMABLE_DESIGN_TASK_STATUSES.includes(task.status)) return
+      restoredIds.add(task.taskId)
+      review.restored = true
+    }
     try {
-      const saved = JSON.parse(window.sessionStorage.getItem(anchorStorageKey) ?? 'null')
-      if (
-        saved?.taskId !== task.taskId ||
-        saved?.fileKey !== task.target.fileKey ||
-        typeof saved?.nodeId !== 'string'
-      )
-        return
-      if (!ownsDesignTask(task)) {
-        if (!RESUMABLE_DESIGN_TASK_STATUSES.includes(task.status)) return
-        // An existing saved anchor also identifies this tab's task after upgrading.
-        restoredTaskId.value = task.taskId
-      }
       const node = await getNodeById(saved.nodeId)
       if (
-        revision !== anchorRevision ||
-        designTask.value?.taskId !== task.taskId ||
-        !designTask.value ||
-        !ownsDesignTask(designTask.value) ||
-        designTask.value?.status === 'cancelled' ||
-        readFigmaSession(sessionId, taskGuard.busy)?.fileKey !== task.target.fileKey
+        reviewFor(task.taskId) === review &&
+        !review.anchor &&
+        review.task.status !== 'cancelled' &&
+        readFigmaSession(sessionId, taskGuard.busy)?.fileKey === task.target.fileKey &&
+        isDesignRegion(node) &&
+        getContainingPage(node)
       )
-        return
-      if (isDesignRegion(node) && getContainingPage(node)) designAnchor.value = node
+        review.anchor = node
     } catch {
-      // Missing native nodes or unavailable storage leave controls in the panel.
+      // Missing native nodes leave controls in the panel.
     }
   }
 
   async function recordCreatedAnchor(applied: ApplyCanvasResult, taskId: string): Promise<void> {
-    const revision = anchorRevision
+    const review = reviewFor(taskId)
+    if (!review || review.anchor || !applied?.mutationCount || !applied.rootNodeId) return
     try {
-      if (
-        designTask.value?.taskId !== taskId ||
-        designAnchor.value ||
-        !applied?.mutationCount ||
-        !applied.rootNodeId
-      )
-        return
       const node = await getNodeById(applied.rootNodeId)
-      if (
-        revision === anchorRevision &&
-        taskId === designTask.value?.taskId &&
-        node?.type === 'FRAME' &&
-        !node.removed
-      )
-        bindCreatedAnchor(node)
+      if (review === reviewFor(taskId) && node?.type === 'FRAME') bindCreatedAnchor(taskId, node)
     } catch {
       // Anchor bookkeeping must not turn a successful native write into a failure.
     }
@@ -601,9 +614,10 @@ export const useMcp = createSharedComposable((onApplied?: CanvasListener) => {
   }
 
   async function closeDesignReview(taskId: string): Promise<void> {
-    const task = designTask.value
-    if (!task || task.taskId !== taskId) throw new Error('This review has changed.')
-    closingReviewId = taskId
+    const review = reviewFor(taskId)
+    if (!review) throw new Error('This review has changed.')
+    const task = review.task
+    review.closing = true
     try {
       const result = await sendDesignAction({
         requestId: crypto.randomUUID(),
@@ -613,37 +627,25 @@ export const useMcp = createSharedComposable((onApplied?: CanvasListener) => {
       })
       if (result.status === 'failed') throw new Error(result.message)
     } catch (error) {
-      closingReviewId = null
+      review.closing = false
       throw error
     }
   }
 
   function dismissDesignTask(taskId: string) {
-    const task = designTask.value
-    if (task?.taskId !== taskId || !['completed', 'cancelled'].includes(task.status)) return
-    closingReviewId = null
-    // Acknowledge the terminal UI binding; keep the execution fence against delayed calls.
-    dismissedTaskIds.add(taskId)
-    if (dismissedTaskIds.size > 256)
-      dismissedTaskIds.delete(dismissedTaskIds.values().next().value!)
+    const task = reviewFor(taskId)?.task
+    if (!task || !['completed', 'cancelled'].includes(task.status)) return
+    rememberDismissal(taskId)
     taskGuard.acknowledge(taskId)
-    try {
-      window.sessionStorage.setItem(dismissedStorageKey, JSON.stringify([...dismissedTaskIds]))
-      if (ownsDesignTask(task) && task.status !== 'cancelled')
-        window.sessionStorage.removeItem(taskStorageKey)
-    } catch {
-      // Acknowledgement still applies to the live page if storage is unavailable.
-    }
-    saveDesignAnchor(null)
-    designTask.value = null
-    designActionResult.value = null
+    saveDesignAnchor(taskId, null)
+    syncReviews()
   }
 
-  function stopDesignTask() {
-    const taskId = designTask.value?.taskId
+  function stopDesignTask(taskId = singleReview.value?.task.taskId) {
     if (!taskId) return
+    const task = reviewFor(taskId)?.task
+    if (!task) return
     taskGuard.stop(taskId)
-    const task = designTask.value!
     void sendDesignAction({
       requestId: crypto.randomUUID(),
       taskId,
@@ -672,7 +674,8 @@ export const useMcp = createSharedComposable((onApplied?: CanvasListener) => {
                 ? 'Finishing the review timed out.'
                 : 'Sending comments timed out.'
         }
-        designActionResult.value = result
+        const review = reviewFor(result.taskId)
+        if (review) review.result = result
         reject(new Error(result.message))
       }, 30000)
       pendingDesignActions.set(action.requestId, {
@@ -699,8 +702,11 @@ export const useMcp = createSharedComposable((onApplied?: CanvasListener) => {
     })
   }
 
-  async function sendDesignFeedback(input: DesignFeedback): Promise<DesignActionResult> {
-    const task = designTask.value
+  async function sendDesignFeedback(
+    input: DesignFeedback,
+    taskId?: string
+  ): Promise<DesignActionResult> {
+    const task = reviewFor(taskId)?.task
     const session = readFigmaSession(sessionId, taskGuard.busy)
     const feedback = DesignFeedbackSchema.parse(input)
     if (
@@ -857,6 +863,7 @@ export const useMcp = createSharedComposable((onApplied?: CanvasListener) => {
   }
 
   return {
+    designReviews,
     designTask,
     designActionResult,
     sendDesignFeedback,

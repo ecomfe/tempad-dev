@@ -30,12 +30,9 @@ function toggleMinimized() {
 }
 
 const {
-  designTask,
-  designTaskRestored,
-  designActionResult,
+  designReviews,
   sendDesignFeedback,
   requestFeedbackDrafts,
-  designAnchor,
   sessionId,
   stopDesignTask,
   dismissDesignTask,
@@ -194,15 +191,18 @@ function activateMcp() {
       </div>
     </template>
     <DesignTaskStatus
-      :task="designTask"
-      :anchor="designAnchor"
-      :action-result="designActionResult"
-      :send-feedback="sendDesignFeedback"
+      v-for="review in designReviews"
+      :key="review.task.taskId"
+      :multiple="designReviews.length > 1"
+      :task="review.task"
+      :anchor="review.anchor"
+      :action-result="review.result"
+      :send-feedback="(feedback) => sendDesignFeedback(feedback, review.task.taskId)"
       :request-drafts="requestFeedbackDrafts"
       :close-review="closeDesignReview"
       :session-id="sessionId"
-      :restored="designTaskRestored"
-      @stop="stopDesignTask"
+      :restored="review.restored"
+      @stop="stopDesignTask(review.task.taskId)"
       @done="dismissDesignTask"
     />
     <ErrorSection v-if="runtimeMode === 'unavailable'" />

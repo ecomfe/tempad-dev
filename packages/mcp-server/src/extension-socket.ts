@@ -203,7 +203,8 @@ export function attachExtensionSocket(
           }
           if (
             extension.runtime &&
-            (extension.runtime.version !== message.extensionVersion ||
+            (extension.protocolVersion !== message.protocolVersion ||
+              extension.runtime.version !== message.extensionVersion ||
               extension.runtime.fingerprint !== message.extensionRuntimeFingerprint ||
               extension.runtime.terminalReceipts !== message.terminalReceipts ||
               extension.runtime.durableTerminalReceipts !== message.durableTerminalReceipts)
@@ -218,6 +219,7 @@ export function attachExtensionSocket(
           }
           const firstHello = !extension.runtime
           clearTimeout(handshakeTimer)
+          extension.protocolVersion = message.protocolVersion
           extension.runtime = {
             version: message.extensionVersion,
             fingerprint: message.extensionRuntimeFingerprint,

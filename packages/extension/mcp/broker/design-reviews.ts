@@ -22,24 +22,31 @@ type Storage = {
   set(values: Record<string, unknown>): Promise<void>
 }
 
-/** Latest review per file, including offline Done. Never contains write authority. */
+/** Current reviews by task, including offline Done. Never contains write authority. */
 export class DesignReviews {
   private readonly serial = createSerialQueue()
   private loaded = false
   private pendingStop = false
-  private readonly tasks = new Map<string, DesignTask>()
+  private tasks = new Map<string, DesignTask>()
   private readonly restoringStops = new Set<DesignTask>()
   private stored: StoredReview[] = []
 
   constructor(
     private readonly storage: Storage,
-    private readonly liveTask?: (fileKey: string) => DesignTask | undefined
+    private readonly liveTask?: (fileKey: string, taskId?: string) => DesignTask | undefined
   ) {}
 
-  get(fileKey: string, taskId = this.liveTask?.(fileKey)?.taskId): DesignTask | undefined {
-    const latest = this.tasks.get(fileKey)
-    const id = taskId ?? latest?.taskId
-    const task = latest?.taskId === id ? latest : undefined
+  list(fileKey: string): DesignTask[] {
+    const tasks = [...this.tasks.values()].filter((task) => task.target.fileKey === fileKey)
+    for (const stop of this.restoringStops)
+      if (stop.target.fileKey === fileKey && !this.tasks.has(stop.taskId)) tasks.unshift(stop)
+    return tasks
+  }
+
+  get(fileKey: string, taskId?: string): DesignTask | undefined {
+    const id = taskId ?? this.liveTask?.(fileKey)?.taskId ?? this.list(fileKey).at(-1)?.taskId
+    const task = id ? this.tasks.get(id) : undefined
+    if (task && task.target.fileKey !== fileKey) return
     for (const stop of this.restoringStops) {
       if (stop.target.fileKey === fileKey && (!id || stop.taskId === id))
         return {
@@ -69,12 +76,12 @@ export class DesignReviews {
     // the first session inventory, including while earlier storage operations are in flight.
     if (saved.status === 'cancelled') this.restoringStops.add(saved)
     return this.serial(async () => {
-      const current = this.liveTask?.(fileKey)
+      const current = this.liveTask?.(fileKey, saved.taskId) ?? this.liveTask?.(fileKey)
       if (current && current.taskId !== saved.taskId) return
       await this.load(saved)
-      const stored = this.tasks.get(fileKey)
+      const stored = this.tasks.get(saved.taskId) ?? this.list(fileKey).at(-1)
       // A newer Hub task may be live even though its storage write failed.
-      const live = this.liveTask?.(fileKey)
+      const live = this.liveTask?.(fileKey, saved.taskId) ?? this.liveTask?.(fileKey)
       const previous = live && live.taskId !== stored?.taskId ? live : stored
       // A stale page cannot override the durable latest review or its Done fence.
       if (!previous) {
@@ -89,18 +96,21 @@ export class DesignReviews {
     }).finally(() => this.restoringStops.delete(saved))
   }
 
-  save(task: DesignTask): Promise<DesignTask> {
+  save(task: DesignTask, peerIds: readonly string[] = []): Promise<DesignTask> {
     return this.serial(async () => {
       await this.load(task)
-      const previous = this.tasks.get(task.target.fileKey)
+      const previous = this.tasks.get(task.taskId)
       task = this.preserveFences(task)
       if (
-        previous?.taskId === task.taskId &&
+        previous &&
+        !this.list(task.target.fileKey).some(
+          (other) => other.taskId !== task.taskId && !peerIds.includes(other.taskId)
+        ) &&
         !this.pendingStop &&
         JSON.stringify(previous) === JSON.stringify(task)
       )
         return previous
-      return this.commit(task)
+      return this.commit(task, undefined, peerIds)
     })
   }
 
@@ -110,8 +120,12 @@ export class DesignReviews {
   ): Promise<DesignTask> {
     return this.serial(async () => {
       await this.load()
-      const previous = this.tasks.get(task.target.fileKey)
-      if (previous && previous.taskId !== task.taskId)
+      const previous = this.tasks.get(task.taskId)
+      if (
+        !previous &&
+        this.list(task.target.fileKey).length &&
+        !this.liveTask?.(task.target.fileKey, task.taskId)
+      )
         throw new Error('This review has been replaced by a newer task.')
       if (previous?.status === 'cancelled') task = { ...task, status: 'cancelled', operation: null }
       return this.commit({ ...task, reviewClosed: true }, persist)
@@ -121,38 +135,44 @@ export class DesignReviews {
   private async commit(
     task: DesignTask,
     persist: (values: Record<string, unknown>) => Promise<void> = (values) =>
-      this.storage.set(values)
+      this.storage.set(values),
+    peerIds?: readonly string[]
   ): Promise<DesignTask> {
     // Stop remains fenced in this worker even if storage fails. Done still needs a durable receipt.
     this.rememberStop(task)
-    const next = new Map(this.tasks).set(task.target.fileKey, task)
+    const next = new Map(this.tasks).set(task.taskId, task)
+    if (peerIds) {
+      for (const other of this.list(task.target.fileKey))
+        if (other.taskId !== task.taskId && !peerIds.includes(other.taskId))
+          next.delete(other.taskId)
+    }
     const written = new Set<string>()
     const stored = this.stored.flatMap((entry): StoredReview[] => {
       if (!entry.task) return [entry]
-      const updated = next.get(entry.task.target.fileKey)!
-      if (updated.taskId !== entry.task.taskId) return []
-      written.add(updated.target.fileKey)
+      const updated = next.get(entry.task.taskId)
+      if (!updated) return []
+      written.add(updated.taskId)
       return [{ task: updated, value: mergeStoredTask(updated, entry.value) }]
     })
     for (const updated of next.values())
-      if (!written.has(updated.target.fileKey)) stored.push({ task: updated, value: updated })
+      if (!written.has(updated.taskId)) stored.push({ task: updated, value: updated })
     await persist({ [KEY]: stored.map(({ value }) => value) })
     this.stored = stored
-    this.tasks.set(task.target.fileKey, task)
+    this.tasks = next
     this.pendingStop = false
     return this.get(task.target.fileKey, task.taskId)!
   }
 
   private rememberStop(task: DesignTask): void {
     if (task.status !== 'cancelled') return
-    const previous = this.tasks.get(task.target.fileKey)
+    const previous = this.tasks.get(task.taskId)
     const stopped = {
       ...task,
       operation: null,
       reviewClosed: previous?.taskId === task.taskId ? previous.reviewClosed : undefined
     }
     if (JSON.stringify(previous) !== JSON.stringify(stopped)) this.pendingStop = true
-    this.tasks.set(task.target.fileKey, stopped)
+    this.tasks.set(task.taskId, stopped)
   }
 
   private async load(pending?: DesignTask): Promise<void> {
@@ -170,9 +190,9 @@ export class DesignReviews {
         this.stored.push({ value, ...(parsed.success ? { task: parsed.data } : {}) })
         if (!parsed.success) continue
         const task = parsed.data
-        const local = this.tasks.get(task.target.fileKey)
+        const local = this.tasks.get(task.taskId)
         this.tasks.set(
-          task.target.fileKey,
+          task.taskId,
           local?.taskId === task.taskId && local.status === 'cancelled'
             ? { ...task, status: 'cancelled', operation: null }
             : task

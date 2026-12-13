@@ -31,6 +31,7 @@ const props = defineProps<{
   anchor: SceneNode | null
   sessionId: string
   restored?: boolean
+  multiple?: boolean
   actionResult?: DesignActionResult | null
   sendFeedback?: (feedback: DesignFeedback) => Promise<DesignActionResult>
   closeReview?: (taskId: string) => Promise<void>
@@ -193,7 +194,7 @@ function locate() {
   }
 }
 
-const label = computed(() => {
+const activity = computed(() => {
   const name = props.task?.client?.name || 'The agent'
   if (props.task?.status === 'cancelled') return `${name}'s design task has stopped`
   if (props.task?.status === 'stopping') return `${name}'s design task is stopping…`
@@ -206,9 +207,16 @@ const label = computed(() => {
   return `${name} is working on the design`
 })
 
+const label = computed(() =>
+  props.multiple ? `${props.task?.title} · ${activity.value}` : activity.value
+)
 const panelDesigning = computed(() => props.task?.status === 'active' && local.value)
 const panelLabel = computed(() =>
-  panelDesigning.value ? `${props.task?.client?.name || 'The agent'} is designing` : label.value
+  props.multiple
+    ? `${props.task?.title} · ${props.task?.status}`
+    : panelDesigning.value
+      ? `${props.task?.client?.name || 'The agent'} is designing`
+      : label.value
 )
 
 onMounted(() => {

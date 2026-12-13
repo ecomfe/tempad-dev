@@ -134,6 +134,33 @@ afterEach(() => {
 })
 
 describe('design task status and canvas overlay', () => {
+  it('keeps two pending tasks identifiable and routes each Stop to its own task', async () => {
+    const f = fixture()
+    const stop = vi.fn()
+    const tasks = [f.initial, { ...f.initial, taskId: 'task-b', title: 'Billing' }]
+    const host = mount(
+      defineComponent(
+        () => () =>
+          tasks.map((task) =>
+            h(DesignTaskStatus, {
+              key: task.taskId,
+              task,
+              multiple: true,
+              sessionId: 'tab-a',
+              anchor: null,
+              onStop: () => stop(task.taskId)
+            })
+          )
+      )
+    )
+    await nextTick()
+    const rows = host.querySelectorAll<HTMLElement>('.tp-design-panel-status')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]!.textContent).toContain(f.initial.title)
+    expect(rows[1]!.textContent).toContain('Billing')
+    rows[1]!.querySelector<HTMLButtonElement>('.tp-design-stop')!.click()
+    expect(stop.mock.calls).toEqual([['task-b']])
+  })
   it('stops immediately without confirmation and clears drafts after cancellation', async () => {
     const requestDrafts = vi
       .fn<NonNullable<InstanceType<typeof DesignTaskStatus>['$props']['requestDrafts']>>()

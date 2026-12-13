@@ -51,6 +51,7 @@ vi.mock('vue', () => ({
     }
   }),
   shallowRef: (value: unknown) => ({ value }),
+  shallowReactive: (value: unknown) => value,
   watch: (
     source: { value: unknown },
     callback: (value: unknown) => void,
@@ -144,6 +145,78 @@ function receive(message: BridgeToPageMessage): void {
 
 describe('composables/mcp', () => {
   afterEach(() => vi.useRealTimers())
+
+  it('keeps concurrent comments, receipts and Stop bound to their own reviews', async () => {
+    Object.assign(mocks.window, {
+      figma: { fileKey: 'file-a', root: { name: 'Design' }, currentPage: { id: 'page-a' } },
+      INITIAL_OPTIONS: { editor_type: 'design' }
+    })
+    const mcp = useMcp()
+    const state = bridgeState(mcp.sessionId, 'connected', null)
+    if (state.type === 'mcp.state') state.payload.gatewayId = 'gateway-a'
+    receive(state)
+    const base = {
+      source: TEMPAD_MCP_BROWSER_SOURCE,
+      version: TEMPAD_MCP_BROWSER_PROTOCOL_VERSION
+    } as const
+    for (const [index, id] of ['a', 'b'].entries()) {
+      receive({
+        ...base,
+        type: 'mcp.designTaskState',
+        gatewayId: 'gateway-a',
+        peerIds: index ? ['a'] : [],
+        task: {
+          taskId: id,
+          title: id,
+          status: 'active',
+          operation: null,
+          target: {
+            sessionId: mcp.sessionId,
+            fileKey: 'file-a',
+            fileName: 'Design',
+            pageId: 'page-a'
+          },
+          client: { kind: 'codex-app', name: 'Codex', sessionId: 'thread-' + id },
+          expiresAt: Date.now() + 300000,
+          revision: index + 1
+        }
+      })
+    }
+    const feedback = {
+      id: '77bf50b5-d652-4b94-9970-a537b6a32e1f',
+      mode: 'queue' as const,
+      fileKey: 'file-a',
+      comment: 'First design',
+      items: [],
+      createdAt: 1
+    }
+    await expect(mcp.sendDesignFeedback(feedback)).rejects.toThrow('no longer available')
+    const sent = mcp.sendDesignFeedback(feedback, 'a')
+    expect(getPostedMessage('mcp.designAction')).toMatchObject({
+      action: { taskId: 'a', action: 'feedback' },
+      draftScope: { conversationId: 'thread-a' }
+    })
+    receive({
+      ...base,
+      type: 'mcp.designActionResult',
+      result: {
+        requestId: feedback.id,
+        taskId: 'a',
+        status: 'delivered',
+        message: 'Delivered'
+      }
+    })
+    await sent
+    mocks.window.postMessage.mockClear()
+    mcp.stopDesignTask('b')
+    expect(getPostedMessage('mcp.designAction')).toMatchObject({
+      action: { taskId: 'b', action: 'stop' }
+    })
+    expect(mcp.designReviews.value).toMatchObject([
+      { task: { taskId: 'a', status: 'active' }, result: { taskId: 'a' } },
+      { task: { taskId: 'b', status: 'cancelled' }, result: null }
+    ])
+  })
 
   beforeEach(() => {
     mocks.options.value.mcpOn = true
@@ -388,21 +461,29 @@ describe('composables/mcp', () => {
         })
         const mcp = useMcp()
         receive(bridgeState(mcp.sessionId, 'connected', null))
-        mcp.designTask.value = {
-          taskId: 'task-a',
-          title: 'Design',
-          status: 'completed',
-          operation: null,
-          target: {
-            sessionId: mcp.sessionId,
-            fileKey: 'file-a',
-            fileName: 'Design',
-            pageId: 'page-a'
-          },
-          client: { kind: 'codex-app', name: 'Codex', sessionId: 'thread-a' },
-          expiresAt: Date.now() + 300000,
-          revision: 1
-        }
+        mcp.designReviews.value = [
+          {
+            anchor: null,
+            restored: false,
+            closing: false,
+            result: null,
+            task: {
+              taskId: 'task-a',
+              title: 'Design',
+              status: 'completed',
+              operation: null,
+              target: {
+                sessionId: mcp.sessionId,
+                fileKey: 'file-a',
+                fileName: 'Design',
+                pageId: 'page-a'
+              },
+              client: { kind: 'codex-app', name: 'Codex', sessionId: 'thread-a' },
+              expiresAt: Date.now() + 300000,
+              revision: 1
+            }
+          }
+        ]
         if (failure === 'post') {
           mocks.window.postMessage.mockImplementationOnce(() => {
             throw new DOMException('Cannot clone request', 'DataCloneError')
@@ -449,7 +530,7 @@ describe('composables/mcp', () => {
           status: 'delivered' as const,
           message: 'Sent'
         }
-        mcp.designActionResult.value = newer
+        mcp.designReviews.value[0]!.result = newer
         await vi.advanceTimersByTimeAsync(30000)
         expect(mcp.designActionResult.value).toEqual(newer)
       } finally {
@@ -932,11 +1013,15 @@ describe('composables/mcp', () => {
           args: { mode: 'create', markup: '<div />', ...(page ? { page } : {}) }
         }
       })
-      expect(mocks.runMcpTool).toHaveBeenCalledWith('apply_canvas', {
-        mode: 'create',
-        markup: '<div />',
-        page: { ...page, id: 'page-a' }
-      })
+      expect(mocks.runMcpTool).toHaveBeenCalledWith(
+        'apply_canvas',
+        {
+          mode: 'create',
+          markup: '<div />',
+          page: { ...page, id: 'page-a' }
+        },
+        expect.any(Function)
+      )
       mocks.options.value.mcpOn = false
       mocks.watchCallbacks.forEach((callback) => callback())
       expect(

@@ -79,6 +79,7 @@ export const ToolCallMessageSchema = z.object({
 
 export const DesignTaskStateMessageSchema = z.object({
   type: z.literal('designTaskState'),
+  peerIds: z.array(z.string().min(1)).optional(),
   task: DesignTaskSchema
 })
 

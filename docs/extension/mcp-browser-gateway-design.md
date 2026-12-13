@@ -14,7 +14,7 @@ in Figma's page world.
 Shared browser-gateway schemas validate page, session, tool, and asset traffic. Permission requests
 use a separate narrow runtime message validated by the background worker.
 
-Explicit design tasks add file leases, fixed session routing, page-side fencing,
+Explicit design tasks add edit leases, fixed session routing, page-side fencing,
 and DOM feedback. See [design tasks](mcp-design-tasks.md) for lifecycle, takeover,
 expiry, and recovery semantics. Taskless reads use the active route unless they specify an exact
 `sessionId` from `list_design_sessions`.
@@ -68,7 +68,9 @@ in compatibility fixtures. A version bump alone does not complete a migration.
 ### Supported extensions
 
 MCP 2.0 supports extensions from 1.0.0. The WebSocket upgrade requires the `tempad-mcp`
-subprotocol. Before routing tools, the Hub requires a runtime hello declaring protocol 15.
+subprotocol. Protocol 15 retains single-task routing. Protocol 16 adds peer task IDs
+to review state so one tab can manage multiple current tasks. Canvas requests
+and results are unchanged. The extension requires a Hub advertising its protocol.
 The package version and build fingerprint identify the peer. Optional terminal receipt flags
 are negotiated per connection. Extension 1.0.0 can complete writes without them.
 

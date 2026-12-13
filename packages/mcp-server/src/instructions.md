@@ -5,7 +5,9 @@ task-bound reads stay on their task's session. Independent reads need no task. R
 the same file sequentially, including reads.
 
 For new design work, call `manage_design_task` with action `begin` before research or writing,
-then carry its `taskId`.
+then carry its `taskId`. In one updated tab, separate tasks can prepare and edit independent
+top-level regions. Target the smallest owning subtree. If a region or shared resource is
+busy, no write was queued. Reread affected targets before recomputing the change.
 Choose an existing region with `set_design_anchor` once the region is clear; otherwise the first new
 top-level Frame anchors automatically. Reads, selections, and later writes never change the anchor
 unless `set_design_anchor` does. Task identity survives turns. A pause or idle lease expiry releases

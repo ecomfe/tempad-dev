@@ -165,8 +165,8 @@ export function isBridgeMigration(from: RuntimeManifest, to: RuntimeManifest) {
     prior.extension.protocols.includes(13) &&
     prior.extension.protocols.includes(15) &&
     !current.extension.legacy &&
-    current.extension.protocols.length === 1 &&
-    current.extension.protocols[0] === 15
+    current.extension.protocols.includes(15) &&
+    current.extension.protocols.every((value) => value === 15 || value === 16)
   )
 }
 

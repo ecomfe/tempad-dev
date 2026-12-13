@@ -200,7 +200,8 @@ function nativeUpdateParent(node: SupportedCanvasNode): CanvasParentNode | undef
 }
 
 export async function reconcileNativeUpdate(
-  input: ParsedCanvasNativeUpdateInput
+  input: ParsedCanvasNativeUpdateInput,
+  recheck?: () => void
 ): Promise<ApplyCanvasResult> {
   const candidate = await lookupNodeById(input.targetNodeId)
   if (!isSupportedSceneNode(candidate)) {
@@ -258,6 +259,7 @@ export async function reconcileNativeUpdate(
   if (declaresResources) await preflightDeclaredResources(specs, input, state)
   if (!declaresResources) await preflight()
   await prepareMedia(specs, input, state)
+  recheck?.()
   return withUndoBoundary(async () => {
     if (declaresResources) {
       await prepareResources(input, state)

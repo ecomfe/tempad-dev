@@ -228,8 +228,8 @@ try {
   async function connectReleased(target = session, reviews) {
     const extension = await peer(port, releasedReceiver)
     const [registration] = extension.frames
-    assert.equal(registration.protocolVersion, 15)
-    assert.deepEqual(registration.supportedProtocolVersions ?? [registration.protocolVersion], [15])
+    assert.equal(registration.protocolVersion, 16)
+    assert.deepEqual(registration.supportedProtocolVersions, [15, 16])
     send(extension, releasedHelloAfterRegistration(registration))
     publishReleasedSession(extension, target, true, reviews)
     await activate(extension)

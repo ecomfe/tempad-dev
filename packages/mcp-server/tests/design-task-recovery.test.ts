@@ -58,6 +58,30 @@ function fixture() {
 }
 
 describe('durable design reviews', () => {
+  it('restores concurrent reviews without granting either an active lease', () => {
+    const f = fixture()
+    const a = f.begin()
+    const peer = { ...client, sessionId: 'peer' }
+    const b = f.tasks.begin(
+      'other',
+      'original-extension',
+      session,
+      'Other',
+      'other',
+      peer,
+      undefined,
+      { ...browser, protocolVersion: 16 }
+    )
+    const restored = f.restart()
+    restored.attachClient('first', client)
+    restored.attachClient('second', peer)
+    expect(restored.peerIds(b.task)).toEqual([a.task.taskId])
+    expect(restored.owned(a.task.taskId, 'first').task.status).toBe('paused')
+    expect(restored.owned(b.task.taskId, 'second').task.status).toBe('paused')
+    restored.closeReview(b.task.taskId)
+    expect(restored.resume(a.task.taskId, 'first', 1, session).task.needsRead).toBe(true)
+    expect(() => restored.resume(b.task.taskId, 'second', 1, session)).toThrow('closed')
+  })
   it('recovers a transport-only review with its original managed edge registration', () => {
     const f = fixture()
     const generic = { kind: 'other' as const, name: 'Generic' }

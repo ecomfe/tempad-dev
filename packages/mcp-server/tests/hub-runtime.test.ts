@@ -163,7 +163,10 @@ async function connectConsumer(
   return { socket, send, reply, replies, bindingUpdates }
 }
 
-function connectExtension(terminalReceipts = false) {
+function connectExtension(
+  terminalReceipts = false,
+  protocolVersion: number = TEMPAD_MCP_BRIDGE_PROTOCOL_VERSION
+) {
   const calls: ToolCallMessage[] = []
   const peer = Object.assign(new EventEmitter(), {
     protocol: TEMPAD_MCP_BRIDGE_SUBPROTOCOL,
@@ -184,7 +187,7 @@ function connectExtension(terminalReceipts = false) {
   websocket.emit('connection', peer, { headers: { origin: 'chrome-extension://isolated-test' } })
   send({
     type: 'runtimeHello',
-    protocolVersion: TEMPAD_MCP_BRIDGE_PROTOCOL_VERSION,
+    protocolVersion,
     extensionVersion: '0.23.4',
     extensionRuntimeFingerprint: 'a'.repeat(64),
     ...(terminalReceipts ? { terminalReceipts: true } : {})
@@ -1119,6 +1122,68 @@ describe('Hub runtime module', () => {
     expect((await consumer.reply(5)).result).toEqual((await consumer.reply(2)).result)
     expect(extension.calls).toHaveLength(1)
   })
+
+  it.each([15, 16])(
+    'negotiates same-tab reviews for two independent clients on protocol %i',
+    async (protocol) => {
+      const { startHub } = await loadRuntime()
+      await startHub()
+      const extension = connectExtension(false, protocol)
+      const clients = [await connectConsumer(), await connectConsumer()]
+      const ids: string[] = []
+      for (const [index, client] of clients.entries()) {
+        client.send({
+          id: 1,
+          method: 'tools/call',
+          params: {
+            name: 'manage_design_task',
+            arguments: {
+              action: 'begin',
+              title: 'Design ' + index,
+              requestId: `00000000-0000-4000-8000-00000000001${index}`
+            }
+          }
+        })
+        if (index === 1 && protocol === 15) {
+          expect(JSON.stringify(await client.reply(1))).toContain('DESIGN_TASK_BUSY')
+          expect(extension.calls).toHaveLength(1)
+          return
+        }
+        const binding = await extension.call(index)
+        const task = binding.payload.args as DesignTask
+        ids.push(task.taskId)
+        extension.send({ type: 'toolResult', id: binding.id, payload: task })
+        expect(await client.reply(1)).toMatchObject({
+          result: { structuredContent: { taskId: task.taskId } }
+        })
+      }
+      const updates = extension.peer.send.mock.calls.map(([data]) => JSON.parse(data))
+      expect(updates).toContainEqual(
+        expect.objectContaining({
+          type: 'designTaskState',
+          task: expect.objectContaining({ taskId: ids[1] }),
+          peerIds: [ids[0]]
+        })
+      )
+      for (const [index, client] of clients.entries()) {
+        client.send({
+          id: 2,
+          method: 'tools/call',
+          params: {
+            name: 'manage_design_task',
+            arguments: {
+              action: index ? 'complete' : 'cancel',
+              taskId: ids[index],
+              epoch: 0
+            }
+          }
+        })
+        expect(await client.reply(2)).toMatchObject({
+          result: { structuredContent: { status: index ? 'completed' : 'cancelled' } }
+        })
+      }
+    }
+  )
 
   it('distinguishes begin content conflicts without changing the original task or its Stop fence', async () => {
     const { startHub } = await loadRuntime()

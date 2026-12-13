@@ -3,6 +3,7 @@ import type { WebSocket } from 'ws'
 
 export interface ExtensionConnection {
   id: string
+  protocolVersion?: number
   ws: WebSocket
   origin: string
   connectedAt: string

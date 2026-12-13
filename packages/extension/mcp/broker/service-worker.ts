@@ -96,7 +96,7 @@ export class McpServiceWorkerBroker {
   private readonly sessions = new McpSessionRegistry()
   private readonly serializeTaskState = createSerialQueue()
   private reviewStore: DesignReviews | undefined
-  private readonly restoredReviews = new Map<string, string>()
+  private readonly restoredReviews = new Map<string, Set<string>>()
   private feedbackDraftStore: FeedbackDraftStore | undefined
   private readonly designTasks = new Map<string, DesignTask>()
 
@@ -106,7 +106,11 @@ export class McpServiceWorkerBroker {
       new McpHubClient(
         {
           onSnapshot: (snapshot) => this.handleHubSnapshot(snapshot),
-          onToolCall: (message) => this.routeToolCall(message),
+          onToolCall: (message) => {
+            // Deliver the Hub's review membership before acknowledging its binding.
+            if (message.payload.name !== '__begin_design') return this.routeToolCall(message)
+            void this.serializeTaskState(async () => this.routeToolCall(message))
+          },
           onToolCompletionAck: (message) => this.handleToolCompletionAck(message),
           onKeepalive: () => this.flushToolCompletions(),
           onDesignTask: (message) => {
@@ -218,8 +222,10 @@ export class McpServiceWorkerBroker {
   }
 
   private reviews(): DesignReviews {
-    return (this.reviewStore ??= new DesignReviews(browser.storage.local, (fileKey) =>
-      this.designTasks.get(fileKey)
+    return (this.reviewStore ??= new DesignReviews(browser.storage.local, (fileKey, taskId) =>
+      taskId
+        ? this.designTasks.get(taskId)
+        : [...this.designTasks.values()].find((task) => task.target.fileKey === fileKey)
     ))
   }
 
@@ -228,12 +234,12 @@ export class McpServiceWorkerBroker {
   }
 
   private assertFeedbackScope(sessionId: string, scope: FeedbackDraftScope): void {
-    const task = this.designTasks.get(scope.fileKey)
+    const task = this.designTasks.get(scope.taskId)
     if (
       this.sessions.get(sessionId)?.document?.fileKey !== scope.fileKey ||
-      task?.taskId !== scope.taskId ||
+      task?.target.fileKey !== scope.fileKey ||
       task.reviewClosed ||
-      this.reviews().get(scope.fileKey)?.reviewClosed ||
+      this.reviews().get(scope.fileKey, scope.taskId)?.reviewClosed ||
       task?.target.sessionId !== sessionId ||
       task.client?.kind !== scope.clientKind ||
       task.client.sessionId !== scope.conversationId
@@ -259,7 +265,7 @@ export class McpServiceWorkerBroker {
       // Drafts belong to the saved task/file/conversation, not a live page or agent connection.
       if (this.sessions.get(message.sessionId)?.document?.fileKey !== message.request.scope.fileKey)
         throw new Error('Comments are unavailable in this file.')
-      const review = this.reviews().get(message.request.scope.fileKey)
+      const review = this.reviews().get(message.request.scope.fileKey, message.request.scope.taskId)
       if (
         !['load', 'clear'].includes(message.request.operation) &&
         review?.taskId === message.request.scope.taskId &&
@@ -294,9 +300,10 @@ export class McpServiceWorkerBroker {
       if (message.action.action === 'done') {
         const fileKey = this.sessions.get(message.sessionId)?.document?.fileKey
         const task = fileKey
-          ? (this.designTasks.get(fileKey) ?? this.reviews().get(fileKey))
+          ? (this.designTasks.get(message.action.taskId) ??
+            this.reviews().get(fileKey, message.action.taskId))
           : undefined
-        if (!task || task.taskId !== message.action.taskId)
+        if (!task || task.target.fileKey !== fileKey)
           throw new Error('This design review is unavailable.')
         if (!['completed', 'cancelled'].includes(task.status))
           throw new Error('Stop this task before closing its review.')
@@ -305,7 +312,7 @@ export class McpServiceWorkerBroker {
           task,
           scope ? (values) => this.drafts().closeReview(scope, values) : undefined
         )
-        this.designTasks.set(closed.target.fileKey, closed)
+        this.designTasks.set(closed.taskId, closed)
         // Sessions synchronize durable Done first on every reconnect. A local receipt
         // allows dismissal while the Hub is offline, without losing the closure.
         this.publishSessions()
@@ -321,13 +328,19 @@ export class McpServiceWorkerBroker {
       if (message.action.action === 'stop') {
         const fileKey = this.sessions.get(message.sessionId)?.document?.fileKey
         const task = fileKey
-          ? (this.designTasks.get(fileKey) ?? this.reviews().get(fileKey))
+          ? (this.designTasks.get(message.action.taskId) ??
+            this.reviews().get(fileKey, message.action.taskId))
           : undefined
-        if (task?.taskId === message.action.taskId) {
+        if (task && task.target.fileKey === fileKey) {
           const stopped = { ...task, status: 'cancelled' as const, operation: null }
-          this.designTasks.set(task.target.fileKey, stopped)
+          this.designTasks.set(task.taskId, stopped)
           await this.reviews()
-            .save(stopped)
+            .save(
+              stopped,
+              this.reviews()
+                .list(task.target.fileKey)
+                .map((peer) => peer.taskId)
+            )
             .catch(() => {})
         }
         try {
@@ -343,7 +356,7 @@ export class McpServiceWorkerBroker {
           // The page has already stopped the task even if host delivery fails.
         } finally {
           // Stop must reach the Hub before a cancelled snapshot makes it an already-ended no-op.
-          if (task?.taskId === message.action.taskId) this.publishSessions()
+          if (task && task.target.fileKey === fileKey) this.publishSessions()
         }
         await this.handleDesignActionResult(message.sessionId, {
           requestId: message.action.requestId,
@@ -475,15 +488,18 @@ export class McpServiceWorkerBroker {
       this.notifySessionReplaced(port, existingSessionId)
     }
 
-    const saved = message.reviewTask
-    if (saved && saved.target.fileKey === message.document?.fileKey) {
+    const savedTasks = message.reviewTasks ?? (message.reviewTask ? [message.reviewTask] : [])
+    for (const saved of savedTasks) {
+      if (saved.target.fileKey !== message.document?.fileKey) continue
       void this.reviews()
         .restore(saved)
         .finally(() => {
           if (this.portSessions.get(port) !== message.sessionId) return
-          this.restoredReviews.set(message.sessionId, saved.taskId)
+          const ids = this.restoredReviews.get(message.sessionId) ?? new Set<string>()
+          ids.add(saved.taskId)
+          this.restoredReviews.set(message.sessionId, ids)
           this.publishSessions()
-          const review = this.reviews().get(saved.target.fileKey)
+          const review = this.reviews().get(saved.target.fileKey, saved.taskId)
           if (review?.reviewClosed) this.broadcastReviewClosed(review)
         })
         .catch(() => {
@@ -919,14 +935,21 @@ export class McpServiceWorkerBroker {
       ...(openTabIds ? { openTabIds } : {}),
       activeSessionId: this.sessions.getActiveId(),
       reviews: this.sessions.list().flatMap((session) => {
-        const task = session.document && this.reviews().get(session.document.fileKey)
-        return task &&
-          (task.reviewClosed ||
-            task.status === 'cancelled' ||
-            task.target.sessionId === session.sessionId ||
-            this.restoredReviews.get(session.sessionId) === task.taskId)
-          ? [{ sessionId: session.sessionId, task }]
-          : []
+        if (!session.document) return []
+        const { fileKey } = session.document
+        const live = [...this.designTasks.values()].some((task) => task.target.fileKey === fileKey)
+        return this.reviews()
+          .list(fileKey)
+          .flatMap((saved) => {
+            if (live && !this.designTasks.has(saved.taskId)) return []
+            const task = this.reviews().get(fileKey, saved.taskId)!
+            return task.reviewClosed ||
+              task.status === 'cancelled' ||
+              task.target.sessionId === session.sessionId ||
+              this.restoredReviews.get(session.sessionId)?.has(task.taskId)
+              ? [{ sessionId: session.sessionId, task }]
+              : []
+          })
       }),
       sessions: this.sessions
         .list()
@@ -1082,13 +1105,16 @@ export class McpServiceWorkerBroker {
   ): Promise<void> {
     if (!gatewayId || gatewayId !== this.connectedHubId) return
     const fileKey = message.task.target.fileKey
-    const previous = this.designTasks.get(fileKey)
+    const previous = this.designTasks.get(message.task.taskId)
     if (previous && message.task.revision < previous.revision) return
     const task = await this.reviews()
-      .save(message.task)
+      .save(message.task, message.peerIds)
       .catch(() => this.reviews().preserveFences(message.task))
     if (gatewayId !== this.connectedHubId) return
-    this.designTasks.set(fileKey, task)
+    for (const [id, other] of this.designTasks)
+      if (other.target.fileKey === fileKey && id !== task.taskId && !message.peerIds?.includes(id))
+        this.designTasks.delete(id)
+    this.designTasks.set(task.taskId, task)
     for (const session of this.sessions.list()) {
       if (session.document?.fileKey !== fileKey) continue
       const state: BridgeToPageMessage = {
@@ -1096,6 +1122,7 @@ export class McpServiceWorkerBroker {
         source: TEMPAD_MCP_BROWSER_SOURCE,
         version: TEMPAD_MCP_BROWSER_PROTOCOL_VERSION,
         gatewayId: this.connectedHubId,
+        ...(message.peerIds ? { peerIds: message.peerIds } : {}),
         task
       }
       try {

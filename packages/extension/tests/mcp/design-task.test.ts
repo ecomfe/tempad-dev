@@ -50,6 +50,33 @@ function fixture() {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('page-side design fencing', () => {
+  it('acknowledges both recovered tasks even when the peer state arrived before binding', () => {
+    const { guard, task } = fixture()
+    const b = { ...task, taskId: 'b', revision: 2 }
+    guard.receive(task, route.gatewayId, [b.taskId])
+    guard.receive(b, route.gatewayId, [task.taskId])
+    expect(guard.bind(task, route).taskId).toBe(task.taskId)
+    expect(guard.bind(b, route).taskId).toBe(b.taskId)
+    guard.receive({ ...task, revision: 3 }, route.gatewayId, [b.taskId])
+    expect(() => guard.bind(task, route)).toThrow('inactive')
+  })
+  it('stops only the requested peer while a different task is writing', () => {
+    const { guard, task } = fixture()
+    guard.bind(task, route)
+    const b = { ...task, taskId: 'b', revision: 2 }
+    guard.receive(b, route.gatewayId, [task.taskId])
+    const finish = guard.enter('apply_canvas', {}, route)
+    guard.stop(b.taskId)
+    expect(guard.tasks.get(b.taskId)?.status).toBe('cancelled')
+    expect(guard.tasks.get(task.taskId)?.status).toBe('active')
+    expect(guard.busy).toBe(true)
+    finish()
+    guard.receive({ ...b, revision: 3 }, route.gatewayId, [task.taskId])
+    expect(() => guard.enter('apply_canvas', {}, { ...route, taskId: b.taskId })).toThrow(
+      'Begin a new task'
+    )
+    guard.enter('apply_canvas', {}, route)()
+  })
   it('restores review state without restoring a lease, and fences Done across reloads', () => {
     const f = fixture()
     f.guard.restore(f.task)

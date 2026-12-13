@@ -36,6 +36,23 @@ function storage() {
 }
 
 describe('saved design reviews', () => {
+  it('keeps sibling reviews and their independent Stop and Done receipts across a restart', async () => {
+    const data = storage()
+    const reviews = new DesignReviews(data)
+    const peer = { ...task, taskId: 'task-b', revision: 6, status: 'active' as const }
+    await reviews.save(task)
+    await reviews.save(peer, [task.taskId])
+    await reviews.close(task)
+    await reviews.restore({ ...peer, status: 'cancelled' })
+    const restarted = new DesignReviews(data)
+    await restarted.ready()
+    expect(restarted.get('file-a', task.taskId)).toMatchObject({
+      reviewClosed: true,
+      status: 'completed'
+    })
+    expect(restarted.get('file-a', peer.taskId)).toMatchObject({ status: 'cancelled' })
+    expect(restarted.get('file-b', peer.taskId)).toBeUndefined()
+  })
   it('applies a replayed Stop to a matching Hub save already writing to storage', async () => {
     const data = storage()
     const reviews = new DesignReviews(data)

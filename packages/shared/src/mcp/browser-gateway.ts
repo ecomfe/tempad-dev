@@ -17,7 +17,7 @@ import { TempadMcpErrorPayloadSchema } from './errors'
 import { hasToolResultOutcome, TOOL_RESULT_OUTCOME_ERROR } from './tool-result'
 
 export const TEMPAD_MCP_BROWSER_SOURCE = 'tempad-dev:mcp'
-export const TEMPAD_MCP_BROWSER_PROTOCOL_VERSION = 12
+export const TEMPAD_MCP_BROWSER_PROTOCOL_VERSION = 13
 export const TEMPAD_MCP_SESSION_PORT_NAME = 'tempad-mcp-session'
 export const TEMPAD_MCP_FIGMA_ORIGIN = 'https://www.figma.com'
 
@@ -80,6 +80,7 @@ const AssetDownloadResultPayloadSchema = z
 
 const PageEnableMessageSchema = messageSchema(PageMessageBaseSchema, 'mcp.enable', {
   reviewTask: DesignTaskSchema.optional(),
+  reviewTasks: z.array(DesignTaskSchema).optional(),
   document: FigmaSessionSchema.omit({ sessionId: true, tabId: true, documentId: true }).optional()
 })
 
@@ -180,6 +181,7 @@ const BridgeReviewClosedMessageSchema = messageSchema(MessageBaseSchema, 'mcp.de
 
 const BridgeDesignTaskMessageSchema = messageSchema(MessageBaseSchema, 'mcp.designTaskState', {
   gatewayId: z.string().min(1),
+  peerIds: z.array(z.string().min(1)).optional(),
   task: DesignTaskSchema
 })
 

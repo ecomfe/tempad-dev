@@ -13,6 +13,6 @@
   },
   "controlProtocols": [2],
   "state": { "family": "tempad-runtime", "reads": [1], "writes": 1 },
-  "extension": { "protocols": [15], "legacy": false },
+  "extension": { "protocols": [15, 16], "legacy": false },
   "hookProtocol": 2
 }

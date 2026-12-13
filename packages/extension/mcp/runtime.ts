@@ -18,6 +18,7 @@ import {
   buildGetScreenshotToolResult
 } from '@tempad-dev/shared'
 
+import type { CheckCanvasWrite } from './tools/canvas/claims'
 import type { GetCodeRuntimeOptions } from './tools/code'
 
 import { canvasAbortedError, coerceToolErrorPayload, createCodedError } from './errors'
@@ -169,7 +170,11 @@ function isMcpToolName(name: string): name is keyof MCPHandlers {
   return Object.hasOwn(MCP_TOOL_HANDLERS, name)
 }
 
-export async function runMcpTool(name: string, args: unknown): Promise<unknown> {
+export async function runMcpTool(
+  name: string,
+  args: unknown,
+  check?: CheckCanvasWrite
+): Promise<unknown> {
   if (!isMcpToolName(name)) {
     throw new Error(`No handler registered for tool "${name}".`)
   }
@@ -180,6 +185,8 @@ export async function runMcpTool(name: string, args: unknown): Promise<unknown> 
   } catch (error) {
     throw name === 'apply_canvas' ? canvasAbortedError(error) : error
   }
+  if (name === 'apply_canvas' && check)
+    return handleApplyCanvas(parsed as Parameters<typeof handleApplyCanvas>[0], check)
   return handler(parsed)
 }
 

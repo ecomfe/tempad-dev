@@ -534,7 +534,7 @@ export class AgentClients {
       if (record.task.reviewClosed) throw new Error('This design review is closed.')
       const binding = this.binding(record.ownerId)
       if (action.action === 'stop') {
-        if (this.tasks.current(record.task.target.fileKey) !== record)
+        if (!this.tasks.isCurrent(record))
           throw new Error('This task has been replaced. Stop the current task instead.')
         if (record.task.status === 'cancelled')
           return result('delivered', 'This design task has already ended.')
@@ -618,7 +618,7 @@ export class AgentClients {
         if (
           record.task.reviewClosed ||
           record.task.status === 'cancelled' ||
-          this.tasks.current(feedback.fileKey) !== record
+          !this.tasks.isCurrent(record)
         )
           throw new Error(
             'This design task was stopped or replaced. Its queued comments will not be sent.'
@@ -649,7 +649,7 @@ export class AgentClients {
         !record ||
         record.task.reviewClosed === true ||
         record.task.status === 'cancelled' ||
-        this.tasks.current(record.task.target.fileKey) !== record
+        !this.tasks.isCurrent(record)
       )
     }
     for (const taskId of this.feedbackSignals.keys()) {
@@ -662,7 +662,7 @@ export class AgentClients {
         (record) =>
           !record.task.reviewClosed &&
           record.task.status !== 'cancelled' &&
-          this.tasks.current(record.task.target.fileKey) === record
+          this.tasks.isCurrent(record)
       )
     this.lifecycle?.retain(
       new Set(

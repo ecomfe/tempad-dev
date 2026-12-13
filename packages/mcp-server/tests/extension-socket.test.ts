@@ -339,7 +339,7 @@ describe('extension socket lifecycle', () => {
     expect(onSessions).toHaveBeenCalledOnce()
     expect(registry.list().find(({ id }) => id === 'attacker')?.sessions).toBeUndefined()
   })
-  it.each([undefined, 13, 15, 14, 16])(
+  it.each([undefined, 13, 15, 14, 16, 17])(
     'binds supported runtime protocol %s and closes unsupported peers',
     async (protocolVersion) => {
       const registry = new ExtensionRegistry(10_000)
@@ -377,13 +377,14 @@ describe('extension socket lifecycle', () => {
         extensionRuntimeFingerprint: 'a'.repeat(64)
       }
       client.send(JSON.stringify(hello))
-      if (protocolVersion !== TEMPAD_MCP_BRIDGE_PROTOCOL_VERSION) {
+      if (protocolVersion !== 15 && protocolVersion !== TEMPAD_MCP_BRIDGE_PROTOCOL_VERSION) {
         await waitUntil(() => client.readyState === WebSocket.CLOSED)
         expect(onRuntimeHello).not.toHaveBeenCalled()
         return
       }
       await waitUntil(() => onRuntimeHello.mock.calls.length === 1)
       expect(registry.list()[0]?.runtime?.version).toBe(hello.extensionVersion)
+      expect(registry.list()[0]?.protocolVersion).toBe(protocolVersion)
       client.send(JSON.stringify({ ...hello, extensionRuntimeFingerprint: 'b'.repeat(64) }))
       await waitUntil(() => client.readyState === WebSocket.CLOSED)
       expect(onRuntimeHello).toHaveBeenCalledTimes(1)

@@ -328,6 +328,25 @@ describe('mcp/bridge/content', () => {
     expect(ports[3]?.postMessage).toHaveBeenCalledWith(enable)
   })
 
+  it('preserves both task identities and the right Stop through worker loss', async () => {
+    vi.useFakeTimers()
+    const ports: Array<ReturnType<typeof createPort>> = []
+    const page = installWindow()
+    installBrowser(ports)
+    startMcpContentBridge()
+    page.sendPageMessage(enableReview())
+    await flushMicrotasks()
+    ports[0]!.receive(taskState())
+    const second = { ...task, taskId: 'second', revision: 2 }
+    ports[0]!.receive({ ...taskState(second), peerIds: [task.taskId] })
+    page.sendPageMessage(stopTask(task.taskId))
+    ports[0]!.disconnect()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(ports[1]!.postMessage.mock.calls[0]![0]).toMatchObject({
+      reviewTasks: [{ taskId: task.taskId, status: 'cancelled' }, second]
+    })
+  })
+
   it.each(['owner', 'other-tab'])(
     'recovers an unsaved Stop after worker replacement for the %s review',
     async (claim) => {

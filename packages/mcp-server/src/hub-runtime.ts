@@ -683,9 +683,15 @@ export async function startHub(
   }
 
   function publishDesignTask({ task, extensionId }: DesignTaskRecord): void {
-    const message = JSON.stringify({ type: 'designTaskState', task })
+    const peerIds = designTasks.peerIds(task)
+    const message = JSON.stringify({
+      type: 'designTaskState',
+      task,
+      ...(peerIds.length ? { peerIds } : {})
+    })
     for (const extension of extensionRegistry.list()) {
       if (extension.id !== extensionId) continue
+      if (peerIds.length && (extension.protocolVersion ?? 0) < 16) continue
       if (!extension.sessions?.sessions.some((session) => session.fileKey === task.target.fileKey))
         continue
       try {
@@ -785,7 +791,11 @@ export async function startHub(
       client,
       capabilities,
       extension.sessions
-        ? { browserId: extension.sessions.browserId, origin: extension.origin }
+        ? {
+            browserId: extension.sessions.browserId,
+            origin: extension.origin,
+            protocolVersion: extension.protocolVersion
+          }
         : undefined,
       args.recoveryGeneration,
       hostContext
@@ -1092,6 +1102,7 @@ export async function startHub(
               getRecordProperty(error, 'name') === 'AbortError' ||
               !safeFailure)
           if (!unknownOutcome) designTasks.acknowledgeFileRead(session.fileKey, readGeneration)
+          else if (taskId) designTasks.requireTaskRead(taskId)
           throw error
         })
         if (taskId && isCanvasWrite) {
@@ -1873,16 +1884,13 @@ export async function startHub(
             void agentClients.cancelFeedback(review.task.taskId).catch(() => {})
         }
         designTasks.reconcileSessions(snapshot.browserId, snapshot.sessions, snapshot.openTabIds)
-        for (const record of designTasks.list()) {
+        // The page rejects older revisions. Replay the current reviews in publication order.
+        const current = designTasks
+          .list()
+          .filter((record) => record.extensionId === extension.id && designTasks.isCurrent(record))
+        for (const record of current.sort((a, b) => a.task.revision - b.task.revision)) {
+          publishDesignTask(record)
           if (
-            designTasks.current(record.task.target.fileKey) === record &&
-            record.extensionId === extension.id &&
-            snapshot.sessions.some((session) => session.fileKey === record.task.target.fileKey)
-          ) {
-            extension.ws.send(JSON.stringify({ type: 'designTaskState', task: record.task }))
-          }
-          if (
-            record.extensionId === extension.id &&
             !snapshot.sessions.some((session) => session.sessionId === record.task.target.sessionId)
           ) {
             designTasks.stop(record.task.taskId, 'interrupted')

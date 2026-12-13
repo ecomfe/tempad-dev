@@ -7,6 +7,7 @@ import type {
 import { ApplyCanvasParametersSchema, TEMPAD_MCP_ERROR_CODES } from '@tempad-dev/shared'
 
 import type { DesignSystemCatalog } from '../design-system-catalog'
+import type { CheckCanvasWrite } from './claims'
 
 import { canvasAbortedError, coerceToolErrorPayload, createCodedError } from '../../errors'
 import { errorMessage, formatSchemaError, specError } from './errors'
@@ -42,11 +43,13 @@ function assertCanvasAvailable(): void {
 
 export async function applyResolvedCanvas(
   input: CanvasResolvedApplyParameters,
-  catalog?: DesignSystemCatalog
+  catalog?: DesignSystemCatalog,
+  check?: CheckCanvasWrite
 ): Promise<ApplyCanvasResult> {
   applyInProgress = true
   try {
     let parsedInput
+    let recheck
     try {
       const preparedTheme = await prepareCanvasTheme(input, catalog)
       const existingNodeTypes =
@@ -79,12 +82,13 @@ export async function applyResolvedCanvas(
         }
         return parseCanvasMarkup(input, catalog, existingNodeTypes, preparedTheme)
       }, 'Canvas markup is invalid.')
+      if (check) recheck = await check(parsedInput)
     } catch (error) {
       // Theme hydration and markup parsing only read existing local resources.
       throw canvasAbortedError(error)
     }
     try {
-      return await reconcileCanvas(parsedInput)
+      return await reconcileCanvas(parsedInput, recheck)
     } catch (error) {
       if (
         error instanceof Error &&
@@ -113,7 +117,8 @@ export async function applyResolvedCanvas(
 }
 
 export async function handleApplyCanvas(
-  args?: ApplyCanvasParametersInput
+  args?: ApplyCanvasParametersInput,
+  check?: CheckCanvasWrite
 ): Promise<ApplyCanvasResult> {
   let resolved: ReturnType<typeof resolveCanvasInput>
   try {
@@ -124,5 +129,5 @@ export async function handleApplyCanvas(
   } catch (error) {
     throw canvasAbortedError(error)
   }
-  return applyResolvedCanvas(resolved.input, resolved.catalog)
+  return applyResolvedCanvas(resolved.input, resolved.catalog, check)
 }

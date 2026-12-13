@@ -25,7 +25,7 @@ type EnableMessage = Extract<PageToBridgeMessage, { type: 'mcp.enable' }>
 export function startMcpContentBridge(): () => void {
   let invalidated = false
   let enableMessage: EnableMessage | null = null
-  let latestTask: DesignTask | undefined
+  const tasks = new Map<string, DesignTask>()
   let enableReady: Promise<void> | null = null
   let enableRevision = 0
   let port: ReturnType<typeof browser.runtime.connect> | null = null
@@ -42,22 +42,25 @@ export function startMcpContentBridge(): () => void {
 
   function rememberTask(task: DesignTask): void {
     if (!enableMessage || task.target.fileKey !== enableMessage.document?.fileKey) return
-    const previous = latestTask?.taskId === task.taskId ? latestTask : undefined
-    latestTask = {
+    const previous = tasks.get(task.taskId)
+    tasks.set(task.taskId, {
       ...task,
       ...(previous?.status === 'cancelled' ? { status: 'cancelled', operation: null } : {}),
       ...(previous?.reviewClosed ? { reviewClosed: true } : {})
-    }
-    // Another tab's live review cannot become this page's claim. Stop and Done
-    // fences, however, must survive worker loss from any tab showing this file.
-    if (
-      task.target.sessionId === enableMessage.sessionId ||
-      enableMessage.reviewTask?.taskId === task.taskId ||
-      latestTask.status === 'cancelled' ||
-      latestTask.reviewClosed
+    })
+    // Preserve Stop and Done from any tab, but never claim another tab's live task.
+    const local = [...tasks.values()].filter(
+      (saved) =>
+        saved.target.sessionId === enableMessage!.sessionId ||
+        enableMessage!.reviewTask?.taskId === saved.taskId ||
+        enableMessage!.reviewTasks?.some((item) => item.taskId === saved.taskId) ||
+        saved.status === 'cancelled' ||
+        saved.reviewClosed
     )
-      enableMessage.reviewTask = latestTask
-    else delete enableMessage.reviewTask
+    delete enableMessage.reviewTask
+    delete enableMessage.reviewTasks
+    if (local.length === 1) enableMessage.reviewTask = local[0]
+    else if (local.length) enableMessage.reviewTasks = local
   }
 
   function scheduleReconnect(): void {
@@ -88,13 +91,19 @@ export function startMcpContentBridge(): () => void {
       if (!message) return
       if (message.type === 'mcp.state' && message.payload.status === 'connected')
         reconnectDelay = RECONNECT_DELAY_MS
-      if (message.type === 'mcp.designTaskState') rememberTask(message.task)
       if (
-        message.type === 'mcp.designReviewClosed' &&
-        message.taskId === latestTask?.taskId &&
-        message.fileKey === latestTask.target.fileKey
-      )
-        rememberTask({ ...latestTask, reviewClosed: true })
+        message.type === 'mcp.designTaskState' &&
+        message.task.target.fileKey === enableMessage?.document?.fileKey
+      ) {
+        for (const id of tasks.keys())
+          if (id !== message.task.taskId && !message.peerIds?.includes(id)) tasks.delete(id)
+        rememberTask(message.task)
+      }
+      if (message.type === 'mcp.designReviewClosed') {
+        const task = tasks.get(message.taskId)
+        if (task && message.fileKey === task.target.fileKey)
+          rememberTask({ ...task, reviewClosed: true })
+      }
       window.postMessage(message, TEMPAD_MCP_FIGMA_ORIGIN)
     })
 
@@ -172,10 +181,11 @@ export function startMcpContentBridge(): () => void {
         enableMessage?.sessionId !== message.sessionId ||
         enableMessage.document?.fileKey !== message.document?.fileKey
       )
-        latestTask = undefined
+        tasks.clear()
       enableMessage = message
-      const review = message.reviewTask ?? latestTask
-      if (review) rememberTask(review)
+      const saved =
+        message.reviewTasks ?? (message.reviewTask ? [message.reviewTask] : [...tasks.values()])
+      for (const task of saved) rememberTask(task)
       permissionGranted = false
       enableReady = enable(message)
       return enableReady
@@ -202,22 +212,20 @@ export function startMcpContentBridge(): () => void {
       }
       if (message.type === 'mcp.sessionInfo') {
         if (enableMessage.document?.fileKey !== message.document.fileKey) {
-          latestTask = undefined
+          tasks.clear()
           delete enableMessage.reviewTask
+          delete enableMessage.reviewTasks
         }
         enableMessage.document = message.document
       }
-      if (
-        message.type === 'mcp.designAction' &&
-        message.action.action === 'stop' &&
-        message.action.taskId === latestTask?.taskId
-      )
-        // Cache before reconnect can replay enable or failed storage can lose Stop.
-        rememberTask({ ...latestTask, status: 'cancelled', operation: null })
+      if (message.type === 'mcp.designAction' && message.action.action === 'stop') {
+        const task = tasks.get(message.action.taskId)
+        if (task) rememberTask({ ...task, status: 'cancelled', operation: null })
+      }
       if (message.type === 'mcp.disable') {
         enableMessage = null
         reconnectDelay = RECONNECT_DELAY_MS
-        latestTask = undefined
+        tasks.clear()
         permissionGranted = false
         clearReconnectTimer()
       }

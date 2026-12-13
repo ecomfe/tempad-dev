@@ -19,6 +19,7 @@ const SnapshotSchema = z.object({
   hookReceipts: z.array(HookReceiptSchema).optional(),
   hookReceiptCutoff: z.number().optional(),
   current: stringRecord(z.string(), z.string()),
+  peers: stringRecord(z.string(), z.array(z.string())).optional(),
   fileFences: stringRecord(z.string(), z.boolean()).optional(),
   records: z.array(
     z.object({

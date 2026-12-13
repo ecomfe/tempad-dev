@@ -149,6 +149,8 @@ export function resolveDesignTarget(
   if (record && record.task.target.fileKey !== session.fileKey) {
     fail('DESIGN_TARGET_CHANGED', 'The task file changed.')
   }
+  if (record && (extension.protocolVersion ?? 0) < 16 && tasks.peerIds(record.task).length)
+    fail('DESIGN_TASK_INACTIVE', 'Update the TemPad Dev extension to resume concurrent reviews.')
   const busy = extensions.some((connection) =>
     connection.sessions?.sessions.some((value) => value.fileKey === session.fileKey && value.busy)
   )
@@ -158,7 +160,7 @@ export function resolveDesignTarget(
 /** One Hub coordinates file leases across its connected browser sessions. */
 export class DesignTasks {
   private readonly records = new Map<string, DesignTaskRecord>()
-  private readonly currentTaskIds = new Map<string, string>()
+  private readonly currentTaskIds = new Map<string, string[]>()
   private readonly operations = new Map<string, Operation>()
   private readonly filesNeedingRead = new Map<string, number>()
   private executions: Execution[] = []
@@ -212,7 +214,7 @@ export class DesignTasks {
     requestId: string,
     client?: AgentClient,
     capabilities?: AgentCapabilities,
-    browser?: BrowserIdentity,
+    browser?: BrowserIdentity & { protocolVersion?: number },
     recoveryGeneration?: string,
     hostContext?: HostContext
   ): DesignTaskRecord {
@@ -225,8 +227,22 @@ export class DesignTasks {
       return retry
     }
     this.assertFileIdle(session)
-    const occupant = this.occupant(session.fileKey)
-    if (occupant) this.busy(occupant)
+    const previous = this.currentTaskIds.get(session.fileKey) ?? []
+    const peers = previous.filter((id) => {
+      const other = this.records.get(id)!
+      const { task } = other
+      if (
+        (browser?.protocolVersion ?? 0) >= 16 &&
+        other.extensionId === extensionId &&
+        task.target.sessionId === session.sessionId &&
+        other.ownerId !== ownerId &&
+        !task.reviewClosed &&
+        task.status !== 'cancelled'
+      )
+        return true
+      if (RUNNING_STATUSES.includes(task.status)) this.busy(other)
+      return false
+    })
     const { busy: _busy, tabId, documentId, ...target } = session
     const record: DesignTaskRecord = {
       ownerId,
@@ -236,7 +252,7 @@ export class DesignTasks {
       ready: false,
       ...(hostContext ? { hostContext } : {}),
       ...(browser && tabId !== undefined && documentId !== undefined
-        ? { browser: { ...browser, tabId, documentId } }
+        ? { browser: { browserId: browser.browserId, origin: browser.origin, tabId, documentId } }
         : {}),
       task: {
         taskId: this.options.createId(),
@@ -252,19 +268,17 @@ export class DesignTasks {
         revision: 0
       }
     }
-    const previousTaskId = this.currentTaskIds.get(session.fileKey)
-    const previous = previousTaskId ? this.records.get(previousTaskId) : undefined
     this.records.set(record.task.taskId, record)
-    this.currentTaskIds.set(session.fileKey, record.task.taskId)
+    this.currentTaskIds.set(session.fileKey, [...peers, record.task.taskId])
     if (!this.expiredRequests.has(ownerId)) this.expiredRequests.set(ownerId, new Set())
-    if (previous) this.trackRetirement(previous)
+    for (const id of previous) this.trackRetirement(this.records.get(id)!)
     try {
       this.publish(record, true)
     } catch (error) {
       this.records.delete(record.task.taskId)
-      if (previousTaskId) this.currentTaskIds.set(session.fileKey, previousTaskId)
+      if (previous.length) this.currentTaskIds.set(session.fileKey, previous)
       else this.currentTaskIds.delete(session.fileKey)
-      if (previous) this.trackRetirement(previous)
+      for (const id of previous) this.trackRetirement(this.records.get(id)!)
       throw error
     }
     return record
@@ -302,6 +316,8 @@ export class DesignTasks {
         }`
       )
     }
+    if (active && !this.isCurrent(record))
+      fail('DESIGN_TASK_INACTIVE', 'This task was replaced by a newer task.')
     return record
   }
 
@@ -366,7 +382,7 @@ export class DesignTasks {
         'This task cannot resume. Wait for any stopping operation to finish, then begin a new task with a fresh requestId.'
       )
     }
-    if (this.current(record.task.target.fileKey) !== record)
+    if (!this.isCurrent(record))
       fail('DESIGN_TASK_INACTIVE', 'This task was replaced by a newer task and cannot resume.')
     if (
       record.task.target.sessionId !== session.sessionId ||
@@ -378,6 +394,14 @@ export class DesignTasks {
       )
     }
     this.assertFileIdle(session)
+    for (const id of this.peerIds(record.task)) {
+      const peer = this.records.get(id)!
+      if (
+        RUNNING_STATUSES.includes(peer.task.status) &&
+        peer.task.target.sessionId !== session.sessionId
+      )
+        this.busy(peer)
+    }
     const restore = captureLease(record)
     record.ending = undefined
     record.ready = false
@@ -399,6 +423,15 @@ export class DesignTasks {
     const record = this.assertEpoch(taskId, ownerId, epoch)
     if (record.task.status !== 'active' || !record.task.needsRead) return
     record.task.needsRead = false
+    this.publish(record)
+  }
+
+  // An independent read can reconcile the file but cannot verify another
+  // task's own uncertain edit.
+  requireTaskRead(taskId: string): void {
+    const record = this.records.get(taskId)
+    if (record?.task.status !== 'active' || record.task.needsRead) return
+    record.task.needsRead = true
     this.publish(record)
   }
 
@@ -676,16 +709,18 @@ export class DesignTasks {
     return [...this.records.values()]
   }
 
-  /** Only the current claim may own a lease or the file's task UI. */
+  /** The most recent review remains the fallback for single-task snapshots. */
   current(fileKey: string): DesignTaskRecord | undefined {
-    const taskId = this.currentTaskIds.get(fileKey)
+    const taskId = this.currentTaskIds.get(fileKey)?.at(-1)
     return taskId ? this.records.get(taskId) : undefined
   }
 
-  private occupant(fileKey: string): DesignTaskRecord | undefined {
-    // Begin, resume and recovery only activate the current task for this file.
-    const record = this.current(fileKey)
-    return record && RUNNING_STATUSES.includes(record.task.status) ? record : undefined
+  isCurrent({ task }: DesignTaskRecord): boolean {
+    return this.currentTaskIds.get(task.target.fileKey)?.includes(task.taskId) ?? false
+  }
+
+  peerIds(task: DesignTask): string[] {
+    return this.currentTaskIds.get(task.target.fileKey)?.filter((id) => id !== task.taskId) ?? []
   }
 
   private busy(record: DesignTaskRecord): never {
@@ -731,8 +766,12 @@ export class DesignTasks {
         'The previous write did not confirm its final canvas state. Do not replay the write.'
       )
     }
-    const occupant = this.occupant(session.fileKey)
-    if (write && occupant && occupant !== record) this.busy(occupant)
+    if (write && !taskId) {
+      for (const id of this.currentTaskIds.get(session.fileKey) ?? []) {
+        const other = this.records.get(id)!
+        if (RUNNING_STATUSES.includes(other.task.status)) this.busy(other)
+      }
+    }
     if (
       write &&
       !taskId &&
@@ -825,7 +864,7 @@ export class DesignTasks {
       if (
         !browser ||
         task.reviewClosed ||
-        this.current(task.target.fileKey) !== record ||
+        !this.isCurrent(record) ||
         !RESUMABLE_DESIGN_TASK_STATUSES.includes(task.status) ||
         extensions.some((extension) =>
           extension.sessions?.sessions.some(
@@ -852,6 +891,7 @@ export class DesignTasks {
       })
       if (candidates.length !== 1) continue
       const { extension, session } = candidates[0]!
+      if (this.peerIds(task).length && (extension.protocolVersion ?? 0) < 16) continue
       if (
         this.hasPendingOperation(session.fileKey) ||
         extensions.some((connection) =>
@@ -966,16 +1006,17 @@ export class DesignTasks {
     const now = this.now()
     // Historical tasks never own a lease. Retain their fences without scanning
     // every record on each lookup and operation.
-    for (const taskId of this.currentTaskIds.values()) {
-      const record = this.records.get(taskId)!
-      if (
-        record.task.status === 'active' &&
-        !record.task.operation &&
-        record.task.expiresAt <= now
-      ) {
-        this.finish(record, 'expired')
+    for (const ids of this.currentTaskIds.values())
+      for (const taskId of ids) {
+        const record = this.records.get(taskId)!
+        if (
+          record.task.status === 'active' &&
+          !record.task.operation &&
+          record.task.expiresAt <= now
+        ) {
+          this.finish(record, 'expired')
+        }
       }
-    }
     this.pruneHistory(now)
   }
 
@@ -983,9 +1024,7 @@ export class DesignTasks {
     const { task } = record
     if (
       !RUNNING_STATUSES.includes(task.status) &&
-      (task.reviewClosed ||
-        task.status === 'cancelled' ||
-        this.current(task.target.fileKey) !== record)
+      (task.reviewClosed || task.status === 'cancelled' || !this.isCurrent(record))
     ) {
       record.retiredAt ??= this.now()
       this.nextHistorySweep = Math.min(
@@ -1023,7 +1062,11 @@ export class DesignTasks {
       )
       if (record.requestId) this.expiredRequests.get(record.ownerId)?.add(record.requestId)
       this.records.delete(taskId)
-      if (this.currentTaskIds.get(fileKey) === taskId) this.currentTaskIds.delete(fileKey)
+      const ids = this.currentTaskIds.get(fileKey)
+      if (ids?.includes(taskId)) {
+        ids.splice(ids.indexOf(taskId), 1)
+        if (!ids.length) this.currentTaskIds.delete(fileKey)
+      }
       changed = true
     }
     if (changed) this.persist()
@@ -1049,7 +1092,7 @@ export class DesignTasks {
   }
 
   private notify(record: DesignTaskRecord): void {
-    if (this.current(record.task.target.fileKey) === record) this.options.onChange?.(record)
+    if (this.isCurrent(record)) this.options.onChange?.(record)
   }
 
   /** Load only after acquiring the Hub lock. Every old lease remains inactive. */
@@ -1087,9 +1130,17 @@ export class DesignTasks {
         ready: false
       })
     }
-    for (const [fileKey, taskId] of Object.entries(snapshot.current))
-      if (this.records.get(taskId)?.task.target.fileKey === fileKey)
-        this.currentTaskIds.set(fileKey, taskId)
+    for (const [fileKey, taskId] of Object.entries(snapshot.current)) {
+      const primary = this.records.get(taskId)
+      if (primary?.task.target.fileKey !== fileKey) continue
+      const peers = Object.hasOwn(snapshot.peers ?? {}, fileKey) ? snapshot.peers![fileKey]! : []
+      this.currentTaskIds.set(
+        fileKey,
+        [...new Set([...peers, taskId])].filter(
+          (id) => this.records.get(id)?.task.target.fileKey === fileKey
+        )
+      )
+    }
     for (const record of this.records.values()) this.trackRetirement(record)
     this.persist()
   }
@@ -1138,7 +1189,7 @@ export class DesignTasks {
         ready: false
       }
       this.records.set(saved.taskId, record)
-      this.currentTaskIds.set(session.fileKey, saved.taskId)
+      this.currentTaskIds.set(session.fileKey, [saved.taskId])
       this.publish(record)
     }
     if (
@@ -1149,7 +1200,7 @@ export class DesignTasks {
     )
       return
     if (saved.status === 'cancelled') {
-      if (!ENDED_STATUSES.includes(record.task.status) && this.current(session.fileKey) === record)
+      if (!ENDED_STATUSES.includes(record.task.status) && this.isCurrent(record))
         this.options.onReviewStop?.(record)
       this.stop(saved.taskId, 'cancelled')
       if (saved.reviewClosed) this.closeReview(saved.taskId)
@@ -1159,7 +1210,8 @@ export class DesignTasks {
       this.closeReview(saved.taskId)
       return true
     }
-    if (record.task.reviewClosed || this.current(session.fileKey) !== record) return
+    if (record.task.reviewClosed || !this.isCurrent(record)) return
+    if (this.peerIds(record.task).length && (extension.protocolVersion ?? 0) < 16) return
     // Preserve normal exact-tab refresh recovery, including its fresh write epoch.
     // Hub-restored tasks are paused and never enter this automatic recovery path.
     if (
@@ -1208,6 +1260,8 @@ export class DesignTasks {
 
   private persist(): void {
     if (!this.options.store || this.applyingHook) return
+    const current = [...this.currentTaskIds]
+    const peers = current.filter(([, ids]) => ids.length > 1)
     const snapshot: DesignTaskSnapshot = {
       revision: this.revision,
       ...(this.hookReceipts.size ? { hookReceipts: [...this.hookReceipts.values()] } : {}),
@@ -1217,7 +1271,10 @@ export class DesignTasks {
       ...(this.filesNeedingRead.size
         ? { filesNeedingRead: [...this.filesNeedingRead.keys()] }
         : {}),
-      current: Object.fromEntries(this.currentTaskIds),
+      current: Object.fromEntries(current.map(([file, ids]) => [file, ids.at(-1)!])),
+      ...(peers.length
+        ? { peers: Object.fromEntries(peers.map(([file, ids]) => [file, ids.slice(0, -1)])) }
+        : {}),
       ...(this.fileFences.size ? { fileFences: Object.fromEntries(this.fileFences) } : {}),
       records: [...this.records.values()].map(
         ({

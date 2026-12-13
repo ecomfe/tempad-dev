@@ -62,8 +62,11 @@ import {
 } from './reconcile/warnings'
 export { collectUpdateNodeTypeHints } from './reconcile/nodes'
 
-export async function reconcileCanvas(input: ParsedCanvasInput): Promise<ApplyCanvasResult> {
-  if ('bindings' in input) return reconcileNativeUpdate(input)
+export async function reconcileCanvas(
+  input: ParsedCanvasInput,
+  recheck?: () => void
+): Promise<ApplyCanvasResult> {
+  if ('bindings' in input) return reconcileNativeUpdate(input, recheck)
   if (!('root' in input)) return reconcilePageOperation(input)
   if (input.root === null) return removeUpdateRoot(input.targetNodeId)
 
@@ -117,6 +120,7 @@ export async function reconcileCanvas(input: ParsedCanvasInput): Promise<ApplyCa
   }
   await prepareMedia(walkSpecs(rootSpec), input, state)
 
+  recheck?.()
   return withUndoBoundary(async () => {
     const page = applyResultPage(resultPage, input.page, state)
     if (declaresResources) {
