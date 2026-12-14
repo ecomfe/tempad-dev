@@ -155,19 +155,17 @@ messages to clear and the conversation to accept a new response. The sending ind
 remains until that admission is confirmed. If queue state cannot be checked, comments
 remain saved and delivery reports an error. Compatible hosts also support native server-queue
 admission; these messages may appear in Codex after its next queue refresh.
-Where supported, Steer adds comments to an active response or starts a response when idle.
+Steer adds comments to an active response or starts a response when the conversation is idle.
 Failed or uncertain delivery retains drafts; uncertain delivery is not automatically resent.
 Comments never fall back to hooks.
 
 | Editor                            | Enter or click the submit button | Command/Ctrl+Enter or Command/Ctrl+click |
 | --------------------------------- | -------------------------------- | ---------------------------------------- |
 | Element comment                   | Save the comment without sending | Save & Queue the whole batch             |
-| General comment in the status bar | Queue the whole batch            | Steer the whole batch when available     |
+| General comment in the status bar | Queue the whole batch            | Steer the whole batch                    |
 
 A batch includes all saved element comments and the general comment. Shift+Enter inserts a
 newline in either editor. Saving an element comment alone does not send it.
-If Steer is unavailable, its shortcut leaves the draft unsent. Release Command/Ctrl
-and press Enter to queue the batch.
 
 Claude, Codex CLI, and other clients currently provide task status and Stop/Done without
 comment controls. Previously saved drafts remain in extension-local storage.
@@ -175,13 +173,14 @@ comment controls. Previously saved drafts remain in extension-local storage.
 Stop immediately blocks further writes from the current task and permanently cancels it
 once an executing operation drains. The cancelled task cannot resume. The agent respects
 Stop without automatically replacing it; necessary or user-requested design work can
-explicitly begin a fresh task. No separate Figma unlock is needed. On a queue-only connection,
-Stop prevents further design edits while the desktop reply may continue. With native turn
-control, Stop targets only the bound response. Stop and Done remove only this task's pending
-comments from the native queue. Failed cleanup retries after reconnection. Comments already
-taken by the host cannot be recalled. Local cancellation works even when the host is offline. Claude
-conveys Stop at the next hooked tool boundary. TemPad Dev verifies the original Codex
-conversation before delivery. No manual connection setup is required.
+explicitly begin a fresh task. No separate Figma unlock is needed. Codex App Stop also
+requests native interruption of the exact bound turn; a delayed Stop cannot interrupt a
+newer turn. Stop and Done also remove this task's comments that are still in the native queue,
+leaving unrelated messages intact. Failed cleanup is retried after reconnection; already consumed
+input cannot be recalled. Local cancellation remains effective if the host is unavailable. Claude
+conveys Stop at the next hooked tool boundary. Native Codex delivery is enabled
+only after the exact conversation owner reports support; no manual connection setup
+is required. See the task and client design for the current validation scope.
 
 The native adapter uses Unix sockets on macOS/Linux and Codex's local named pipe on Windows.
 macOS Steer and paused native queue admission/removal have been exercised against Codex App

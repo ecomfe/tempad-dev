@@ -32,21 +32,27 @@ Node.js, extension, and host plugin still use their normal upgrade or restart pr
 
 ## Migrate or roll back a managed Hub
 
-With the standard `@latest` setup, MCP 2.0.1 upgrades a managed 1.x Hub on the first launch after all
+MCP 2.2 changes the editing rules given to agents. A running 2.0 or 2.1 Hub keeps its existing
+rules while clients are connected. To upgrade, disconnect **all** TemPad Dev MCP clients, wait for
+the Hub and supervisor to exit, then reconnect with the 2.2 CLI. Check the active version before
+updating the extension to 1.2.0. Earlier Hubs cannot connect to extension 1.2.0.
+
+With the standard `@latest` setup, MCP 2.0.1 and later upgrade a managed 1.x Hub on the first launch after all
 MCP clients disconnect and both the Hub and supervisor exit. If another host is still connected,
 both hosts continue to use 1.x for that session. Tasks, assets, and write restrictions from Stop
 actions or unconfirmed operations carry over. Update any extension older than 1.0.0 and reload the
 Figma tabs that use MCP before migrating.
 
-To roll back to a retained 1.0.5 release, disconnect every TemPad MCP client and wait for the Hub and
-supervisor to exit. Then run the migration command.
+To roll back to a retained 1.0.5 release, use a compatible extension (1.0.x or 1.1.x).
+Disconnect every TemPad MCP client and wait for the Hub and supervisor to exit.
+Then run the migration command.
 
 ```sh
-npx -y @tempad-dev/mcp@2.0.1 --migrate-runtime 1.0.5
+npx -y @tempad-dev/mcp@2.2.0 --migrate-runtime 1.0.5
 ```
 
 Enter `update 1.0.5` and verify the active version before reconnecting. Substitute the actual retained
-version in the command and confirmation if it differs. A rollback with 2.0.1 persists across normal
+version in the command and confirmation if it differs. A rollback with 2.0.1 or later persists across normal
 launches. To upgrade again, disconnect every client and use the same command to select the installed
 2.x version. If you rolled back with 2.0.0, pin the host to the retained 1.x package before its next
 launch to stay on 1.x.

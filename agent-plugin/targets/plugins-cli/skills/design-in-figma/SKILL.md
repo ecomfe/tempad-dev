@@ -9,19 +9,17 @@ description: >-
 
 # Design in Figma
 
-Start with what the person needs to recognize or change and how they will
-see the consequences. When weighing a step or control, ask what they would
-lose without it. Deliver the smallest complete, editable result that serves
-that situation.
+Deliver the smallest complete native Figma result that serves the user's
+situation. Keep the working experience in view as you research, compose, and
+repair. A successful tool call establishes a document change; the rendered
+result and its editable structure establish whether that change served the task.
 
 ## Establish the task
 
-Use the user's exact target and constraints. If an existing project's behavior
-could change the design, inspect the closest available implementation.
-Before changing an existing composition, inspect `get_code` and its pixels.
-Use `get_structure` for hierarchy, geometry, stable keys, or selected native
-facts. Write to a known page directly. Create or activate a page only when
-the task calls for it.
+Use the user's exact target and constraints. For an existing design, inspect
+`get_code` and its pixels before changing the composition; use `get_structure`
+for hierarchy, geometry, stable keys, or selected native facts. Write to a known
+page directly. Create or activate a page only when the task calls for it.
 Infer low-consequence gaps; ask when a missing decision would materially change
 the result. Keep unrelated account, filesystem, task, and page metadata out of
 product identity and content.
@@ -34,22 +32,31 @@ Plugin API operations. Research and asset acquisition use the host's appropriate
 tools; website research uses the in-app browser when available unless the user
 selected another browser.
 
-For new work, call `manage_design_task` with `action: "begin"` before research
-or canvas work. Supply a short title and a fresh UUID `requestId`. Reuse it
-only to retry the same begin. If the target is unclear, first choose a session
-from `list_design_sessions` and pass its exact `sessionId` to begin. Carry the returned `taskId` and
-`epoch` (as `taskEpoch`) on related canvas calls. The runtime handles progress
-and placement. Skip heartbeats and placeholder coordinates.
+For new design work, call `manage_design_task` with `action: "begin"` before research or canvas work with a short task title
+and a fresh UUID `requestId`; reuse that UUID only to retry the same begin. Carry
+the returned `taskId` on related TemPad tool calls. The runtime handles status and
+placement feedback: do not report progress, send heartbeats, or choose coordinates
+for a placeholder. Use `list_design_sessions` when the intended Figma target is
+unclear, then pass its exact `sessionId` when beginning. Pausing a turn preserves
+the design task. Follow-up comments continue the same task, including after a completed
+pass while its review remains open. After completion, pause, or lease expiry, use `action: "resume"` with its latest
+`epoch`, carry the returned epoch as `taskEpoch`, and reread the affected canvas
+with `get_structure` or `get_code` before writing. Use `get_design_task` only when
+recovery needs the current state or epoch. Never replay a stale write. Stop in TemPad Dev
+permanently cancels the current task after any running operation settles. Never resume
+that cancelled task or automatically replace it. If further design work is necessary or
+the user requests it, explicitly use `action: "begin"` with a fresh requestId. No separate
+Figma unlock or new user turn is required. Done closes the review; a closed or replaced
+task cannot resume. Do not automatically begin a replacement for comments on such a task.
+Element feedback arrives as a numbered batch. Each item retains its file, page,
+and node identity from draft creation. Reread every target before applying the
+batch; do not substitute the current selection.
+Supported hosts receive submitted feedback through native conversation messages. Do not poll for it or
+set up a helper process or host control endpoint.
 
-Follow-up comments belong to the same open review. Before continuing after
-a pause, completion, or lease expiry, [resume and reread](references/editing.md#continue-a-task).
-Use each comment's original file, page, and node, even if the selection changed.
-Stop permanently cancels that task. Never resume it, automatically replace it,
-or replay a stale write. Done closes the review.
-
-Once an existing design region is known, use `set_design_anchor` with its
-exact node ID and `taskId`. Frames work across versions.
-Extension 1.1.1+ also accepts a Section, Component, or ComponentSet. Otherwise
+Begin without waiting to choose a canvas location. Once an existing design region is
+known, use `set_design_anchor` with its exact node ID and `taskId`. Frames work across versions;
+extension 1.1.1+ also accepts a Section, Component, or ComponentSet. Otherwise
 the first created top-level Frame anchors automatically. The region stays stable
 across reads and writes; call this tool again only to explicitly change design regions.
 
@@ -66,10 +73,14 @@ retrieval fails; if none is inspectable, disclose the gap and stop. Supplied
 source pixels or implementation can satisfy this boundary; mechanical edits do
 not require unrelated research.
 
-Use [visual-composition.md](references/visual-composition.md) when forming
-or reconsidering a composition. Choose flow, density, scrolling, and visual
-language from the work at hand. Develop an independent solution.
-Copy a composition or place reference pixels on the canvas only when requested.
+Resolve what the person needs to recognize or change, which content and states
+carry that work, and how the interface makes their consequences perceptible.
+Choose the screen or flow, visual language, density, and scrolling model from
+that situation. Use [visual-composition.md](references/visual-composition.md)
+when forming or reconsidering a composition. Familiar structures and distinctive
+ones both need a reason in the task. Research informs an independent solution;
+it does not authorize copying a composition or placing reference pixels on the
+canvas unless the user requested that treatment.
 
 When selecting or changing fonts, or when script coverage is uncertain, read
 [typefaces.md](references/typefaces.md) to resolve candidates and native identities.
@@ -111,11 +122,11 @@ call. Canvas HTML is a strict native-state dialect; browser CSS assumptions do
 not apply. Page-only and native-only operations omit markup. Load native
 mechanics only for the capabilities selected below.
 
-Choose the first check by what could change the design. For a new composition,
-build a complete representative screen with realistic content that exposes
-expected variation. Open its PNG before expanding the flow or extracting
-resources. If the outcome depends on a transition, compare what the person
-can see before and after it. For a local edit, inspect the change in context.
+Build a materially complete representative screen, then open its PNG before
+expanding the flow or extracting resources. Judge whether the whole supports
+the intended work. When it does not, focus on the particular relationship or
+execution defect that explains the mismatch and repair it. A skeleton, resource
+board, or generated concept does not establish the real composition.
 
 For updates, read [editing.md](references/editing.md). Preserve the requested
 source, unrelated fields, and stable identities while updating every dependent
@@ -130,19 +141,20 @@ or cannot verify rollback, follow [local recovery](references/editing.md#recover
 before another write. Open pixels again after the final
 material write, covering every materially distinct screen. Verify native facts
 with `get_structure` when identity, placement, editability, or representation
-matters. Judge the rendered result against the intended work.
+matters. Opened pixels prove visual access, not good judgment; a structural pass
+proves only the conditions checked.
 
-## Finish the pass
+Finish when the requested experience is coherent and observed defects are
+repaired, accepted with reason, or disclosed. Report the delivered result and
+material limitations, with a Figma link to the delivered nodes. A verified Direct
+result is complete without an unsolicited component pass.
 
-After final verification, call `manage_design_task` with `action: "complete"`,
-`taskId`, and the current `epoch`. An optional `summary` records the result.
-Waiting for input pauses the task. Use `action: "cancel"` with the same
-identity only when abandoning it.
-
-Link to the delivered Figma nodes and report material limitations. If
-implementation follows, pass on confirmed behavior the nodes cannot convey
-and flag unresolved choices that would change the outcome. A verified Direct
-result needs no unsolicited component pass.
+Call `manage_design_task` with `action: "complete"`, `taskId`, and the current `epoch`
+after the design outcome and its final verification are complete.
+An optional short `summary` records the applied result in task history.
+Use `action: "cancel"` with `taskId` and the current `epoch` only when abandoning the design. Waiting for user input
+or stopping a turn is a pause, not completion or cancellation. Host lifecycle hooks
+handle pauses when available; do not create progress or heartbeat calls.
 
 ## Native mechanics — load when selected
 

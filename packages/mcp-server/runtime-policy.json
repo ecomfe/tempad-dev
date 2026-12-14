@@ -1,15 +1,15 @@
 {
   "version": 1,
-  "guidanceEpoch": 2,
+  "guidanceEpoch": 3,
   "guidanceReview": {
-    "version": "2.1.0",
-    "sourceHash": "07d330a92e834c5e679565b6b93083f2f3e94ac3e21d2a8515a355f0a86e9175",
-    "decision": "compatible",
+    "version": "2.2.0",
+    "sourceHash": "c46e3dc03cbf4fd80caaccbd57e4731925a14f91b15ec92bb1b3d08253ded527",
+    "decision": "new-epoch",
     "baseline": {
-      "version": "2.0.1",
-      "integrity": "sha512-TwSfcFJkTPIFVFe9LXADi3L4SPRaXJvhspLqzqK5zpZBUw+NRMNSZw/K+EYy7QR642zBJCV/0T21l9OH6T7oeQ=="
+      "version": "2.1.0",
+      "integrity": "sha512-Lg7k36EdHdrMVM+hws3jMOnE0Ir/OZNMqh0qXzOdok8VChGFf5+SXpujhjj5X9s64k+zcVPQnh6MVyskLe6xcQ=="
     },
-    "rationale": "The Hub continues to serve the 2.0.1 tool schemas, result payloads and guidance to existing connections. The new public CLI presents the same payload as JSON text to its own sessions. Switching the Hub does not replace a connected CLI. The ws patch and cross-spawn security update preserve the transport, tool guidance, and persisted state contracts. The longer screenshot deadline accepts the same requests and results from supported extensions. The combined execution and readback snapshot, quota accounting and coordinated timeouts preserve the existing state format, wire protocol and recovery instructions. Independent node reads can return sessionId and implicit nodeId metadata. The optional nextChildPage reuses exact nodeIds at depth zero. Older consumers can ignore all three fields, and older extensions receive unchanged requests. Task routing and the 64 KiB limit are unchanged."
+    "rationale": "MCP 2.0.1 and 2.1.0 tell initialized clients that beginning a task reserves the file and replaces its previous task. Protocol 16 allows separate conversations to keep independent reviews in the same tab and edit disjoint top-level regions. Clients must reconnect to receive the new ownership and reread rules before switching Hubs. Protocol 15 retains one task per file. The CLI JSON format, control protocol, state family and 64 KiB response limit are unchanged."
   },
   "controlProtocols": [2],
   "state": { "family": "tempad-runtime", "reads": [1], "writes": 1 },

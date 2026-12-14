@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.2.0
+
+**Restart required when upgrading from 2.1 or earlier.** Disconnect all TemPad Dev MCP
+clients, wait for the local Hub and supervisor to exit, then reconnect with the 2.2 CLI.
+Existing connections keep the earlier task rules until they close.
+
+- With extension 1.2.0 or later, independent conversations can edit separate top-level
+  regions in one Figma tab. Each review keeps its own feedback and cancellation controls.
+  Extensions 1.0.x and 1.1.x continue to use one task per file.
+- Support Queue on Codex App connections that can accept comments but cannot steer or
+  interrupt an active reply. Stop still blocks further edits by that design task.
+- Return the routed `sessionId` for independent node reads. With extension 1.2.0,
+  single-selection code and screenshot reads include the selected `nodeId`, and
+  `get_structure` returns `nextChildPage` for wide frames.
+- Allow more time for screenshot exports and loading an exact page. Preserve pending
+  write and readback requirements across disconnects. Read back the target before
+  retrying a write with an unknown outcome.
+
 ## 2.1.0
 
 - The 2.1 CLI returns the full tool payload in the first text block. Parse `result.content[0].text` as JSON. Screenshot links and canvas readback notices follow the payload. The CLI omits `outputSchema` from its tool list.

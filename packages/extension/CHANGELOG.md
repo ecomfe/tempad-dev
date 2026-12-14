@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.2.0
+
+**For agent integration, upgrade to MCP 2.2.0 or later and reload Figma.** The Code Inspector
+and output plugins still work without MCP.
+
+### Design tasks and comments
+
+- Work on separate top-level regions in the same Figma tab from different conversations.
+  Each task has its own status bar, drafts, Stop and Done controls. Page-wide changes and
+  edits to shared resources still require exclusive access.
+- Add a layer comment from the TemPad icon above the selection when exactly one review
+  contains it. The editor stays in place when the selection clears.
+- Keep the latest comment when an autosave or delivery confirmation arrives late, even
+  when you clear the text or change it back to the original wording.
+- Show Steer only when available and clarify when Stop can halt design edits but the
+  desktop reply may continue.
+
+### Inspection and code output
+
+- Refresh code and developer links after edits to the selected layer. Switching to
+  multiple layers immediately clears the previous layer’s code, links and component details.
+- Keep code copyable if syntax highlighting fails, align line numbers with the text
+  and ignore invalid saved display preferences.
+- Preserve variable bindings across same-name colors, gradients and SVGs. Improve
+  Tailwind output, text truncation, flex sizing and clipping around rounded corners.
+- Updating a plugin preserves the active plugin and any text in the install field.
+  Other plugins remain usable if one saved entry is unreadable.
+- Detect a disconnected or replaced plugin sandbox immediately so the next request
+  can start a new connection.
+- Read wide frames in order without skipping layers between pages. Improve SVG and
+  screenshot export reliability when the Figma tab is in the background.
+
 ## 1.1.3
 
 - Update the Code Inspector when switching layers even if Figma does not deliver a selection

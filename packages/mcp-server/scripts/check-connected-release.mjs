@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import console from 'node:console'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
+import { existsSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { dirname, join } from 'node:path'
@@ -16,7 +17,7 @@ import { fixtureEnvironment, fixtureRoot, RUNTIME_TEST_ENV } from './runtime-tes
 // The private registry fixture serves exact archives to unmodified release processes.
 const [priorPath, candidatePath] = process.argv.slice(2)
 if (!priorPath || !candidatePath || process.platform === 'win32')
-  throw new Error('On Unix, pass the published 2.0.1 archive and the verified candidate archive.')
+  throw new Error('On Unix, pass the reviewed 2.x baseline and the verified candidate archive.')
 const root = await fixtureRoot('tp-live-')
 const run = join(root, 'run')
 const state = join(root, 'state')
@@ -35,7 +36,6 @@ const { verifyArchive, endLogging } = await import('../dist/runtime-verification
 const json = async (path) => JSON.parse(await readFile(path, 'utf8'))
 const receipt = await json(candidatePath + '.json')
 const bytes = await readFile(candidatePath)
-const priorVersion = '2.0.1'
 const version = receipt.version
 assert.match(version, /^2\./)
 async function unpack(data, version, integrity) {
@@ -48,14 +48,16 @@ async function unpack(data, version, integrity) {
   }
   return { cli: join(dir, 'dist/cli.mjs'), manifest }
 }
-const prior = await unpack(
-  await readFile(priorPath),
-  priorVersion,
-  'sha512-TwSfcFJkTPIFVFe9LXADi3L4SPRaXJvhspLqzqK5zpZBUw+NRMNSZw/K+EYy7QR642zBJCV/0T21l9OH6T7oeQ=='
-)
 const candidate = await unpack(bytes, version, receipt.integrity)
+const { baseline, decision } = candidate.manifest.guidanceReview
+const priorVersion = baseline.version
+assert.match(priorVersion, /^2\./)
+const prior = await unpack(await readFile(priorPath), priorVersion, baseline.integrity)
+const priorStructured = priorVersion.startsWith('2.0.')
+const restart = decision === 'new-epoch'
 assert.equal(candidate.manifest.wireHash, prior.manifest.wireHash)
-assert.equal(candidate.manifest.guidanceEpoch, prior.manifest.guidanceEpoch)
+if (restart) assert.ok(candidate.manifest.guidanceEpoch > prior.manifest.guidanceEpoch)
+else assert.equal(candidate.manifest.guidanceEpoch, prior.manifest.guidanceEpoch)
 const tarball = '/@tempad-dev/mcp/-/mcp-' + version + '.tgz'
 const metadata = {
   name: '@tempad-dev/mcp',
@@ -121,17 +123,21 @@ async function connect(release, name) {
   await client.connect(transport, { timeout: 95000 })
   return client
 }
-async function check(client, legacy) {
+async function check(client, structured = false) {
   const catalog = await client.listTools()
   assert.equal(
     'outputSchema' in catalog.tools.find((t) => t.name === 'list_design_sessions'),
-    legacy
+    structured
   )
   const result = await client.callTool({ name: 'list_design_sessions', arguments: {} })
   assert.notEqual(result.isError, true)
-  assert.equal('structuredContent' in result, legacy)
+  assert.equal('structuredContent' in result, structured)
   assert.equal(result.content.length, 1)
   assert.ok(Array.isArray(JSON.parse(result.content[0].text).sessions))
+}
+function priorPayload(result) {
+  assert.notEqual(result.isError, true)
+  return priorStructured ? result.structuredContent : JSON.parse(result.content[0].text)
 }
 async function until(check, label, ms = 90000) {
   const start = Date.now()
@@ -143,18 +149,37 @@ async function until(check, label, ms = 90000) {
 }
 const identity = () => json(join(run, 'hub-runtime.json'))
 const supervisor = () => json(join(state, 'runtime', 'supervisor.json'))
+const idle = () =>
+  delay(
+    Number(RUNTIME_TEST_ENV.TEMPAD_MCP_RUNTIME_AUTO_IDLE_MS) +
+      2 * Number(RUNTIME_TEST_ENV.TEMPAD_MCP_CONTROL_RENEW_MS)
+  )
+const stopped = () =>
+  until(
+    () =>
+      !existsSync(join(run, 'hub-runtime.json')) &&
+      !existsSync(join(state, 'runtime', 'supervisor.json')),
+    'fixture shutdown'
+  )
 let socket
+async function disconnect() {
+  socket?.terminate()
+  await Promise.allSettled(clients.splice(0).map((c) => c.close()))
+}
 let success = false
 try {
   const first = await connect(prior, 'connected-release-one')
   const second = await connect(prior, 'connected-release-two')
-  await check(first, true)
-  await check(second, true)
+  const checkExisting = async () => {
+    await check(first, priorStructured)
+    await check(second, priorStructured)
+  }
+  await checkExisting()
   const before = await identity()
   const control = await supervisor()
   assert.equal(before.packageVersion, priorVersion)
   const early = await connect(candidate, 'new-cli-before-handoff')
-  await check(early, false)
+  await check(early)
   await early.close()
   assert.equal((await identity()).processId, before.processId)
   const page = {
@@ -198,7 +223,7 @@ try {
     else if (m.type === 'toolCompletionAck') acked = m.accepted
   })
   await until(() => active, 'active extension')
-  const task = (
+  const task = priorPayload(
     await first.callTool({
       name: 'manage_design_task',
       arguments: {
@@ -208,7 +233,7 @@ try {
         sessionId: page.sessionId
       }
     })
-  ).structuredContent
+  )
   assert.ok(task?.taskId)
   const writing = first.callTool(
     {
@@ -227,14 +252,15 @@ try {
   writing.catch(() => {})
   await until(() => writeFrame, 'dispatch')
   publish.resolve()
-  await until(
-    async () => (await json(join(state, 'runtime', 'updates.json'))).candidate?.version === version,
-    'background staging'
-  )
-  await delay(
-    Number(RUNTIME_TEST_ENV.TEMPAD_MCP_RUNTIME_AUTO_IDLE_MS) +
-      2 * Number(RUNTIME_TEST_ENV.TEMPAD_MCP_CONTROL_RENEW_MS)
-  )
+  await until(async () => {
+    const { selection, candidate } = await json(join(state, 'runtime', 'updates.json'))
+    if (!restart) return candidate?.version === version
+    if (selection?.latest !== version) return false
+    assert.deepEqual(selection.latestReasons, ['Guidance epoch changed; restart MCP'])
+    assert.equal(candidate, undefined)
+    return true
+  }, 'background compatibility check')
+  await idle()
   assert.equal((await identity()).processId, before.processId)
   send({
     type: 'toolResult',
@@ -249,30 +275,44 @@ try {
       verification: { status: 'passed', nodesChecked: 1, referencesChecked: 0, warnings: [] }
     }
   })
-  assert.equal((await writing).structuredContent?.mutationCount, 1)
+  assert.equal(priorPayload(await writing).mutationCount, 1)
   send({ type: 'toolCompletion', id: writeFrame.id, ...writeFrame.terminalReceipt })
   await until(() => acked, 'durable write receipt')
-  await until(async () => {
-    try {
-      return (await identity()).packageVersion === version
-    } catch (e) {
-      if (e.code === 'ENOENT') return false
-      throw e
-    }
-  }, 'idle Hub switch')
-  await check(first, true)
-  await check(second, true)
+  if (restart) {
+    await idle()
+    assert.equal((await identity()).processId, before.processId)
+  } else {
+    await until(async () => {
+      try {
+        return (await identity()).packageVersion === version
+      } catch (e) {
+        if (e.code === 'ENOENT') return false
+        throw e
+      }
+    }, 'idle Hub switch')
+  }
+  await checkExisting()
   const recovered = await first.callTool({
     name: 'get_design_task',
     arguments: { taskId: task.taskId }
   })
-  assert.equal(recovered.structuredContent?.taskId, task.taskId)
+  assert.equal(priorPayload(recovered).taskId, task.taskId)
+  if (restart) {
+    await disconnect()
+    await stopped()
+  }
   const modern = await connect(candidate, 'connected-release-new')
-  await check(modern, false)
-  await check(first, true)
-  await check(second, true)
+  await check(modern)
+  if (restart) {
+    const { records } = await json(join(state, 'design-tasks.json'))
+    assert.ok(records.some((record) => record.task?.taskId === task.taskId))
+    assert.notEqual((await supervisor()).pid, control.pid)
+  } else {
+    await checkExisting()
+    assert.equal((await supervisor()).pid, control.pid)
+  }
+  assert.equal((await identity()).packageVersion, version)
   assert.notEqual((await identity()).processId, before.processId)
-  assert.equal((await supervisor()).pid, control.pid)
   assert.equal(dispatched, 1)
   assert.equal(downloads, 1)
   success = true
@@ -285,25 +325,18 @@ try {
       newCliOnOldHub: true,
       downloads,
       dispatchedWrites: dispatched,
-      supervisorPreserved: true,
+      supervisorPreserved: !restart,
       hubReplaced: true
     })
   )
 } finally {
   publish.resolve()
-  socket?.terminate()
-  await Promise.allSettled(clients.map((c) => c.close()))
+  await disconnect()
   registry.closeAllConnections()
   await new Promise((resolve) => registry.close(resolve))
   endLogging()
   if (success) {
-    const { existsSync } = await import('node:fs')
-    await until(
-      () =>
-        !existsSync(join(run, 'hub-runtime.json')) &&
-        !existsSync(join(state, 'runtime', 'supervisor.json')),
-      'fixture shutdown'
-    )
+    await stopped()
     await rm(root, { recursive: true, force: true })
   } else console.error('Fixture evidence: ' + root)
 }

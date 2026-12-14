@@ -88,11 +88,12 @@ with negotiated waiting support at an idle boundary. Claude additionally require
 session with receipt/retry-capable hooks; `off` and
 `pinned` policies remain available. See the [runtime design](engineering/mcp-runtime-updates.md).
 
-MCP 2.0 supports TemPad Dev extension **1.0.0 and later**. Extension 1.0.0 uses the
-`tempad-mcp` WebSocket subprotocol and declares protocol 15 in its runtime hello. Select
-capabilities such as terminal receipts from the wire handshake. A compatible handshake from
-an older build does not extend the supported
-version range.
+MCP 2.2 supports extension 1.0.x and 1.1.x on protocol 15 and extension 1.2.0 on
+protocol 16. Publish MCP 2.2 before submitting extension 1.2.0 for store review.
+Earlier Hubs do not accept protocol 16. Existing clients must disconnect and the Hub
+and supervisor must exit before the 2.2 CLI can activate the new editing rules.
+Select capabilities such as terminal receipts from the wire handshake. A compatible
+handshake from an older build does not extend the supported version range.
 
 1. Run `pnpm mcp:check-bridge` against the built Hub and unpacked release. Exercise the
    minimum supported extension's receiving contract as well as the candidate's optional features.
@@ -104,9 +105,12 @@ version range.
    with the candidate's packaging receipt beside its archive. Verify preservation of private
    state and task fences across normal startup and explicit rollback. A stable CLI from
    2.0.1 upgrades a fully stopped 1.x runtime and lets active 1.x sessions finish.
-   For the connected 2.0.1 upgrade, run
-   `node packages/mcp-server/scripts/check-connected-release.mjs <published-2.0.1.tgz> <verified-candidate.tgz>`.
-   This keeps two published clients online through an in-flight write, discovery and idle activation, then checks both tool presentations on the same Hub.
+   For a 2.x baseline, run
+   `node packages/mcp-server/scripts/check-connected-release.mjs <published-baseline.tgz> <verified-candidate.tgz>`.
+   Use the archive pinned in the candidate's guidance review. Two clients stay connected
+   through discovery and a single in-flight write. Compatible releases switch while idle.
+   A new guidance epoch must keep the old Hub running until both clients disconnect,
+   then activate the candidate on a fresh connection with the task record intact.
 3. Verify the 1.0.0 extension and current candidate in an isolated browser profile. Complete
    installed-host acceptance before publishing. Update any pre-1.0 browser installations and
    reload Figma before migrating their Hub.

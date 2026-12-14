@@ -27,11 +27,8 @@ affected root, preserve any trustworthy parent composition:
 - **per-node `error`**: recover only that root using its exact `nodeId`; successful
   peers remain valid. Hidden, missing, and deterministic failures require correcting
   the reported condition before retrying.
-- **`depth-cap`**: follow `data-hint-id` only into narrower subtrees. If only
-  the root fits, read that parent alone with `get_structure` at depth 1.
-  Pass each `nextChildPage` back to `get_structure` in the same scope until
-  absent. The first root of each continuation repeats the parent. Use the
-  child IDs in document order for targeted `get_code` reads.
+- **`depth-cap`**: keep the returned top-level composition, then use returned
+  `data-hint-id` values for targeted child `get_code` calls.
 - **`token-resolution`**: read the message to distinguish unresolved consumer
   values or units from a CSS typed-arithmetic compatibility warning. The latter
   can occur with `resolveTokens: false` for length-valued opacity or font-weight
@@ -45,9 +42,9 @@ affected root, preserve any trustworthy parent composition:
   Use the reported names or IDs to narrow the affected evidence. Do not choose a
   variable by equal value or infer a missing alias target. Retry after the missing
   resource or naming ambiguity is corrected.
-- **budget overflow or shell response**: fill the returned shell with the
-  omitted children in the listed order. If no shell fits, target the smallest
-  parent that still proves their shared layout. Discard truncated strings.
+- **budget overflow or shell response**: keep the returned parent shell, then
+  fetch omitted children separately. Use the smallest parent that still proves
+  their shared layout. Plain string truncation is not evidence.
 - **hierarchy, geometry, or overlap uncertainty**: call TemPad Dev's
   `get_structure` only to resolve that uncertainty or select a narrower retry
   target.
@@ -66,3 +63,11 @@ evidence for implementation conventions, `get_code` for visible design, and
 the user for product intent. Narrow the read once when the conflict may be a
 scope problem. If the sources still disagree, pause the affected work and ask
 for the unresolved decision.
+
+## Worked example
+
+When a large frame returns a usable header-and-grid shell but omits three cards,
+keep the shell as the parent layout, fetch only those card subtrees, and insert
+them into the known grid. If the response contains cards but no trustworthy
+grid shell, do not infer columns or spacing from `get_structure`; request a
+narrower parent selection.
