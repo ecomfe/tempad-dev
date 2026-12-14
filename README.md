@@ -56,16 +56,22 @@ The `design-in-figma` skill guides your agent through relevant resource inspecti
 
 ### Design task controls and comments
 
-The task status bar follows the design anchor and shows the agent's activity and Stop/Done
-controls. Stop permanently cancels the current task; reconnecting cannot resume its writes.
-On compatible Codex App hosts, save element comments or add a general comment, then send the
-batch with Queue or Steer. Queue clears submitted drafts after the host confirms receipt, so
-another batch can be written while the queued request waits. Confirmation does not mean the
-agent has completed the changes.
+With **MCP 2.2.0 and extension 1.2.0 or later**, different conversations can edit
+separate top-level regions in the same Figma tab. Each task has its own controls and drafts.
+Frames inside the same Section share one editing region. Changes to a page or shared
+resources still require exclusive access.
 
-In an element editor, Enter saves; Command/Ctrl+Enter saves and queues the whole batch. In the
-general composer, Enter queues the batch and Command/Ctrl+Enter uses Steer. Shift+Enter adds a
-newline. Claude, Codex CLI, and other clients currently have task controls without comment
+The task status bar follows the design anchor and shows the agent's activity and Stop/Done
+controls. Stop permanently cancels the current design task. The agent may continue replying
+in the desktop app if the connection cannot interrupt that response.
+On compatible Codex App hosts, save element comments or add a general comment, then send the
+batch with Queue or, when available, Steer. Once the host accepts the batch, TemPad Dev clears
+the submitted drafts so you can write another batch while the first one waits.
+
+In an element editor, Enter saves and Command/Ctrl+Enter saves and queues the whole batch. In the
+general composer, Enter queues the batch. Command/Ctrl+Enter uses Steer when supported and
+leaves the draft unsent otherwise. Shift+Enter adds a newline.
+Claude, Codex CLI, and other clients currently have task controls without comment
 sending. See the [comment guide and host validation scope](./agent-plugin/src/README.md#task-controls-and-client-enhancements).
 
 ### Implement designs in code
@@ -109,9 +115,10 @@ background, even during tool calls. When all clients support switching and have 
 enabled, the Hub can update after five seconds of idle time while those clients stay connected.
 See [runtime update controls](./packages/mcp-server/RUNTIME.md#runtime-update-controls) for host requirements and opt-out.
 
-MCP 2.x requires browser extension **1.0.0 or later**. The 1.x to 2.x upgrade changes the
-tool contract and retires older extension protocols. For this transition, MCP 2.0.1 upgrades
-the Hub on the next launch after all prior clients and runtime processes have exited.
+**Upgrading to MCP 2.2** changes how design tasks share a file. Disconnect all TemPad Dev MCP
+clients, wait for the Hub and supervisor to exit, then reconnect with the latest CLI.
+Update the extension to **1.2.0** and reload Figma. MCP 2.2 also supports extensions
+**1.0.x and 1.1.x** with one task per file.
 See [upgrade and rollback details](./packages/mcp-server/RUNTIME.md#migrate-or-roll-back-a-managed-hub).
 
 Keep TemPad Dev open with MCP enabled while using it. If multiple Figma files are connected, click the MCP badge in the panel for the file you want the agent to inspect; that file becomes the active context. An agent can also list connected sessions and pass an exact `sessionId` to an independent read without changing the active badge.
@@ -167,7 +174,7 @@ for exact continuation. A single `nodeId` remains supported.
 - `list_design_sessions`: Lists connected Figma sessions so independent reads can target an exact session.
 - `manage_design_task`: Begins, resumes, completes, or cancels a task tied to an exact Figma file.
 - `get_design_task`: Reads task state and its current write lease.
-- `set_design_anchor`: Uses an existing frame as the task's stable design region without moving or modifying it.
+- `set_design_anchor`: Attaches the task controls to a Frame, Section, Component or ComponentSet without moving it or granting write access.
 - `apply_canvas`: Creates, updates, removes, or activates exact pages and managed roots. Canvas HTML
   is optional for page-only operations and native-only updates to existing stable keys inside an
   exact managed root; a root can be written directly to an exact off-current page without switching
@@ -176,7 +183,9 @@ for exact continuation. A single `nodeId` remains supported.
   Design file.
 - `get_screenshot`: A bounded rendered PNG per requested node for selective visual validation.
 - `get_structure`: A structural outline (ids, types, geometry) for an exact node, exact managed
-  page, or one or more visible nodes in the current selection.
+  page, or one or more visible nodes in the current selection. To enumerate a wide frame,
+  read it at depth 1 and follow `nextChildPage` in the same session or task. Each
+  continuation repeats the parent as its first root.
 - `upload_asset`: Stores a generated PNG/JPEG/GIF in the local Hub and returns an `assetHash`
   for canvas authoring.
 - Binary assets are returned as metadata with temporary HTTP download URLs (`asset.url`) and, when available, local file paths (`asset.localPath`). Asset MCP resources are not exposed.

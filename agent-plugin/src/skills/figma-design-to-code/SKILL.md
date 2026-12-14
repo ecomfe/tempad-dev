@@ -10,10 +10,7 @@ description: >-
 
 # Implement Figma design in code
 
-Turn visible Figma evidence into the smallest project-native implementation
-that preserves the intended result. Keep that result focal: project files,
-TemPad output, rules, and tool calls are evidence for the implementation, not
-deliverables to reproduce mechanically.
+Implement the intended result with the smallest change that fits the project.
 
 Require TemPad Dev MCP to provide trustworthy design evidence for the current
 selection or exact node IDs inside the user's established scope. Never
@@ -34,11 +31,10 @@ Follow project instruction files for concerns outside Figma-to-code
 translation. Do not add policy for routing, analytics, i18n, CMS, or other
 orthogonal systems.
 
-TemPad can establish visible hierarchy, layout, spacing, typography, color,
-effects, token references, exported assets, and codegen unit context. It cannot
-establish unevidenced states, responsive behavior, business logic, navigation,
-validation, analytics, or project conventions. Treat `get_structure` as
-hierarchy and geometry evidence only, never as missing style truth.
+Preserve behavior confirmed in the brief or handoff. A layer name or a single
+rendered state alone cannot establish an interaction or business rule. Use
+`get_structure` to verify identity, hierarchy, and geometry. Never use it to
+fill in missing styles.
 
 ## Workflow
 
@@ -75,9 +71,9 @@ Call TemPad Dev's `get_code` directly for the requested roots before implementin
   asset-preserving vector fidelity; for that request, use `vectorMode: "snapshot"`
   when the active tool schema supports it.
 
-Keep each root's `code`, `lang`, `warnings`, `assets`, `tokens`, and `codegen`
-together. In a batch, each `results` entry identifies its `nodeId` and carries
-either a `result` payload or an `error`. Use that root's
+Keep each root's evidence together. In a batch, each `results` entry identifies
+its `nodeId` and carries a `result` or an `error`. For follow-ups use exact node
+IDs with the returned `sessionId` or the original task scope. Use each root's
 `codegen.config.{cssUnit,rootFontSize,scale}` for exact unit conversion.
 
 Preserve the requested composition within each root. Load only the guidance
@@ -129,10 +125,10 @@ defect.
 
 ### 5. Verify in the project's real workflow
 
-Run the narrowest relevant checks defined by project instructions and scripts.
-Repair implementation failures and rerun the affected checks. Use an existing
-preview, screenshot, or comparison workflow when available; do not invent a
-universal verification matrix.
+Run the narrowest relevant project checks and use an existing preview or
+comparison workflow when available. When a single frame cannot verify a
+required behavior, exercise the relevant change and check what should adapt
+and what should stay intact. Repair failures and rerun the affected checks.
 
 If no runnable check exists, report the implementation as unverified. Do not
 claim visual completion without a real project comparison path; ask the user

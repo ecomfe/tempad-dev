@@ -55,13 +55,18 @@ Agent 连接需要 Node.js 22.x、24.x 或 26+；画布编辑还需要当前 Fig
 
 ### 设计任务控制与评论
 
+从 **MCP 2.2.0 和扩展 1.2.0** 起，不同会话可以在同一个 Figma 标签页内编辑不同的顶层区域。
+每个任务都有独立的控件和草稿。同一 Section 里的画板属于同一个编辑区域。
+修改页面或共享资源时仍需独占编辑权限。
+
 任务状态栏跟随设计锚点，显示 agent 活动状态和 Stop/Done。Stop 会永久取消当前任务，
-重新连接不会恢复该任务的写入。在兼容的 Codex App 中，可以保存元素评论或添加总体评论，
-再使用 Queue 或 Steer 发送整批内容。Queue 在宿主确认接收后清空已提交草稿，因此请求仍在
-排队时就可以继续写下一批；确认接收不表示 agent 已完成修改。
+阻止后续写入。如果连接不支持中断，桌面端仍可能继续回复。在兼容的 Codex App 中，
+可以保存元素评论或添加总体评论，再用 Queue 排队发送。宿主确认接收后会清空本批草稿，
+这时就可以继续写下一批。确认接收不表示 agent 已完成修改。
 
 元素编辑器中，Enter 保存评论，Command/Ctrl+Enter 保存并排队整批评论；总体评论中，
-Enter 排队，Command/Ctrl+Enter 使用 Steer。Shift+Enter 换行。Claude、Codex CLI 等客户端
+Enter 排队。仅在支持 Steer 时，Command/Ctrl+Enter 才会发送总体评论及整批草稿，
+否则保留草稿。Shift+Enter 换行。Claude、Codex CLI 等客户端
 目前提供任务控制，但不支持发送评论。详细行为和宿主验证范围见
 [评论指南](./agent-plugin/src/README.zh-Hans.md#使用)。
 
@@ -105,8 +110,9 @@ Codex 和 Claude 的原生 marketplace 命令，以及 Cursor 和 VS Code 的可
 在途操作结束、Hub 连续空闲五秒后，如果所有客户端都支持切换并已启用稳定版更新，
 Hub 就会自动更新，客户端保持连接。各宿主的要求和关闭方式见[运行时更新控制](./packages/mcp-server/RUNTIME.zh-Hans.md#运行时更新控制)。
 
-MCP 2.x 要求浏览器扩展为 **1.0.0 或更高版本**。从 1.x 升到 2.x 时，工具契约发生变化，
-旧扩展协议也已退役。这次升级会等旧客户端和运行时全部退出，再由 MCP 2.0.1 在下次启动时自动完成。详见
+**升级到 MCP 2.2** 时，设计任务共享文件的规则发生了变化。请先断开所有 TemPad Dev MCP
+客户端，等 Hub 和 supervisor 退出后，用最新版 CLI 重新连接。再将扩展更新到 **1.2.0**
+并重新加载 Figma。MCP 2.2 仍支持 **1.0.x 和 1.1.x** 扩展，每个文件只能有一个任务。详见
 [升级与回退说明](./packages/mcp-server/RUNTIME.zh-Hans.md#迁移或回退托管-hub)。
 
 使用期间请保持 TemPad Dev 打开并启用 MCP。如果连接了多个 Figma 文件，请点击目标文件面板中的 MCP 徽标；该文件会成为 agent 当前访问的上下文。Agent 也可以列出已连接的会话，在独立只读调用中传入精确的 `sessionId`，无需切换激活徽标。
@@ -160,13 +166,15 @@ MCP 2.x 要求浏览器扩展为 **1.0.0 或更高版本**。从 1.x 升到 2.x 
 - `list_design_sessions`：列出已连接的 Figma 会话，供独立读取指定精确会话。
 - `manage_design_task`：开始、恢复、完成或取消绑定到精确 Figma 文件的任务。
 - `get_design_task`：读取任务状态及当前写入 lease。
-- `set_design_anchor`：将已有画板设为任务的稳定设计区域，不移动或修改画板。
+- `set_design_anchor`：让任务控件跟随已有的 Frame、Section、Component 或 ComponentSet。设置锚点不会移动图层或授予写入权限。
 - `apply_canvas`：对精确页面或托管根节点执行创建、更新、删除或激活。仅操作页面时可省略
   Canvas HTML；对精确托管根内既有稳定 key 的纯 native 更新也可省略。也可以直接把根节点写入
   非当前的精确目标页面，而不切换编辑器上下文。扩展会在本地解析、验证、计算与实时画布的
   差异、应用修改并校验结构。画布创作要求当前 Figma Design 文件具有编辑权限。
 - `get_screenshot`：为每个请求的节点返回有大小限制的渲染 PNG，用于按需视觉验证。
 - `get_structure`：精确节点、精确托管页面或当前选中的一个或多个可见节点的结构信息（id、类型、几何数据）。
+  要按顺序读取子图层较多的画板，先以深度 1 读取画板，再在同一会话或任务内按 `nextChildPage` 续读。
+  每次续读返回的第一个根节点都是原画板。
 - `upload_asset`：将生成的 PNG/JPEG/GIF 存入本地 Hub，并返回供画布创作使用的 `assetHash`。
 - 二进制资源通过工具响应中的元数据提供，包含临时 HTTP 下载地址（`asset.url`），可用时也附带本地文件路径（`asset.localPath`）。MCP 不再暴露 asset 资源模板。
 

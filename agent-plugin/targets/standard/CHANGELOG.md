@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.7
+
+- Design in Figma checks the intended user outcome before expanding a new design.
+  It targets the smallest affected region, verifies edits in context and rereads the
+  design before retrying a conflicting edit.
+- The handoff now includes confirmed behavior that Figma layers cannot express
+  and flags open decisions that would change the implementation.
+- Figma Design to Code keeps follow-up reads in the same Figma session, retrieves
+  omitted layers in order and checks that unrelated behavior stays intact.
+
 ## 1.0.5
 
 - Bind Claude tasks when the host wraps the JSON text result in an MCP result envelope.

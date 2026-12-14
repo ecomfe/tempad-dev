@@ -64,8 +64,10 @@ claude plugin install tempad-dev@tempad-dev
 使用前，请在 Figma 中打开 TemPad Dev，然后进入 **Preferences → Agent integration**
 并启用 **MCP access**。启用后，只要当前 Figma Design 文件可编辑，即可进行画布创作。
 
-设计任务的状态栏显示 agent 状态、Stop/Done 和评论入口。Stop 会立即阻止当前任务继续写入，
-在执行中的操作结束后永久取消该任务；重新连接也不会恢复它。后续设计工作需要明确开始新任务。
+每个设计任务都有独立的状态栏和 Stop/Done 控件。在支持评论的宿主中，扩展为每个评审分别保留草稿。
+选中的图层只属于一个评审时，可以点击选框上方的 TemPad 图标添加评论。
+Stop 会立即阻止当前任务发起新的写入，正在执行的操作结束后，该任务就会永久取消。
+重连不会恢复已取消的任务。后续设计工作需要明确开始新任务。
 
 正常配置只需完成 TemPad Dev 扩展设置并安装本插件，无需另行配置控制地址、
 环境变量或辅助服务。
@@ -76,26 +78,28 @@ claude plugin install tempad-dev@tempad-dev
 Queue 会在 Hub 中等待已有排队消息清空、会话能接收新回复，此时发送指示会保留到确认接收。
 如果无法确认队列状态，会保留评论并报告发送错误。兼容宿主也支持原生服务端队列入队，
 这些消息可能会在 Codex 下一次刷新队列时才显示。
-Steer 会将评论追加到正在执行的回复，空闲时直接开始新回复。投递失败或结果不确定时保留草稿，
+支持 Steer 时，可将评论追加到正在执行的回复，空闲时直接开始新回复。投递失败或结果不确定时保留草稿，
 结果不确定的评论不会自动重发，也不会回退到 hooks。
 
 | 编辑位置           | Enter 或点击提交按钮 | Command/Ctrl+Enter 或 Command/Ctrl+点击  |
 | ------------------ | -------------------- | ---------------------------------------- |
 | 元素评论           | 保存当前评论，不发送 | Save & Queue：保存当前评论并排队整批评论 |
-| 状态栏中的总体评论 | 排队整批评论         | 使用 Steer 发送整批评论                  |
+| 状态栏中的总体评论 | 排队整批评论         | 支持 Steer 时发送整批评论                |
 
 整批评论包含全部已保存的元素评论和总体评论；两个编辑器中都可以用 Shift+Enter 换行。
+不支持 Steer 时，使用该快捷键会保留草稿。松开 Command/Ctrl 后按 Enter 即可排队。
 草稿按文件、会话和任务隔离，关闭标签页后仍保留，恢复草稿不会自动发送。
 
-Codex App 的任务绑定和状态同步使用 MCP 元数据及原生 IPC，不依赖 hooks。Stop 还会请求中断
-对应的 Codex 回合，迟到的 Stop 不会中断较新的回合。Stop 和 Done 会移除当前任务尚未执行的
+Codex App 的任务绑定和状态同步使用 MCP 元数据及原生 IPC，不依赖 hooks。仅支持 Queue 时，
+Stop 会阻止当前任务继续编辑设计，桌面端仍可能继续回复。支持中断时，Stop 只针对绑定的
+回合，不会中断较新的回合。Stop 和 Done 会移除当前任务尚未执行的
 原生队列评论，保留其它消息；清理失败后会在重新连接时重试，已被宿主取走的输入无法撤回。
 宿主不可用时，本地取消仍然生效。Claude 保留生命周期和 Stop 通知 hooks；Claude、Codex CLI
 等尚未接入原生投递的客户端提供任务状态和 Stop/Done，但不显示评论入口，已有草稿不会删除。
 Claude 会在下一个启用 hook 的工具边界收到 Stop 通知。任务暂停可用新的 lease epoch 恢复，
 恢复后必须先重新读取画布才能写入；取消的任务不能恢复。Agent 会遵守 Stop，不会自动创建
 替代任务；必要或用户要求的后续设计工作可以显式开始新任务，无需另行在 Figma 中解锁。
-只有实际持有目标会话的宿主确认支持时，才会启用 Codex 原生投递，无需手动配置连接。
+TemPad Dev 会在投递前核实原会话，无需手动配置连接。
 当前验证范围详见
 [任务与客户端设计](https://github.com/ecomfe/tempad-dev/blob/main/docs/extension/mcp-design-tasks.md)。
 
@@ -114,28 +118,22 @@ Agent 会在对话中报告结果并附上 Figma 链接，用户可以继续提�
 安装新版后还应移除旧名称的 skill。
 旧版扩展中的安装命令仍会在旧名称下安装迁移说明，其中包含新版设计 skill 的安装命令。
 
-如需使用完整的 1.0 发布，请将 TemPad Dev 扩展、MCP server、Agent Plugin（或其独立 skill）
-均更新到 **1.0.0 或更高版本**。
+不同会话要在同一个 Figma 标签页内编辑独立区域，需要 **MCP 2.2.0 和扩展 1.2.0 或更高版本**。
+MCP 2.2 仍支持扩展 1.0.x 和 1.1.x，每个文件只能有一个任务。
 MCP server 要求 Node.js **22.x、24.x 或 26+**。
-如需使用 Figma 的 beta 3D 变换，请将扩展更新到 **1.1.0 或更高版本**，
-并将 Agent Plugin 更新到 **1.0.2 或更高版本**，然后重新加载 Figma 并更新已安装的 skill。
-MCP **1.0.3** 已支持所需字段的传输，无需配套升级 MCP。
-MCP **1.0.4** 补充了稀疏 3D 回读和字段省略语义的工具描述。
-MCP 2.x 要求 TemPad Dev 浏览器扩展为 **1.0.0 或更高版本**。使用标准插件配置时，
-旧连接全部断开且运行时退出后，MCP 2.0.1 会自动升级[托管的 1.x Hub](https://github.com/ecomfe/tempad-dev/blob/main/packages/mcp-server/README.zh-Hans.md#将托管-hub-升级到-20)。
 
-1. 将浏览器扩展更新到 1.0.0 或更高版本并重新加载 Figma 标签页。
-2. 通过原先使用的客户端或安装器更新 plugin。独立配置时，请同时更新
-   `figma-design-to-code` 和 `design-in-figma`。
-3. 正式版 MCP 配置使用 `@tempad-dev/mcp@latest`；请替换旧的 `@alpha` 或固定 alpha 版本。
-   Plugin 1.0.0 配合 MCP 1.0.0 或更高版本，会在 macOS、Linux 和 Windows 上启用经过校验的后台下载，
-   在支持切换等待的 MCP 会话空闲时自动切换兼容的 Hub。Claude 还要求已验证的会话和支持回执与重试的 hook。
-   从未启用更新的 Hub 升级时，需先断开所有 TemPad MCP client，
-   再重启其 MCP server，一次即可。入口进程、已安装插件和不兼容的运行时改动仍需按原方式更新或重启。
-   详见[运行时更新控制](https://github.com/ecomfe/tempad-dev/blob/main/packages/mcp-server/README.zh-Hans.md#运行时更新100)。
+1. 从旧版 MCP 升级时，先断开所有 TemPad Dev MCP 客户端，等待 Hub 和 supervisor 退出。
+   重新连接后，新的任务规则才会生效。
+2. 通过原先使用的客户端或安装器更新插件。独立安装的用户请同时更新
+   `design-in-figma` 和 `figma-design-to-code`。
+3. 用 `@tempad-dev/mcp@latest` 重新连接，再更新浏览器扩展并重新加载 Figma。
+   自动更新、固定版本和回退方式见[运行时更新与迁移](https://github.com/ecomfe/tempad-dev/blob/main/packages/mcp-server/RUNTIME.zh-Hans.md#运行时更新控制)。
 4. 打开 TemPad Dev 并启用 **MCP access**；需要选择会话时，点击目标 Figma 标签页内的 MCP
    badge。该 badge 选择默认文件；agent 也可以发现已连接会话，并通过精确 session ID
    指定独立读取的目标。
+
+Figma 的 beta 3D 变换需要扩展 **1.1.0 或更高版本**和 Agent Plugin **1.0.2 或更高版本**。
+MCP **1.0.3** 已支持所需字段的传输。MCP **1.0.4** 还说明了如何解读稀疏的 3D 回读结果和省略的字段。
 
 ## 封装内容源
 

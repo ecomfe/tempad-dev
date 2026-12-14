@@ -4,6 +4,22 @@ Use this reference for an update, removal, or change of editor context. Read the
 exact target and recover managed keys from structured tool results when prior
 call context is unavailable. Names are labels, not identity.
 
+## Continue a task
+
+For a paused, expired, interrupted, or completed task with an open review,
+use `manage_design_task` with `action: "resume"`, its `taskId`, and the latest
+`epoch`. Use `get_design_task` only to recover missing state. Carry the returned
+epoch as `taskEpoch` and reread the affected canvas before writing.
+
+Reread each numbered feedback target before applying a batch. Supported hosts
+deliver feedback through the original conversation. Never poll or set up a
+helper process or control endpoint.
+
+Closed, replaced, and cancelled tasks cannot resume. Do not start a replacement
+for their comments. If further work is necessary or requested after Stop, wait
+for running operations to settle and explicitly begin fresh work with a new
+request ID. No separate Figma unlock or new user turn is required.
+
 ## Describe the desired change
 
 Trace the requested change through its visible dependents: a changed selection
