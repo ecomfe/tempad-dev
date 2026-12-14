@@ -48,7 +48,6 @@ let occupiedAssetPort
 let occupiedWebSocketPort
 let succeeded = false
 let runtimePids = []
-const automaticPids = new Set()
 const releases = new Map()
 const requests = []
 // UpdateManager permits a 240 s worker and resumes a partial scan after 30 s.
@@ -428,6 +427,7 @@ async function checkCancelledUpdate(a, b, status) {
 
 async function automaticAcceptance(a, b) {
   const directory = join(root, 'auto')
+  const pids = new Set()
   const env = { ...isolationEnv }
   for (const [key, name] of Object.entries({
     TEMPAD_MCP_RUNTIME_DIR: 'run',
@@ -453,7 +453,7 @@ async function automaticAcceptance(a, b) {
     )
     const status = async () => {
       const state = await owner.request({ method: 'tempad/runtime-status' }, ResultSchema)
-      for (const pid of [state.supervisorPid, state.hubPid]) if (pid) automaticPids.add(pid)
+      for (const pid of [state.supervisorPid, state.hubPid]) if (pid) pids.add(pid)
       return state
     }
     const before = await status()
@@ -728,7 +728,8 @@ async function automaticAcceptance(a, b) {
     await claude.close()
     await codex.close()
     await generic.close()
-    await until(() => [...automaticPids].every(exited), 'automatic fixture shutdown', 15_000)
+    // Once exit is confirmed, a later scenario can reuse the same PID.
+    await until(() => [...pids].every(exited), 'automatic fixture shutdown', 15_000)
     return { stagingMs, admissionPauseMs, uninterruptedCalls: calls }
   } catch (error) {
     const diagnostic = await owner
@@ -1148,8 +1149,6 @@ try {
   verify.endLogging()
   if (runtimePids.length)
     await until(() => runtimePids.every(exited), 'release runtime shutdown', 15_000)
-  if (automaticPids.size)
-    await until(() => [...automaticPids].every(exited), 'automatic fixture shutdown', 15_000)
   // The worker/probe must close its own processes. Keep failed evidence intact.
   if (succeeded && !process.env.TEMPAD_KEEP_PROTOTYPE)
     await rm(root, { recursive: true, force: true })
