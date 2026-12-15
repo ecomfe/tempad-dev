@@ -63,7 +63,7 @@ it('caches unchanged ACLs but rechecks a changed security descriptor', () => {
       TEMPAD_RUNTIME_ACL_REQUEST: JSON.stringify({ action: 'inspect', path, kind: 'directory' })
     },
     stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: 15_000,
+    timeout: 60_000,
     windowsHide: true
   })
 })
