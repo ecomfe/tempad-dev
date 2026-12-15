@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { Server } from 'node:net'
 import { join } from 'node:path'
 import lockfile from 'proper-lockfile'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -513,6 +514,24 @@ it.each([false, true])(
     expect(readJournal(root)).toEqual(journal)
   }
 )
+
+it('moves a cold HTTP port that Windows excludes (EACCES) to a free one', async () => {
+  const saved = await saveHttpEndpoint(false)
+  const listen = Server.prototype.listen
+  vi.spyOn(Server.prototype, 'listen').mockImplementation(function (
+    this: Server,
+    ...args: unknown[]
+  ) {
+    if (args[0] !== saved.httpPort) return Reflect.apply(listen, this, args) as Server
+    const error = Object.assign(new Error('listen EACCES: permission denied'), { code: 'EACCES' })
+    process.nextTick(() => this.emit('error', error))
+    return this
+  })
+  await prepare(release('0.12.0', 'installed'))
+  const next = readEndpoints(root)!
+  expect(next.httpPort).not.toBe(saved.httpPort)
+  expect({ ...next, httpPort: saved.httpPort }).toEqual(saved)
+})
 
 it.each(['preparing', 'old-stopped', 'candidate-ready'] as const)(
   'keeps endpoints fixed during an unfinished %s transaction',
