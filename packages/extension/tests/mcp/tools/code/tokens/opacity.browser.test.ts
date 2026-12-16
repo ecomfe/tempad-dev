@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   createStyleVarResolver,
@@ -22,6 +22,7 @@ describe('native unitless consumer token CSS units', () => {
       const light = serializeVariableValue(50, 'FLOAT', config, '--shared', undefined, true)!
       const dark = serializeVariableValue(0, 'FLOAT', config, '--shared', undefined, true)!
       const weight = serializeVariableValue(600, 'FLOAT', config, '--weight', undefined, true)!
+      const report = vi.fn()
       const resolver = createTokenConsumerResolver(
         {
           '--shared': { kind: 'number', value: { Light: light, Dark: dark } },
@@ -31,7 +32,8 @@ describe('native unitless consumer token CSS units', () => {
           ['--shared', 'v'],
           ['--weight', 'w']
         ]),
-        undefined
+        undefined,
+        report
       )
       const normalized = normalizeStyleValues(
         resolver({
@@ -45,12 +47,21 @@ describe('native unitless consumer token CSS units', () => {
       element.style.gap = normalized.gap!
       element.style.fontWeight = normalized['font-weight']!
       element.style.setProperty('--weight', weight)
-      expect(getComputedStyle(element).fontWeight).toBe('600')
+      const typedDivision = CSS.supports('opacity', 'calc(1px / 1px)')
+      if (typedDivision) expect(getComputedStyle(element).fontWeight).toBe('600')
+      else {
+        for (const property of ['opacity', 'font-weight']) {
+          expect(report).toHaveBeenCalledWith(
+            'token-resolution',
+            expect.stringMatching(new RegExp(`^${property} .*resolveTokens:true`))
+          )
+        }
+      }
       element.style.setProperty('--shared', light)
-      expect(getComputedStyle(element).opacity).toBe('0.5')
+      if (typedDivision) expect(getComputedStyle(element).opacity).toBe('0.5')
       expect(getComputedStyle(element).gap).toBe(`${50 * config.scale}px`)
       element.style.setProperty('--shared', dark)
-      expect(getComputedStyle(element).opacity).toBe('0')
+      if (typedDivision) expect(getComputedStyle(element).opacity).toBe('0')
       expect(getComputedStyle(element).gap).toBe('0px')
 
       const sharedNumber = serializeVariableValue(
@@ -98,6 +109,41 @@ describe('native unitless consumer token CSS units', () => {
     } finally {
       element.remove()
       document.documentElement.style.fontSize = originalFontSize
+    }
+  })
+
+  it('renders resolved opacity and weight without CSS length division', () => {
+    const element = document.createElement('div')
+    document.body.append(element)
+    try {
+      const variable = (name: string, value: number) =>
+        ({
+          id: name,
+          name,
+          resolveForConsumer: () => ({ value, resolvedType: 'FLOAT' })
+        }) as unknown as Variable
+      const resolve = createStyleVarResolver(
+        new Map([
+          ['--shared', 'v'],
+          ['--weight', 'w']
+        ]),
+        new Map([
+          ['v', variable('shared', 50)],
+          ['w', variable('weight', 600)]
+        ]),
+        { cssUnit: 'px', rootFontSize: 16, scale: 1 }
+      )
+      const style = resolve(
+        { opacity: 'var(--shared)', gap: 'var(--shared)', 'font-weight': 'var(--weight)' },
+        { id: 'consumer' } as SceneNode
+      )
+      Object.assign(element.style, style)
+      const computed = getComputedStyle(element)
+      expect(computed.opacity).toBe('0.5')
+      expect(computed.fontWeight).toBe('600')
+      expect(computed.gap).toBe('50px')
+    } finally {
+      element.remove()
     }
   })
 

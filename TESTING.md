@@ -118,6 +118,11 @@ Root:
 - `pnpm --filter @tempad-dev/extension test:setup` (install extension browser runtime)
 - `pnpm --filter @tempad-dev/extension test:node` (extension node tests only)
 - `pnpm --filter @tempad-dev/extension test:browser` (extension browser tests only)
+- `pnpm --filter @tempad-dev/extension exec playwright install firefox`, then
+  `pnpm --filter @tempad-dev/extension test:firefox` (Firefox browser tests, including native
+  form controls and the opaque sandbox frame). The two CDP probes and the customizable
+  select geometry probe run in Chromium. Use `build:firefox` or `zip:firefox` in the extension
+  package to check the MV3 artifact separately.
 - `pnpm agent-eval:authoring <rollout.jsonl> [...]` (inspect comparable rollout evidence, including separate recorded tool-output text/image traffic and host token usage)
 - `pnpm agent-eval:preflight [--checkout <path>] [--app-path <path>]` (reject an absent or partial
   checkout runtime, inactive extension, or development plugin that does not match

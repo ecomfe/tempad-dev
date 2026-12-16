@@ -7,7 +7,7 @@ import type {
 } from '@tempad-dev/shared'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cdp, page, userEvent } from 'vitest/browser'
+import { cdp, page, server, userEvent } from 'vitest/browser'
 import { defineComponent, h, nextTick, shallowRef } from 'vue'
 
 import DesignTaskStatus from '@/components/DesignTaskStatus.vue'
@@ -15,6 +15,8 @@ import { FeedbackDraftStore } from '@/mcp/broker/feedback-drafts'
 import { getContainingPage } from '@/mcp/local-resources'
 
 import { mount, unmountAll } from './mount'
+
+const cdpTest = it.runIf(server.browser === 'chromium')
 
 const scope: FeedbackDraftScope = {
   taskId: 'task-a',
@@ -590,12 +592,15 @@ describe('element feedback drafts', () => {
     expect(getComputedStyle(icon.querySelector('path')!).stroke).toBe('rgb(255, 255, 255)')
     expect(add.contains(hit(216))).toBe(true)
     await entry.click()
+    await expect
+      .element(page.getByRole('textbox', { name: 'Element comment', exact: true }))
+      .toBeVisible()
     const editor = document.querySelector<HTMLElement>('.tp-feedback-editor')!
     expect(getComputedStyle(editor).boxShadow).toBe('rgba(0, 0, 0, 0.2) 0px 2px 6px 0px')
     expect(nativeDown).toHaveBeenCalledTimes(2)
   })
 
-  it('keeps the two outlined parallelograms and their overlap open at icon size', async () => {
+  cdpTest('keeps the two outlined parallelograms and their overlap open at icon size', async () => {
     const f = fixture()
     f.pageA.selection = [f.nodes[0]]
     const entry = page.getByRole('button', { name: 'Add comment to Heading' })
@@ -1370,6 +1375,19 @@ describe('element feedback drafts', () => {
     expect(markers()).toHaveLength(0)
   })
 
+  it('resizes a general comment without native field-sizing', async () => {
+    vi.spyOn(CSS, 'supports').mockReturnValue(false)
+    fixture()
+    await writeComment('First line\nSecond line')
+    const height = () =>
+      document.querySelector<HTMLTextAreaElement>('#tp-feedback-comment')!.offsetHeight
+    await expect.poll(height).toBeGreaterThan(28)
+    const input = document.querySelector<HTMLTextAreaElement>('#tp-feedback-comment')!
+    input.value = 'Short'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await expect.poll(height).toBe(28)
+  })
+
   it('saves comments with Enter, expands on Shift+Enter, and only offers Delete after saving', async () => {
     await page.viewport(900, 700)
     const f = fixture()
@@ -1469,7 +1487,7 @@ describe('element feedback drafts', () => {
     ).toEqual(['Keep the button', 'Keep this heading'])
   })
 
-  it('uses a static nontext warning for unsaved comments with reduced motion', async () => {
+  cdpTest('uses a static nontext warning for unsaved comments with reduced motion', async () => {
     await cdp().send('Emulation.setEmulatedMedia', {
       features: [{ name: 'prefers-reduced-motion', value: 'reduce' }]
     })
@@ -2107,7 +2125,9 @@ describe('element feedback drafts', () => {
     const input = document.querySelector<HTMLTextAreaElement>('#tp-feedback-comment')!
     expect(input.rows).toBe(1)
     expect(input.placeholder).toBe('Add a general comment…')
-    expect(getComputedStyle(input).getPropertyValue('field-sizing')).toBe('content')
+    if (CSS.supports('field-sizing', 'content')) {
+      expect(getComputedStyle(input).getPropertyValue('field-sizing')).toBe('content')
+    }
     expect(getComputedStyle(input).resize).toBe('none')
     const height = input.getBoundingClientRect().height
     expect(height).toBe(28)

@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { server } from 'vitest/browser'
 
 vi.mock('@/mcp/assets', () => ({ ensureAssetUploaded: vi.fn() }))
 vi.mock('@/utils/log', () => ({ logger: { warn: vi.fn() } }))
@@ -17,31 +18,48 @@ const fixtures = [
 
 const pxConfig = { cssUnit: 'px', rootFontSize: 16, scale: 1 } as const
 
-it('lets a pending cancellation stop the next hidden-tab SVG batch', async () => {
-  vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
-  vi.mocked(ensureAssetUploaded).mockRejectedValue(new Error('offline'))
-  const controller = new AbortController()
-  const svg = new TextEncoder().encode('<svg width="8" height="8"></svg>')
-  const exportAsync = vi.fn(async () => {
-    if (exportAsync.mock.calls.length === 1)
-      void scheduler.postTask(() => controller.abort(), { priority: 'user-blocking' })
-    return svg
-  })
-  const vectors = ['a', 'b', 'c'].map((id) => createSnapshot({ id, type: 'VECTOR' }))
-  for (const { node } of vectors) Object.assign(node, { width: 8, height: 8, exportAsync })
-  const tree = createTree(vectors)
-  const result = exportVectorAssets(
-    tree,
-    { vectorRoots: new Set(tree.rootIds), skippedIds: new Set() },
-    pxConfig,
-    new Map(),
-    'smart',
-    { ...createGetCodeCacheContext(), signal: controller.signal }
-  )
-  expect(exportAsync).not.toHaveBeenCalled()
-  await expect(result).rejects.toMatchObject({ name: 'AbortError' })
-  expect(exportAsync).toHaveBeenCalledTimes(2)
-})
+afterEach(() => vi.unstubAllGlobals())
+
+it.each([true, false])(
+  'lets a pending cancellation stop the next hidden-tab SVG batch (scheduler: %s)',
+  async (withScheduler) => {
+    if (!withScheduler) vi.stubGlobal('scheduler', undefined)
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    vi.mocked(ensureAssetUploaded).mockRejectedValue(new Error('offline'))
+    const controller = new AbortController()
+    const svg = new TextEncoder().encode('<svg width="8" height="8"></svg>')
+    const exportAsync = vi.fn(async () => {
+      if (exportAsync.mock.calls.length === 1) {
+        if (typeof scheduler !== 'undefined')
+          void scheduler.postTask(() => controller.abort(), { priority: 'user-blocking' })
+        else {
+          const { port1, port2 } = new MessageChannel()
+          port1.onmessage = () => {
+            port1.close()
+            port2.close()
+            controller.abort()
+          }
+          port2.postMessage(null)
+        }
+      }
+      return svg
+    })
+    const vectors = ['a', 'b', 'c'].map((id) => createSnapshot({ id, type: 'VECTOR' }))
+    for (const { node } of vectors) Object.assign(node, { width: 8, height: 8, exportAsync })
+    const tree = createTree(vectors)
+    const result = exportVectorAssets(
+      tree,
+      { vectorRoots: new Set(tree.rootIds), skippedIds: new Set() },
+      pxConfig,
+      new Map(),
+      'smart',
+      { ...createGetCodeCacheContext(), signal: controller.signal }
+    )
+    expect(exportAsync).not.toHaveBeenCalled()
+    await expect(result).rejects.toMatchObject({ name: 'AbortError' })
+    expect(exportAsync).toHaveBeenCalledTimes(2)
+  }
+)
 
 function imageOf(svg: string): Promise<HTMLImageElement> {
   const image = new Image()
@@ -118,7 +136,9 @@ describe('vector export viewport', () => {
       for (let i = 0; i < assetPixels.length; i++)
         difference += Math.abs(assetPixels[i]! - referencePixels[i]!)
       // Allow subpixel antialiasing differences between standalone and nested SVG.
-      expect(difference / assetPixels.length).toBeLessThan(0.1)
+      expect(difference / assetPixels.length).toBeLessThan(
+        server.browser === 'firefox' ? 0.25 : 0.1
+      )
     }
   )
 

@@ -36,12 +36,7 @@ watch(
 
 <template>
   <div class="tp-segmented-control" role="radiogroup">
-    <div
-      v-for="option in options"
-      :key="String(option.value)"
-      class="tp-segmented-control-option"
-      @click="model = option.value"
-    >
+    <div v-for="option in options" :key="String(option.value)" class="tp-segmented-control-option">
       <input
         type="radio"
         class="tp-segmented-control-input"

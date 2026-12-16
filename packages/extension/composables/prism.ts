@@ -1,6 +1,8 @@
 import { createSharedComposable, useIntervalFn } from '@vueuse/core'
 import { shallowRef } from 'vue'
 
+import { isExtensionUrl } from '@/utils/extension-url'
+
 let languages: Promise<void> | undefined
 
 export const usePrismLanguages = createSharedComposable(() => {
@@ -15,7 +17,7 @@ export const usePrismLanguages = createSharedComposable(() => {
     const base = window.__TEMPAD_PLUGIN_SANDBOX_URL__
     if (!base) return
     const url = new URL('/prism.js', base)
-    if (url.protocol !== 'chrome-extension:') return
+    if (!isExtensionUrl(url)) return
     languages ??= new Promise<void>((resolve, reject) => {
       const script = document.createElement('script')
       script.src = url.href

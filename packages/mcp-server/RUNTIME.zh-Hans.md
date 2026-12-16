@@ -71,17 +71,17 @@ Figma 标签页隐藏时，PNG 导出可能延迟。截图卡住时，可以在�
 
 ### 扩展连接和资源
 
-| 变量                                      |                        默认值 | 作用                                                                      |
-| ----------------------------------------- | ----------------------------: | ------------------------------------------------------------------------- |
-| `TEMPAD_MCP_MAX_EXTENSION_CONNECTIONS`    |                          `16` | 单个 Hub 同时连接的浏览器扩展数量上限                                     |
-| `TEMPAD_MCP_MAX_PAYLOAD_BYTES`            |                     `4194304` | 扩展发来的 WebSocket 消息字节数上限。只可调低协议上限，无效值使用默认值。 |
-| `TEMPAD_MCP_MAX_ASSET_BYTES`              |                     `8388608` | 捕获的资源和截图的字节数上限                                              |
-| `TEMPAD_MCP_MAX_ASSET_STORE_BYTES`        |                   `268435456` | 本地资源存储总字节数上限                                                  |
-| `TEMPAD_MCP_MAX_CONCURRENT_ASSET_UPLOADS` |                           `4` | 并发资源上传数量上限                                                      |
-| `TEMPAD_MCP_ASSET_TTL_MS`                 |                  `2592000000` | 从最近一次访问到清理的毫秒数，设为 `0` 可禁用                             |
-| `TEMPAD_MCP_ALLOWED_EXTENSION_ORIGINS`    | 任意合法的 Chrome 扩展 Origin | 以逗号分隔的精确 `chrome-extension://...` Origin。无效值会阻止启动。      |
+| 变量                                      |                                   默认值 | 作用                                                                                          |
+| ----------------------------------------- | ---------------------------------------: | --------------------------------------------------------------------------------------------- |
+| `TEMPAD_MCP_MAX_EXTENSION_CONNECTIONS`    |                                     `16` | 单个 Hub 同时连接的浏览器扩展数量上限                                                         |
+| `TEMPAD_MCP_MAX_PAYLOAD_BYTES`            |                                `4194304` | 扩展发来的 WebSocket 消息字节数上限。只可调低协议上限，无效值使用默认值。                     |
+| `TEMPAD_MCP_MAX_ASSET_BYTES`              |                                `8388608` | 捕获的资源和截图的字节数上限                                                                  |
+| `TEMPAD_MCP_MAX_ASSET_STORE_BYTES`        |                              `268435456` | 本地资源存储总字节数上限                                                                      |
+| `TEMPAD_MCP_MAX_CONCURRENT_ASSET_UPLOADS` |                                      `4` | 并发资源上传数量上限                                                                          |
+| `TEMPAD_MCP_ASSET_TTL_MS`                 |                             `2592000000` | 从最近一次访问到清理的毫秒数，设为 `0` 可禁用                                                 |
+| `TEMPAD_MCP_ALLOWED_EXTENSION_ORIGINS`    | 任意合法的 Chrome 或 Firefox 扩展 Origin | 以逗号分隔的精确 `chrome-extension://...` 或 `moz-extension://...` Origin。无效值会阻止启动。 |
 
-Hub 接受来自 Chrome 扩展 Origin、目标为根路径的 WebSocket 握手。如需限制到本次安装，请将 `TEMPAD_MCP_ALLOWED_EXTENSION_ORIGINS` 设为浏览器中显示的 TemPad Dev 扩展 Origin。Origin 校验和每个进程的资源 capability 可降低跨 Origin 的 loopback 滥用。其他系统用户先占用端口等本机进程风险见[本地 MCP 威胁模型](../../docs/security/local-mcp-threat-model.md)。
+Hub 接受来自 Chrome 或 Firefox 扩展 Origin、目标为根路径的 WebSocket 握手。如需限制到本次安装，请将 `TEMPAD_MCP_ALLOWED_EXTENSION_ORIGINS` 设为浏览器中显示的 TemPad Dev 扩展 Origin。Origin 校验和每个进程的资源 capability 可降低跨 Origin 的 loopback 滥用。其他系统用户先占用端口等本机进程风险见[本地 MCP 威胁模型](../../docs/security/local-mcp-threat-model.md)。
 
 ### 目录
 

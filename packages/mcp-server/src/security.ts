@@ -1,6 +1,8 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 
 const CHROME_EXTENSION_ORIGIN_PATTERN = /^chrome-extension:\/\/[a-p]{32}$/
+const FIREFOX_EXTENSION_ORIGIN_PATTERN =
+  /^moz-extension:\/\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 
 export type ExtensionOriginPolicy = {
   exactOrigins: ReadonlySet<string>
@@ -16,7 +18,7 @@ export function createExtensionOriginPolicy(value: string | undefined): Extensio
     .split(',')
     .map((origin) => origin.trim().toLowerCase())
     .filter(Boolean)
-  const invalidOrigin = configuredOrigins.find((origin) => !isChromeExtensionOrigin(origin))
+  const invalidOrigin = configuredOrigins.find((origin) => !isExtensionOrigin(origin))
   if (invalidOrigin) {
     throw new Error(`Invalid allowed extension Origin: ${invalidOrigin}`)
   }
@@ -34,7 +36,7 @@ export function isAllowedExtensionOrigin(
 ): boolean {
   if (!origin) return false
   const normalized = origin.toLowerCase()
-  if (!isChromeExtensionOrigin(normalized)) return false
+  if (!isExtensionOrigin(normalized)) return false
   return policy.mode === 'any-extension' || policy.exactOrigins.has(normalized)
 }
 
@@ -64,6 +66,8 @@ export function secretsEqual(candidate: string, expected: string): boolean {
   )
 }
 
-function isChromeExtensionOrigin(origin: string): boolean {
-  return CHROME_EXTENSION_ORIGIN_PATTERN.test(origin)
+function isExtensionOrigin(origin: string): boolean {
+  return (
+    CHROME_EXTENSION_ORIGIN_PATTERN.test(origin) || FIREFOX_EXTENSION_ORIGIN_PATTERN.test(origin)
+  )
 }

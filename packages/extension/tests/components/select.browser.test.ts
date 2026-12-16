@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { page } from 'vitest/browser'
-import { defineComponent, h, ref } from 'vue'
+import { defineComponent, h, nextTick, ref } from 'vue'
 
 import Select from '@/components/Select.vue'
 
@@ -11,15 +11,14 @@ const options = ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon', 'Zeta'].map((labe
   value: label.toLowerCase()
 }))
 
-function mountSelect(): HTMLSelectElement {
-  const value = ref('zeta')
+function mountSelect(value = ref<string | null>('zeta')): HTMLSelectElement {
   const host = mount(
     defineComponent(
       () => () =>
         h(Select, {
           'aria-label': 'Agent',
           modelValue: value.value,
-          'onUpdate:modelValue': (next: string | null | undefined) => (value.value = next ?? ''),
+          'onUpdate:modelValue': (next: string | null | undefined) => (value.value = next ?? null),
           options,
           style: '--tp-select-trigger-padding-left: 30px'
         })
@@ -47,17 +46,35 @@ function mountSelect(): HTMLSelectElement {
 afterEach(unmountAll)
 
 describe('Select', () => {
-  it('keeps the selected option aligned when trigger content has custom padding', async () => {
-    expect(CSS.supports('appearance', 'base-select')).toBe(true)
-    const select = mountSelect()
-
-    await page.getByRole('combobox', { name: 'Agent' }).click()
-
-    const controlRect = select.getBoundingClientRect()
-    expect(select.selectedOptions).toHaveLength(1)
-    const selectedRect = select.selectedOptions[0]!.getBoundingClientRect()
-
-    expect(Math.abs(selectedRect.top - controlRect.top)).toBeLessThanOrEqual(1)
-    expect(Math.abs(selectedRect.left - controlRect.left)).toBeLessThanOrEqual(2)
+  it('keeps the placeholder and model in sync with a native picker', async () => {
+    if (CSS.supports('appearance', 'base-select')) vi.spyOn(CSS, 'supports').mockReturnValue(false)
+    const value = ref<string | null>(null)
+    const select = mountSelect(value)
+    expect(select.querySelector('button')).toBeNull()
+    expect(select.selectedOptions[0]?.text).toBe('Select…')
+    select.value = 'beta'
+    select.dispatchEvent(new Event('change'))
+    await nextTick()
+    expect(value.value).toBe('beta')
+    expect(select.selectedOptions[0]?.text).toBe('Beta')
+    value.value = 'gamma'
+    await nextTick()
+    expect(select.value).toBe('gamma')
   })
+
+  it.skipIf(!CSS.supports('appearance', 'base-select'))(
+    'keeps the selected option aligned when trigger content has custom padding',
+    async () => {
+      const select = mountSelect()
+
+      await page.getByRole('combobox', { name: 'Agent' }).click()
+
+      const controlRect = select.getBoundingClientRect()
+      expect(select.selectedOptions).toHaveLength(1)
+      const selectedRect = select.selectedOptions[0]!.getBoundingClientRect()
+
+      expect(Math.abs(selectedRect.top - controlRect.top)).toBeLessThanOrEqual(1)
+      expect(Math.abs(selectedRect.left - controlRect.left)).toBeLessThanOrEqual(2)
+    }
+  )
 })

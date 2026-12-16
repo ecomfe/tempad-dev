@@ -21,8 +21,9 @@ expiry, and recovery semantics. Taskless reads use the active route unless they 
 
 ## Connection lifecycle
 
-1. Enabling Agent integration requests optional access to `http://127.0.0.1/*` from the initiating
-   user action.
+1. Enabling Agent integration in Chrome requests optional access to `http://127.0.0.1/*`.
+   Firefox users grant it by clicking TemPad Dev in the Extensions menu. A page click
+   forwarded to the background script loses user activation, so it can only check the grant.
 2. The content bridge opens a named runtime port and registers the page session with the broker.
    Each registration rechecks optional loopback permission before starting the Hub connection;
    a cached grant in a surviving content script cannot authorize a restarted worker.
@@ -52,7 +53,7 @@ expiry, and recovery semantics. Taskless reads use the active route unless they 
    A draft request that cannot be forwarded receives an error response instead of being
    silently dropped. A waiting request never carries over into a replacement enable.
 
-Granting loopback access in Chrome settings also triggers a fresh permission check. The broker
+Granting loopback access through browser settings also triggers a fresh permission check. The broker
 notifies Figma content scripts through extension messaging so an enabled page whose initial
 check was denied can register without a reload. The notification grants no authority: each
 page rechecks permission, disabled pages stay disabled, and a newer revocation wins.
@@ -226,10 +227,14 @@ sender checks, session ownership, pending-call correlation, and payload limits.
 
 The extension-to-loopback boundary is separate. The hub rejects non-extension WebSocket Origins and
 non-root handshake paths. Deployments can configure an exact extension Origin allowlist; the default
-accepts any syntactically valid Chrome extension Origin for compatibility. Active-route replacement
-is partitioned by Origin without adding configuration. The asset capability is shared only over the
-hub connection, and every advertised endpoint is rejected if it is not an explicit IPv4 loopback
-URL. These controls defend against ordinary web origins, late cross-Origin takeover, and accidental
+accepts syntactically valid Chrome extension IDs and Firefox extension UUIDs for compatibility.
+The Firefox MV3 background policy permits HTTP and WebSocket connections to `127.0.0.1`
+without upgrading them to TLS. The optional host permission still gates connection setup.
+The plugin sandbox has a separate policy with network access disabled.
+Active-route replacement is partitioned by Origin without adding configuration.
+The asset capability is shared only over the hub connection. Every advertised endpoint must
+use an explicit IPv4 loopback URL. These controls defend against ordinary web origins,
+late cross-Origin takeover, and accidental
 cross-profile response spoofing—not against a malicious same-user process that can forge headers or
 win the first-connection race.
 

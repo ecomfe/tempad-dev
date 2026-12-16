@@ -69,9 +69,14 @@ it.each([false, true])('preserves video Boolean and ARIA tokens in Vue (%s)', (v
   )
   try {
     const video = mounted.host.firstElementChild as HTMLVideoElement
-    expect(video.playsInline).toBe(value)
-    expect(video.disablePictureInPicture).toBe(value)
-    expect(video.disableRemotePlayback).toBe(value)
+    for (const key of [
+      'playsInline',
+      'disablePictureInPicture',
+      'disableRemotePlayback'
+    ] as const) {
+      if (key in video) expect(video[key]).toBe(value)
+      else expect(video.hasAttribute(key.toLowerCase())).toBe(value)
+    }
     for (const name of ['aria-hidden', 'aria-expanded', 'aria-checked']) {
       expect(video.getAttribute(name)).toBe(String(value))
     }
@@ -241,8 +246,9 @@ it('keeps native SVG geometry and gradient attributes functional in Vue markup',
     const gradient = host.querySelector('linearGradient')!
     expect(svg.viewBox.baseVal.width).toBe(160)
     expect(svg.viewBox.baseVal.height).toBe(80)
-    expect(svg.getCTM()?.a).toBe(2)
-    expect(svg.getCTM()?.d).toBe(2)
+    const path = svg.querySelector('path')!
+    expect(path.getCTM()?.a).toBe(2)
+    expect(path.getCTM()?.d).toBe(2)
     expect(gradient.gradientUnits.baseVal).toBe(SVGUnitTypes.SVG_UNIT_TYPE_USERSPACEONUSE)
     expect(gradient.gradientTransform.baseVal.getItem(0).matrix.e).toBe(10)
     expect(gradient.gradientTransform.baseVal.getItem(0).matrix.f).toBe(20)
