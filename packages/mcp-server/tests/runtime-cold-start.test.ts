@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { Server } from 'node:net'
 import { join } from 'node:path'
 import lockfile from 'proper-lockfile'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -511,6 +512,43 @@ it.each([false, true])(
         .parse(next)
     ).toEqual(next)
     expect(readJournal(root)).toEqual(journal)
+  }
+)
+
+function failListen(port: number, code: string) {
+  const listen = Server.prototype.listen
+  return vi.spyOn(Server.prototype, 'listen').mockImplementation(function (
+    this: Server,
+    ...args: unknown[]
+  ) {
+    if (args[0] !== port) return Reflect.apply(listen, this, args) as Server
+    const error = Object.assign(new Error(`listen ${code}`), { code })
+    process.nextTick(() => this.emit('error', error))
+    return this
+  })
+}
+
+it('moves an excluded cold HTTP port to an ephemeral port', async () => {
+  // Keep the port bound so the OS cannot return it again for listen(0).
+  const saved = await saveHttpEndpoint()
+  const listen = failListen(saved.httpPort, 'EACCES')
+  await prepare(release('0.12.0', 'installed'))
+  expect(listen).toHaveBeenCalledWith(saved.httpPort, '127.0.0.1')
+  expect(listen).toHaveBeenCalledWith(0, '127.0.0.1')
+  const next = readEndpoints(root)!
+  expect(next.httpPort).not.toBe(saved.httpPort)
+  expect({ ...next, httpPort: saved.httpPort }).toEqual(saved)
+})
+
+it.each(['EACCES', 'EIO'])(
+  'preserves the last WebSocket error (%s) and endpoints',
+  async (code) => {
+    const saved = await saveHttpEndpoint()
+    fake.ports = code === 'EACCES' ? [saved.wsPort] : [saved.wsPort, 0]
+    failListen(saved.wsPort, code)
+    await expect(prepare()).rejects.toMatchObject({ code })
+    expect(readEndpoints(root)).toEqual(saved)
+    expect(readdirSync(join(root, 'edges'))).toEqual([])
   }
 )
 

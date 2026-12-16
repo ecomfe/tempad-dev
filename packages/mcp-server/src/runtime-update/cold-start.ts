@@ -169,7 +169,9 @@ async function reservePort(candidates: number[]) {
       await once(reservation.listen(port, '127.0.0.1'), 'listening')
       return reservation
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error
+      // Windows can exclude a previously saved port after a reboot.
+      const { code } = error as NodeJS.ErrnoException
+      if (code !== 'EADDRINUSE' && code !== 'EACCES') throw error
       failure = error
     }
   }
