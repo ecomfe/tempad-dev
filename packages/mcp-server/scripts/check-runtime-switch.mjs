@@ -17,7 +17,6 @@ import { connect, createServer } from 'node:net'
 import { basename, dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import process from 'node:process'
-import { setTimeout } from 'node:timers'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, URL } from 'node:url'
 import { promisify } from 'node:util'
@@ -505,8 +504,17 @@ async function scenario(a, b, mode, incompatible) {
           conflict.listen(endpoints.wsPort, '127.0.0.1')
           await once(conflict, 'listening')
           await writeFile(join(root, 'test-fault-release'), '')
-          // Candidate startup must fail first; leave fallback a free port.
-          setTimeout(() => conflict.close(), 5800)
+          // Windows ACL checks can outlast a fixed hold. Keep the port until the
+          // supervisor durably rejects this candidate, then let the old Hub bind.
+          await until(
+            async () => {
+              const journal = await record(root, 'switch.json')
+              return journal?.phase === 'old-stopped' && !journal.candidate && journal.failure
+            },
+            'port conflict rollback',
+            90_000
+          )
+          conflict.close()
         })()
         void portBarrier.catch(() => {})
       }
