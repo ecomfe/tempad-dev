@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { join } from 'node:path'
 import lockfile from 'proper-lockfile'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -265,6 +273,21 @@ it('preserves corrupt metadata and refuses changed directories rather than start
   await expect(maybeManagedRuntime([], packageDir)).rejects.toThrow()
   expect(readFileSync(configPath, 'utf8')).toBe('broken')
   expect(fake.retain).toHaveBeenCalledOnce()
+})
+
+it('rejects a saved junction even when it points to the current asset directory', async () => {
+  await maybeManagedRuntime(['--runtime-updates=stable'], packageDir)
+  const config = JSON.parse(readFileSync(configPath, 'utf8'))
+  const alias = join(resolveStateDir(), 'assets-alias')
+  symlinkSync(ASSET_DIR, alias, 'junction')
+  writeFileSync(
+    configPath,
+    JSON.stringify({ ...config, directories: { ...config.directories, assets: alias } })
+  )
+  await expect(maybeManagedRuntime([], packageDir)).rejects.toThrow(
+    'Managed runtime directories differ'
+  )
+  expect(fake.edge).toHaveBeenCalledOnce()
 })
 
 it('checks without activation and requires a terminal confirmation of the staged integrity', async () => {

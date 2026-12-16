@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import lockfile from 'proper-lockfile'
 
 import { writeDurableJson } from '../durable-json'
+import { sameRuntimeDirectory } from '../runtime-platform'
 import { startPrototypeEdge } from '../runtime-prototype/edge'
 import {
   connectSocket,
@@ -202,9 +203,9 @@ export async function maybeManagedRuntime(args: string[], packageDir: string): P
   if (
     !saved.release ||
     !saved.directories ||
-    saved.directories.runtime !== RUNTIME_DIR ||
-    saved.directories.state !== resolveStateDir() ||
-    saved.directories.assets !== ASSET_DIR
+    !sameRuntimeDirectory(saved.directories.runtime, RUNTIME_DIR) ||
+    !sameRuntimeDirectory(saved.directories.state, resolveStateDir()) ||
+    !sameRuntimeDirectory(saved.directories.assets, ASSET_DIR)
   )
     throw new Error(
       'Managed runtime directories differ from this launch. Keep one release namespace; stop its clients before changing directory overrides.'
