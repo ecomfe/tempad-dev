@@ -159,6 +159,40 @@ describe('extension-local element feedback', () => {
     expect(f.data).toEqual({})
   })
 
+  it.each([undefined, '', 'Intermediate edit'])(
+    'settles only the submitted comment revision after a restart (intermediate value %j)',
+    async (change) => {
+      const f = fixture()
+      const comment = 'Keep this guidance'
+      const submission = { ...batch, items: [first], comment }
+      await f.store.request({ operation: 'save', scope, item: first })
+      await f.store.request({ operation: 'comment', scope, comment })
+      await f.store.recordSubmission(scope, submission)
+      if (change !== undefined)
+        await f.store.request({ operation: 'comment', scope, comment: change })
+      await f.store.request({ operation: 'comment', scope, comment })
+      await f.store.request({ operation: 'save', scope, item: second })
+
+      const restarted = new FeedbackDraftStore(f.storage)
+      await restarted.settle(submission.id, 'delivered')
+      expect(await restarted.request({ operation: 'load', scope })).toEqual(
+        change === undefined ? { items: [second] } : { items: [second], comment }
+      )
+    }
+  )
+
+  it('reads drafts and receipts saved before comment revisions were tracked', async () => {
+    const f = fixture()
+    const submission = { ...batch, items: [], comment: 'Earlier guidance' }
+    f.data[feedbackDraftKey(scope)] = { items: [], comment: submission.comment, submission }
+    f.data['tempad.feedback-drafts.v2.submission.' + submission.id] = {
+      scope,
+      feedback: submission
+    }
+    await f.store.settle(submission.id, 'delivered')
+    expect(f.data).toEqual({})
+  })
+
   it('clears only acknowledged overall guidance and includes it in the total text limit', async () => {
     const f = fixture()
     await f.store.request({ operation: 'save', scope, item: first })

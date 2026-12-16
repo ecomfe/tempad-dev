@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, effectScope, nextTick, ref, shallowRef } from 'vue'
 
 vi.mock('@/ui/state', async () => {
   const { shallowRef } = await import('vue')
   return {
     selection: shallowRef<readonly SceneNode[]>([]),
+    selectionRevision: shallowRef(0),
     layoutReady: shallowRef(false),
     runtimeMode: shallowRef('standard')
   }
@@ -47,10 +48,12 @@ function createNode(overrides: Record<string, unknown> = {}): SceneNode {
   } as unknown as SceneNode
 }
 
-async function importComposable() {
+let devResources: typeof import('@/composables/dev-resources')
+
+beforeEach(async () => {
   vi.resetModules()
-  return import('@/composables/dev-resources')
-}
+  devResources = await import('@/composables/dev-resources')
+})
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -58,54 +61,25 @@ afterEach(() => {
 })
 
 describe('composables/dev-resources', () => {
-  it('retains cached links when a reselect and explicit refresh share a failed read', async () => {
-    const api = await importComposable()
-    let reject!: (error: unknown) => void
-    const pending = new Promise<DevResource[]>((_, fail) => (reject = fail))
+  it('retains cached links when reselecting a node triggers a failed read', async () => {
+    const { useDevResourceLinks } = devResources
     const read = vi
       .fn<() => Promise<DevResource[]>>()
       .mockResolvedValueOnce([{ name: 'Saved', url: '' }])
-      .mockReturnValueOnce(pending)
+      .mockRejectedValueOnce('request failed: status 403')
     const node = createNode({ getDevResourcesAsync: read })
     const selected = shallowRef<SceneNode | null>(node)
     const scope = effectScope()
     try {
-      const links = scope.run(() => api.useDevResourceLinks(selected))!
+      const links = scope.run(() => useDevResourceLinks(selected))!
       await flushEffects()
       expect(links.value.map(({ name }) => name)).toEqual(['Saved'])
       selected.value = null
       await flushEffects()
       selected.value = node
       await flushEffects()
-      const explicit = api.refreshDevResourceLinks(node)
-      const failure = expect(explicit).rejects.toBe('request failed: status 403')
-      reject('request failed: status 403')
-      await failure
-      await flushEffects()
       expect(read).toHaveBeenCalledTimes(2)
       expect(links.value.map(({ name }) => name)).toEqual(['Saved'])
-    } finally {
-      scope.stop()
-    }
-  })
-
-  it('explicitly refreshes a selected node and shares the current request', async () => {
-    const api = await importComposable()
-    let resolve!: (resources: DevResource[]) => void
-    const pending = new Promise<DevResource[]>((done) => (resolve = done))
-    const read = vi.fn(() => pending)
-    const node = createNode({ getDevResourcesAsync: read })
-    const scope = effectScope()
-    try {
-      const links = scope.run(() => api.useDevResourceLinks(shallowRef(node)))!
-      const first = api.refreshDevResourceLinks(node)
-      const second = api.refreshDevResourceLinks(node)
-      expect(first).toBe(second)
-      await flushEffects()
-      expect(read).toHaveBeenCalledOnce()
-      resolve([{ name: 'Refreshed', url: '' }])
-      await first
-      expect(links.value.map(({ name }) => name)).toEqual(['Refreshed'])
     } finally {
       scope.stop()
     }
@@ -122,7 +96,7 @@ describe('composables/dev-resources', () => {
         .mockResolvedValue([{ name: 'Recovered', url: '' }])
       const node = createNode({ getDevResourcesAsync })
       const selected = shallowRef<SceneNode | null>(node)
-      const { useDevResourceLinks } = await importComposable()
+      const { useDevResourceLinks } = devResources
       const scope = effectScope()
       try {
         const links = scope.run(() => useDevResourceLinks(selected))!
@@ -150,7 +124,7 @@ describe('composables/dev-resources', () => {
       .mockResolvedValue([{ name: 'Updated', url: '' }])
     const node = createNode({ getDevResourcesAsync })
     const selected = shallowRef<SceneNode | null>(node)
-    const { useDevResourceLinks } = await importComposable()
+    const { useDevResourceLinks } = devResources
     const scope = effectScope()
     try {
       const first = scope.run(() => useDevResourceLinks(selected))!
@@ -179,7 +153,7 @@ describe('composables/dev-resources', () => {
   it.each(['api', 'url'] as const)(
     'refreshes resources for identical node IDs after a document switch using %s identity',
     async (identity) => {
-      const { useDevResourceLinks } = await importComposable()
+      const { useDevResourceLinks } = devResources
       const { syncSelection } = await import('@/composables/selection')
       const { selection } = await import('@/ui/state')
       vi.stubGlobal(
@@ -258,7 +232,7 @@ describe('composables/dev-resources', () => {
       )
     })
 
-    const { useDevResourceLinks } = await importComposable()
+    const { useDevResourceLinks } = devResources
 
     const links = useDevResourceLinks(ref(node))
     await flushEffects()
@@ -298,7 +272,7 @@ describe('composables/dev-resources', () => {
       getDevResourcesAsync
     })
 
-    const { useDevResourceLinks } = await importComposable()
+    const { useDevResourceLinks } = devResources
 
     const links = useDevResourceLinks(ref(node))
     await flushEffects()
@@ -325,7 +299,7 @@ describe('composables/dev-resources', () => {
       getDevResourcesAsync: vi.fn(async () => [] as DevResource[])
     })
 
-    const { useDevResourceLinks } = await importComposable()
+    const { useDevResourceLinks } = devResources
 
     const links = useDevResourceLinks(ref(node))
     await flushEffects()
@@ -368,7 +342,7 @@ describe('composables/dev-resources', () => {
             }
           : null
     })
-    const { useDevResourceLinks } = await importComposable()
+    const { useDevResourceLinks } = devResources
     const scope = effectScope()
     try {
       const links = scope.run(() => useDevResourceLinks(ref(node)))!
@@ -401,7 +375,7 @@ describe('composables/dev-resources', () => {
       )
     })
 
-    const { useDevResourceLinks } = await importComposable()
+    const { useDevResourceLinks } = devResources
 
     const links = useDevResourceLinks(ref(node))
     await flushEffects()
@@ -429,7 +403,7 @@ describe('composables/dev-resources', () => {
     const node = createNode({
       getDevResourcesAsync: vi.fn(async () => [{ name: 'Docs', url: 'https://docs.example.com' }])
     })
-    const { useDevResourceLinks } = await importComposable()
+    const { useDevResourceLinks } = devResources
     const scope = effectScope()
     try {
       const links = scope.run(() => useDevResourceLinks(ref(node)))!

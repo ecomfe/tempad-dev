@@ -8,12 +8,15 @@ import type {
 } from '@/types/codegen'
 import type { DesignComponent } from '@/types/plugin'
 
+import { generateCodegenPayload } from '@/codegen/generate'
 import { PluginSandboxError } from '@/plugin-sandbox/client'
+import { inspectSandboxValue } from '@/plugin-sandbox/limits'
 import { PLUGIN_SANDBOX_WORKER } from '@/plugin-sandbox/protocol'
 import { requestPluginSandbox } from '@/plugin-sandbox/requester'
 import { validateCodegenBatchResponse, validateCodegenResponse } from '@/plugin-sandbox/validation'
 
 import { getDesignComponent } from './component'
+import { applyFigma3dStyles, readFigma3d } from './figma-3d'
 import { resolveStylesFromNode } from './figma-style/style-resolver'
 import { formatNodeStyleForPluginVariables, formatNodeStyleForUi } from './variable-output'
 
@@ -48,6 +51,11 @@ async function requestCodegen(
   job: CodegenJobPayload,
   pluginCode?: string
 ): Promise<ResponsePayload> {
+  if (!pluginCode) {
+    // Keep unusual, large CSS values off Figma's main thread.
+    const size = inspectSandboxValue(job)
+    if (size.ok && size.bytes <= 16 * 1024) return generateCodegenPayload(job, null)
+  }
   const response = await requestPluginSandbox<RequestPayload, unknown>(
     PLUGIN_SANDBOX_WORKER.codegen,
     {
@@ -82,6 +90,14 @@ export type CodegenConfig = {
   scale: number
 }
 
+type CodegenOptions = {
+  signal?: AbortSignal
+  returnDevComponent?: boolean
+  componentOnly?: boolean
+  variableDisplay?: VariableDisplayMode
+  readCss?: (node: SceneNode) => Promise<Record<string, string>>
+}
+
 export function workerUnitOptions(
   config: CodegenConfig
 ): Pick<SerializeOptions, 'useRem' | 'rootFontSize' | 'scale'> {
@@ -96,21 +112,20 @@ export async function generateCodeBlocksForNode(
   node: SceneNode,
   config: CodegenConfig,
   pluginCode?: string,
-  opts?: { returnDevComponent?: boolean; variableDisplay?: VariableDisplayMode }
+  opts?: CodegenOptions
 ): Promise<ResponsePayload> {
   const job = await prepareCodegenJobForNode(node, config, pluginCode, opts)
-  return await requestCodegen(job, pluginCode)
+  opts?.signal?.throwIfAborted()
+  const result = await requestCodegen(job, pluginCode)
+  opts?.signal?.throwIfAborted()
+  return result
 }
 
 export async function generateCodeBlocksForNodes(
   nodes: SceneNode[],
   config: CodegenConfig,
   pluginCode: string,
-  opts?: {
-    returnDevComponent?: boolean
-    variableDisplay?: VariableDisplayMode
-    signal?: AbortSignal
-  }
+  opts?: CodegenOptions
 ): Promise<ResponsePayload[]> {
   const results: ResponsePayload[] = []
   for (const window of chunk(nodes, CODEGEN_JOB_WINDOW)) {
@@ -169,20 +184,29 @@ async function prepareCodegenJobForNode(
   node: SceneNode,
   config: CodegenConfig,
   pluginCode?: string,
-  opts?: { returnDevComponent?: boolean; variableDisplay?: VariableDisplayMode }
+  opts?: CodegenOptions
 ): Promise<CodegenJobPayload> {
-  const rawStyle = await node.getCSSAsync()
+  const signal = opts?.signal
+  signal?.throwIfAborted()
+  const css = await (opts?.readCss ? opts.readCss(node) : node.getCSSAsync())
+  signal?.throwIfAborted()
 
   // UI and plugin codegen may emit style-name vars when one CSS value safely represents the style.
-  const style = await resolveStylesFromNode(rawStyle, node, undefined, {
+  const resolved = await resolveStylesFromNode({ ...css }, node, undefined, {
     emitSafeStyleNameVars: true
   })
+  signal?.throwIfAborted()
+  const style = applyFigma3dStyles(
+    resolved,
+    readFigma3d(node),
+    'relativeTransform' in node ? node.relativeTransform : undefined
+  )
   const pluginVariableStyle = pluginCode
     ? formatNodeStyleForPluginVariables(style, node)
     : undefined
   const ui = formatNodeStyleForUi(style, node)
 
-  const component = getDesignComponent(node)
+  const component = pluginCode ? getDesignComponent(node) : undefined
   const serializeOptions: SerializeOptions = {
     ...workerUnitOptions(config),
     variableDisplay: opts?.variableDisplay
@@ -196,7 +220,8 @@ async function prepareCodegenJobForNode(
       : {}),
     component: component ?? undefined,
     options: serializeOptions,
-    returnDevComponent: opts?.returnDevComponent
+    returnDevComponent: opts?.returnDevComponent,
+    ...(opts?.componentOnly ? { componentOnly: true } : {})
   }
 }
 

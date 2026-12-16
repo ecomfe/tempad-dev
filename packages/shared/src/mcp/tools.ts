@@ -7,6 +7,9 @@ import {
   type CanvasFigmaGuide,
   type CanvasFigmaLayoutGrid,
   type CanvasPageSnapshot,
+  type CanvasReadTransform3d,
+  type CanvasTransformOrigin,
+  type CanvasScene3d,
   CanvasStableKeySchema
 } from './canvas'
 
@@ -14,7 +17,7 @@ export * from './canvas'
 
 import type { TempadMcpErrorPayload } from './errors'
 
-import { MCP_HASH_PATTERN, MCP_MAX_ASSET_BYTES } from './constants'
+import { MCP_FULL_HASH_PATTERN, MCP_MAX_ASSET_BYTES } from './constants'
 import {
   DesignTaskParameterSchema,
   DesignTaskEpochSchema,
@@ -22,6 +25,7 @@ import {
   type DesignTask,
   type FigmaSession
 } from './design-task'
+import { stringRecord } from './string-record'
 
 const NodeIdParameterSchema = z
   .string()
@@ -50,6 +54,7 @@ export type NodeReadResult<T> =
   | { nodeId: string; error: TempadMcpErrorPayload; result?: never }
 
 export type NodeReadBatchResult<T> = {
+  sessionId?: string
   results: NodeReadResult<T>[]
   remainingNodeIds?: string[]
 }
@@ -61,7 +66,7 @@ const ExactReadSessionParameterSchema = z
   .optional()
 
 export const AssetDescriptorSchema = z.object({
-  hash: z.string().regex(MCP_HASH_PATTERN),
+  hash: z.string().regex(MCP_FULL_HASH_PATTERN),
   url: z.string().url(),
   localPath: z.string().min(1).optional(),
   mimeType: z.string().min(1),
@@ -124,14 +129,17 @@ export type GetCodeWarning = {
     | 'literal-cluster'
     | 'token-resolution'
     | 'token-definition'
+    | '3d-transform'
   message: string
 }
 export type GetCodeResult = {
+  sessionId?: string
+  nodeId?: string
   code: string
   lang: 'vue' | 'jsx'
   assets?: AssetDescriptor[]
   // Definitions, including every mode and alias dependency; independent of resolveTokens.
-  tokens?: GetTokenDefsResult
+  tokens?: TokenDefinitions
   literalClusters?: GetCodeLiteralCluster[]
   codegen: {
     plugin: string
@@ -145,32 +153,12 @@ export type GetCodeResult = {
 }
 export type GetCodeReadResult = GetCodeResult | NodeReadBatchResult<GetCodeResult>
 
-// get_token_defs
-export const GetTokenDefsParametersSchema = z.object({
-  taskId: DesignTaskParameterSchema,
-  taskEpoch: DesignTaskEpochSchema,
-  sessionId: ExactReadSessionParameterSchema,
-  names: z
-    .array(z.string().regex(/^--[a-zA-Z0-9-_]+$/))
-    .min(1)
-    .describe(
-      'Canonical token names (CSS variable form) from a get_code node result’s tokens or your own list, e.g., --color-primary. Returns definitions with aliases, not consumer-specific resolved values.'
-    ),
-  includeAllModes: z
-    .boolean()
-    .describe(
-      'Return all defined modes. Default false uses the collection’s active mode when available, otherwise its default; this lookup has no consuming node context. Aliases are preserved.'
-    )
-    .optional()
-})
-
-export type GetTokenDefsParametersInput = z.input<typeof GetTokenDefsParametersSchema>
 export type TokenEntry = {
   kind: 'color' | 'number' | 'string' | 'boolean'
   value: string | Record<string, string> // single mode -> string; multi-mode -> map (mode name -> literal or alias)
 }
 
-export type GetTokenDefsResult = {
+export type TokenDefinitions = {
   [canonicalName: string]: TokenEntry
 }
 
@@ -187,6 +175,8 @@ export const GetScreenshotParametersSchema = z
 
 export type GetScreenshotParametersInput = z.input<typeof GetScreenshotParametersSchema>
 export type GetScreenshotResult = {
+  sessionId?: string
+  nodeId?: string
   format: 'png'
   width: number
   height: number
@@ -221,7 +211,7 @@ export const GetStructureParametersSchema = z
         native: z
           .boolean()
           .describe(
-            'Include compact native read-back for masks, IMAGE paint hashes, layout grids, and frame guides.'
+            'Include sparse native read-back for masks, IMAGE paint hashes, layout grids, frame guides, and 3D transforms/scenes. Default or empty 3D fields are omitted; configured disabled states are retained.'
           )
           .optional()
       })
@@ -248,6 +238,12 @@ export type OutlineNativeImageFill = {
   opacity: number
 }
 export type OutlineNativeProperties = {
+  /** Omits NONE and unavailable fields; configured transforms remain, including disabled ones. */
+  transform3d?: CanvasReadTransform3d
+  /** Omits the default 50%/50% origin and unavailable fields, independently of transform state. */
+  transformOrigin?: CanvasTransformOrigin
+  /** Omits null, the default (-1/false/visible) scene, and unavailable fields. */
+  scene3d?: CanvasScene3d
   mask?: 'ALPHA' | 'VECTOR' | 'LUMINANCE'
   imageFills?: OutlineNativeImageFill[]
   layoutGrids?: CanvasFigmaLayoutGrid[]
@@ -266,7 +262,10 @@ export type OutlineNode = {
   children?: OutlineNode[]
 }
 export type GetStructureResult = {
+  sessionId?: string
   roots: OutlineNode[]
+  /** Exact parent followed by the next direct children in document order. */
+  nextChildPage?: { nodeIds: string[]; options: { depth: 0; native?: true } }
   page?: CanvasPageSnapshot
   truncated?: true
   errors?: Array<{ nodeId: string; error: TempadMcpErrorPayload }>
@@ -370,7 +369,7 @@ const DesignSystemCatalogComponentSchema = z
       })
       .strict()
       .optional(),
-    props: z.record(z.string(), DesignSystemCatalogPropertySchema),
+    props: stringRecord(z.string(), DesignSystemCatalogPropertySchema),
     omittedProps: z.number().int().nonnegative().optional()
   })
   .strict()
@@ -447,7 +446,7 @@ export const DesignSystemResourcesResultSchema = z
       .strict()
       .optional(),
     nextCursor: z.number().int().nonnegative().optional(),
-    omitted: z.record(z.string(), z.number().int().nonnegative()).optional(),
+    omitted: stringRecord(z.string(), z.number().int().nonnegative()).optional(),
     warnings: z.array(z.string()).optional()
   })
   .strict()
@@ -494,26 +493,6 @@ export type DesignSystemFontsResult = z.output<typeof DesignSystemFontsResultSch
 export type DesignSystemPagesResult = z.output<typeof DesignSystemPagesResultSchema>
 export type GetDesignSystemResult = z.output<typeof GetDesignSystemResultSchema>
 
-// get_assets (hub only)
-export const GetAssetsParametersSchema = z.object({
-  taskId: DesignTaskParameterSchema,
-  taskEpoch: DesignTaskEpochSchema,
-  hashes: z
-    .array(z.string().regex(MCP_HASH_PATTERN))
-    .min(1)
-    .describe(
-      'Asset hashes returned from get_code (or other tools) to download/resolve exact bytes for rasterized images or SVGs before routing through your asset pipeline.'
-    )
-})
-
-export const GetAssetsResultSchema = z.object({
-  assets: z.array(AssetDescriptorSchema),
-  missing: z.array(z.string().regex(MCP_HASH_PATTERN))
-})
-
-export type GetAssetsParametersInput = z.input<typeof GetAssetsParametersSchema>
-export type GetAssetsResult = z.infer<typeof GetAssetsResultSchema>
-
 export type AssetDescriptor = z.infer<typeof AssetDescriptorSchema>
 
 // upload_asset (hub only)
@@ -536,7 +515,7 @@ export const UploadAssetParametersSchema = z
 
 export const UploadAssetResultSchema = z
   .object({
-    assetHash: z.string().regex(MCP_HASH_PATTERN),
+    assetHash: z.string().regex(MCP_FULL_HASH_PATTERN),
     mimeType: z.enum(['image/png', 'image/jpeg', 'image/gif']),
     size: z.number().int().positive()
   })
@@ -553,10 +532,8 @@ export type ToolResultMap = {
   get_code: GetCodeReadResult
   get_design_system: GetDesignSystemResult
   apply_canvas: ApplyCanvasResult
-  get_token_defs: GetTokenDefsResult
   get_screenshot: GetScreenshotReadResult
   get_structure: GetStructureResult
-  get_assets: GetAssetsResult
   upload_asset: UploadAssetResult
 }
 
@@ -568,5 +545,4 @@ export type ToolSchema<Name extends ToolName> = {
   parameters: ZodType
   target: 'extension' | 'hub'
   outputSchema?: ZodType
-  exposed?: boolean
 }

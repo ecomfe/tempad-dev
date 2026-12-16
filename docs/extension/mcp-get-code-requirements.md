@@ -39,6 +39,8 @@ This document records the requirements and hard constraints for the MCP `get_cod
 ## Output contract (GetCodeResult)
 
 - `nodeId` and a single implicit selection preserve the existing flat `GetCodeResult`.
+  Include the captured `nodeId` for an implicit selection. Reuse the returned `sessionId` for
+  independent follow-up reads. Task-bound reads continue using their original task.
 - Explicit `nodeIds` (including one ID) and implicit multi-selection return
   `{ results: [{ nodeId, result } | { nodeId, error }], remainingNodeIds? }`.
   Each success contains a complete `GetCodeResult`; never concatenate root markup or merge token maps across roots.
@@ -77,18 +79,22 @@ This document records the requirements and hard constraints for the MCP `get_cod
   - omits all direct children for that node,
   - lists omitted child ids in an inline code comment in render order,
   - emits a lightweight `shell` warning that points agents to that inline comment.
-- Before variable scanning or collection, a bounded preflight sums descendant text in UTF-8 bytes.
-  When descendant text alone already exceeds the response budget, and no plugin/unbounded override
-  requires the full tree, `get_code` collects only the root and skips descendant variable mapping,
-  plugin resolution, asset planning/export, and full rendering.
+- Before variable scanning or collection, a bounded preflight checks the minimum bytes required
+  by retained text and block markup. Exclude text that may become vector artwork. Text alone can
+  prove overflow before asset planning. A markup proof must account for vector consolidation.
+  For proven overflow, collect only the root and skip export and full rendering. Plugin and
+  unbounded calls still require full processing.
 - Other overflow causes still use the correctness-first fallback after normal collection. The
   preflight is deliberately a proof, not an output-size guess, so it must not discard work for trees
   that may still fit.
 - Only throw a user-facing budget error when a usable shell cannot be generated.
-- For splittable roots, a full read that takes 20 seconds falls back to the same shell contract.
+- For splittable roots, an in-progress full read that reaches 20 seconds falls back to the same shell contract.
   Allow up to 5 seconds for the shell so it can return before the Hub's default 30-second timeout.
+  Preserve a completed full or shell result if it finishes before an overdue timer runs; do not
+  discard it or schedule another attempt solely because the elapsed budget has passed.
   Reuse request-scoped CSS reads and stop scheduling descendant work after the deadline. Actual leaf and
-  vector roots and unbounded debug reads retain full reads. Containers planned as a single vector
+  vector roots get up to 27 seconds for a full read without a shell. Explicit unbounded debug
+  reads remain exempt. Containers planned as a single vector
   asset must not fall back to a shell, which could break masks or compositing across children.
   A depth-capped root with no retained children still obeys the deadline; it is not an actual leaf.
 
@@ -196,13 +202,21 @@ nearest non-GROUP/BOOLEAN ancestor. Rebase offsets by the boxed group's native o
 
 - If a plugin returns component/code for an instance, the instance subtree is not collected or exported as vector assets.
 - Plugin output is preferred over fallback rendering for that instance.
+- `codegen.plugin` names the plugin when it contributes a component replacement or rewrites a token name. UI-only code blocks leave it as `none`.
 
 ## Token handling
 
-- Token detection starts from the emitted markup; names may be transformed/re-written, and final used names are derived from the rewrite map (no second scan).
+- Token detection starts from styling values in the rendered component tree, including classes,
+  inline styles, and SVG presentation attributes. Names may be transformed/re-written, and final
+  used names are derived from the rewrite map (no second scan).
 - Font-face variable bindings also contribute definitions for text actually rendered. Omitted
   descendants and text replaced by plugin output must not contribute these bindings.
-- Token detection always strips `var(..., fallback)` before matching to avoid false positives.
+- Token detection strips `var(..., fallback)` from these styling values before matching to avoid
+  false positives. Literal text, labels, and other non-style props must not be detected or rewritten
+  as tokens. Preserve quoted CSS strings and URLs, including Tailwind content literals. Native inline
+  SVG must preserve XML text, entities, and whitespace without interpreting text or CDATA as template
+  expressions. Explicit plugin `raw()` output is authored
+  code and retains code-level processing.
 - `get_code` code output intentionally does not use inline `var(..., fallback)` values as the token value source; values, aliases, and modes belong in the `tokens` payload.
 - `get_code` emits canonical CSS variable IR for supported variable-backed properties when `resolveTokens` is `false`.
 - Canonical token identity is derived from variable identity and must stay stable across property families such as paint-derived channels, typography/text output, and future supported layout/effect properties.
@@ -239,6 +253,9 @@ nearest non-GROUP/BOOLEAN ancestor. Rebase offsets by the boxed group's native o
   cross-axis bindings take precedence; equal numeric gaps alone do not establish synchronization.
 - If an opacity or font-weight token's modes or aliases have mixed or unknown dimensions, preserve
   the reference and emit a `token-resolution` warning identifying the incomplete normalization.
+- Length-valued opacity and font-weight tokens require CSS typed arithmetic when left unresolved.
+  Emit a bounded `token-resolution` compatibility warning and suggest `resolveTokens:true` for
+  portable literal output. Unitless division does not need this warning.
 - Failed consumer resolution preserves the reference and emits a bounded `token-resolution` warning. Never choose a collection default as a substitute for failed native resolution.
 - Missing definitions, ambiguous names, and unavailable mode labels emit bounded `token-definition` warnings. Do not fabricate empty values or pick one variable from a name collision.
 - Collection and mode IDs carry identity. Duplicate collection names make definition labels ambiguous and emit a warning; mode hints use collection IDs in that case.
@@ -288,7 +305,8 @@ nearest non-GROUP/BOOLEAN ancestor. Rebase offsets by the boxed group's native o
 
 ## Performance
 
-- `getCSSAsync` must be called at most once per node.
+- Call `getCSSAsync` at most once per node. Bound concurrent descendant reads and process their
+  results in tree order. Do not start another read after cancellation or the deadline.
 - `getStyledTextSegments` only for text nodes.
 - Repeated node/style/variable/text-range/vector-analysis reads should go through one request-scoped cache context instead of pass-local ad hoc caches.
 - Text-segment rendering should use that same lookup context and resolve only variable fields

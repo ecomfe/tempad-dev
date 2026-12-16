@@ -26,8 +26,9 @@ Those reads used to be spread across asset planning, extension-owned style resol
 
 ### Request scope only
 
-The cache exists only for one `handleGetCode()` execution.
-Nothing is persisted across requests.
+The cache exists only for one public `get_code` request. The runtime shares it
+across roots in a batch; single-root calls create their own context. A shell retry
+reuses the same context. Nothing is persisted across requests.
 
 ### Package boundary
 
@@ -37,40 +38,27 @@ Nothing is persisted across requests.
 
 ### Cache context
 
-The request creates one `GetCodeCacheContext` containing:
+[`GetCodeCacheContext`](../../packages/extension/mcp/tools/code/cache/types.ts)
+and its [factory](../../packages/extension/mcp/tools/code/cache/context.ts) own the
+cache fields. The context holds raw CSS promises, plugin responses, uploaded image
+descriptors and dimensions, lookup readers, node semantics, overflow and vector analysis.
+Repeated image fills reuse a successful upload only on the same asset connection.
+The cache releases the original bytes after upload.
+It also captures the token configuration and plugin for consistent output across
+the request's roots.
 
-```ts
-type GetCodeCacheContext = {
-  readers: FigmaLookupReaders
-  variables: Map<string, Variable | null>
-  styles: Map<string, BaseStyle | null>
-  paintStyles: Map<string, PaintStyleSummary | null>
-  nodeSemantics: Map<string, NodeSemanticSnapshot>
-  vectorAnalysis: Map<string, VectorColorModel>
-  metrics?: CacheMetrics
-}
-```
-
-It is created in `handleGetCode()` and threaded through:
-
-- `buildVariableMappings()`
-- `planAssets()`
-- `collectNodeData()`
-- `prepareStyles()`
-- `exportVectorAssets()`
+The [runtime](../../packages/extension/mcp/runtime.ts) supplies the shared context
+to the [code pipeline](../../packages/extension/mcp/tools/code/index.ts). Variable
+discovery, plugin preparation, asset planning, collection, style preparation and
+vector export reuse it. Processed styles remain specific to each root: collection
+copies raw CSS before applying layout and token transformations.
 
 ### Lookup readers
 
-`packages/extension/utils/figma-style/types.ts` exports:
-
-```ts
-type FigmaLookupReaders = {
-  getStyleById(id: string): BaseStyle | null
-  getVariableById(id: string): Variable | null
-}
-```
-
-The extension-backed reader implementation dedupes request-local `figma.getStyleById()` and `figma.variables.getVariableById()` calls.
+[`FigmaLookupReaders`](../../packages/extension/utils/figma-style/types.ts) lets
+style resolution use either direct or cached lookups. The request-backed readers
+deduplicate style and variable IDs, including missing results. Text-range bindings
+are cached by node, start/end and field; direct readers may omit that optional hook.
 
 ### Node semantics
 
@@ -79,27 +67,32 @@ The extension-backed reader implementation dedupes request-local `figma.getStyle
 It preserves:
 
 - paint arrays as `missing | unsupported | array`
+- native node bindings shared by candidate discovery, styles and vector analysis
 - fill/stroke style ids
 - derived booleans such as visible fill/stroke, renderable stroke, image fill, visible effects
-- explicit and inferred layout fields
+- explicit layout fields
 - clipping and mask state
 - geometry fields needed by positioning helpers
 
 The important part is that unsupported values stay unsupported.
-The cache records what Figma returned; it does not synthesize alternate semantics.
+The cache keeps the original paints. Its fill and stroke accessors supply missing
+solid colors' variable bindings only when node aliases align with every paint
+slot. Direct paint bindings take precedence.
+Paint, layout and geometry load independently. Inferred layout and clipped overflow
+store only completed results. Each scan receives the current attempt's checkpoint
+so a shell or later root can safely reuse a snapshot after a full read times out.
 
 ### Paint-style summaries
 
 `PaintStyleSummary` stores:
 
-- raw style paints
+- native style paints with any unambiguous indexed bindings
 - visible paint count
 - single visible paint
 - single visible solid paint
-- single visible solid color
 
 It intentionally does not cache gradient strings by `styleId` alone.
-Gradients still depend on the current node size and are resolved at the call site from cached raw paints plus the current width/height.
+Gradients depend on the current node size and are resolved at the call site from cached paints plus the current width/height.
 
 ### Vector analysis
 
@@ -109,39 +102,17 @@ Vector color-model detection now reuses:
 - cached paint-style summaries for single-solid style-backed channels
 - cached variable lookups for variable-backed solid colors
 
-Per-root vector analysis results are cached in `ctx.vectorAnalysis`.
+`ctx.vectorAnalysis` caches each vector's single paint channel or `null` for fixed colors.
+Overlapping roots can assign different CSS names to the same variable ID, so each
+output applies its own name map after the cache lookup.
 
 ## Metrics and tracing
 
-The cache layer exposes optional request metrics:
-
-```ts
-type CacheMetrics = {
-  nodeSemanticHits: number
-  nodeSemanticMisses: number
-  styleHits: number
-  styleMisses: number
-  paintStyleHits: number
-  paintStyleMisses: number
-  variableHits: number
-  variableMisses: number
-  vectorAnalysisHits: number
-  vectorAnalysisMisses: number
-  vectorExportCandidates: number
-  vectorExportSkippedMissing: number
-  vectorExportSkippedZeroBounds: number
-  vectorExportNull: number
-  vectorExportUploaded: number
-  vectorExportThemeableInline: number
-  vectorExportRawInline: number
-}
-```
-
-In dev builds, `get_code` trace output logs:
-
-- stage timings
-- node/style/paint-style/variable/vector-analysis cache hit rates
-- vector export result breakdown
+[`CacheMetrics`](../../packages/extension/mcp/tools/code/cache/types.ts) defines
+optional request counters. In dev builds, `get_code` logs stage timings. When the
+context is created with `metrics: true`, traces also include node, style,
+paint-style, variable, text-range and vector-analysis hit/miss counts and the
+vector export result breakdown.
 
 This keeps performance investigation architectural instead of adding throwaway trace code to each pass.
 
@@ -152,17 +123,18 @@ This keeps performance investigation architectural instead of adding throwaway t
 - No caching of `getCSSAsync()` across requests.
 - No per-pass one-off caches that duplicate the central request context.
 
-Within one request, `getCSSAsync()` is still called once per collected node.
-The cache layer reduces the expensive reads around that call, not the safety boundary of the call itself.
-Regression fixtures enforce that count, assert zero CSS reads for skipped descendants, and verify
-that repeated layout-semantic access produces one cache miss followed by hits per node.
+Within one request, raw `getCSSAsync()` promises are shared by node ID, including
+plugin preparation, overlapping roots and shell retries. Collection still checks
+cancellation before and after awaiting them; it does not cache processed styles.
+Regression fixtures enforce one raw read per collected node, zero CSS reads for
+skipped descendants, isolated processed styles and fresh reads on later requests.
+Repeated layout-semantic access produces one cache miss followed by hits per node.
 
 ## Current limitations
 
 The request cache removed a large amount of duplicate lookup work, but the next real bottlenecks are now clearer:
 
 - `collectNodeData()` still dominates large selections.
-- `NodeSemanticSnapshot` currently reads paint, layout, and geometry together on first miss.
 - The descendant-text preflight now avoids full collection and asset/export work when text alone
   proves the response cannot fit. Overflow caused by markup, token metadata, or formatted response
   overhead still falls back after full collection.
@@ -171,9 +143,8 @@ The request cache removed a large amount of duplicate lookup work, but the next 
 
 The next useful optimization steps are:
 
-1. Split node semantics into lazier paint/layout/geometry buckets.
-2. Add finer-grained `collect` trace stages, especially around `getCSSAsync()` and per-node post-processing.
-3. Measure markup-heavy and vector-heavy overflow fixtures that the text preflight cannot prove, then
+1. Add finer-grained `collect` trace stages, especially around `getCSSAsync()` and per-node post-processing.
+2. Measure markup-heavy and vector-heavy overflow fixtures that the text preflight cannot prove, then
    decide whether a safe second checkpoint can skip export without guessing final output.
-4. Measure the bounded two-root vector export batches on realistic vector-heavy fixtures before
+3. Measure the bounded two-root vector export batches on realistic vector-heavy fixtures before
    changing that cap; preserve the current source-order merge if the cap changes.

@@ -6,21 +6,17 @@ import {
   ApplyCanvasResultSchema,
   CanvasResolvedApplyParametersSchema as ApplyCanvasParametersSchema,
   AssetDescriptorSchema,
-  GetAssetsParametersSchema,
-  GetAssetsResultSchema,
   GetCodeParametersSchema,
   GetDesignSystemParametersSchema,
   GetDesignSystemResultSchema,
   GetScreenshotParametersSchema,
   GetStructureParametersSchema,
-  GetTokenDefsParametersSchema,
   MAX_CANVAS_NODES,
   UploadAssetParametersSchema,
   UploadAssetResultSchema
 } from '../../src/mcp/tools'
 
 const ASSET_HASH = 'a'.repeat(64)
-const OTHER_ASSET_HASH = 'b'.repeat(64)
 
 function acceptsCanvas(value: unknown): boolean {
   return ApplyCanvasParametersSchema.safeParse(value).success
@@ -66,6 +62,14 @@ describe('mcp/tools AssetDescriptorSchema', () => {
         hash: 'deadbeef',
         url: 'https://example.com/a.png',
         mimeType: 'image/png',
+        size: 1
+      }).success
+    ).toBe(false)
+    expect(
+      AssetDescriptorSchema.safeParse({
+        hash: ASSET_HASH,
+        url: 'https://example.com/a.png',
+        mimeType: 'image/png',
         size: 1,
         figmaImageHashes: []
       }).success
@@ -85,6 +89,13 @@ describe('mcp/tools upload_asset schemas', () => {
         size: 5
       })
     ).toEqual({ assetHash: ASSET_HASH, mimeType: 'image/png', size: 5 })
+    expect(
+      UploadAssetResultSchema.safeParse({
+        assetHash: 'deadbeef',
+        mimeType: 'image/png',
+        size: 5
+      }).success
+    ).toBe(false)
   })
 
   it('rejects unsupported or malformed generated image inputs', () => {
@@ -123,40 +134,43 @@ describe('mcp/tools canvas authoring schemas', () => {
     }
   )
 
-  it('accepts compact SVG and content-addressed image declarations', () => {
-    expect(
-      acceptsCanvas({
-        mode: 'create',
-        markup:
-          '<div data-key="root" class="w-[320px] h-[200px]"><div data-key="icon" class="absolute left-[0px] top-[0px] w-[24px] h-[24px]"></div></div>',
-        assets: {
-          icon: {
-            type: 'SVG',
-            svg: '<svg viewBox="0 0 24 24"><path d="M0 0h24v24z"/></svg>'
+  it.each([ASSET_HASH, 'deadbeef'])(
+    'accepts SVG and image declarations with asset hash %s',
+    (assetHash) => {
+      expect(
+        acceptsCanvas({
+          mode: 'create',
+          markup:
+            '<div data-key="root" class="w-[320px] h-[200px]"><div data-key="icon" class="absolute left-[0px] top-[0px] w-[24px] h-[24px]"></div></div>',
+          assets: {
+            icon: {
+              type: 'SVG',
+              svg: '<svg viewBox="0 0 24 24"><path d="M0 0h24v24z"/></svg>'
+            },
+            hero: { type: 'IMAGE', assetHash }
           },
-          hero: { type: 'IMAGE', assetHash: ASSET_HASH }
-        },
-        bindings: {
-          root: {
-            figma: {
-              fills: [{ type: 'IMAGE', assetKey: 'hero', scaleMode: 'FILL' }]
+          bindings: {
+            root: {
+              figma: {
+                fills: [{ type: 'IMAGE', assetKey: 'hero', scaleMode: 'FILL' }]
+              }
+            },
+            icon: {
+              figma: { svg: { assetKey: 'icon', color: '#336699' } }
             }
-          },
-          icon: {
-            figma: { svg: { assetKey: 'icon', color: '#336699' } }
           }
-        }
-      })
-    ).toBe(true)
-    expect(
-      ApplyCanvasPublicParametersSchema.safeParse({
-        mode: 'create',
-        markup: '<div data-key="root" class="w-[24px] h-[24px]"></div>',
-        assets: { icon: { type: 'SVG', svg: '<svg />' } },
-        native: { root: { figma: { svg: { assetKey: 'icon' } } } }
-      }).success
-    ).toBe(true)
-  })
+        })
+      ).toBe(true)
+      expect(
+        ApplyCanvasPublicParametersSchema.safeParse({
+          mode: 'create',
+          markup: '<div data-key="root" class="w-[24px] h-[24px]"></div>',
+          assets: { icon: { type: 'SVG', svg: '<svg />' } },
+          native: { root: { figma: { svg: { assetKey: 'icon' } } } }
+        }).success
+      ).toBe(true)
+    }
+  )
 
   it.each([
     {
@@ -1469,7 +1483,6 @@ describe('mcp/tools canvas authoring schemas', () => {
     ['https://media.example.com/video.mp4', true],
     ['https://8.8.8.8/video.mp4', true],
     ['https://[2606:4700:4700::1111]/video.mp4', true],
-    ['http://media.example.com/video.mp4', false],
     ['not a URL', false],
     ['https://user:secret@media.example.com/video.mp4', false],
     ['https://localhost./video.mp4', false],
@@ -1487,16 +1500,19 @@ describe('mcp/tools canvas authoring schemas', () => {
     ['https://[fc00::1]/video.mp4', false],
     ['https://[fe80::1]/video.mp4', false],
     ['https://[::ffff:127.0.0.1]/video.mp4', false]
-  ])('validates video URL %s before canvas resolution', (videoUrl, accepted) => {
-    expect(
-      acceptsCanvas({
-        mode: 'create',
-        markup: '<div data-key="root" class="w-20 h-20"/>',
-        bindings: {
-          root: { figma: { fills: [{ type: 'VIDEO', videoUrl, scaleMode: 'FILL' }] } }
-        }
-      })
-    ).toBe(accepted)
+  ])('validates image and video destinations %s before canvas resolution', (url, accepted) => {
+    for (const source of [
+      { type: 'IMAGE', imageUrl: url },
+      { type: 'VIDEO', videoUrl: url }
+    ]) {
+      expect(
+        acceptsCanvas({
+          mode: 'create',
+          markup: '<div data-key="root" class="w-20 h-20"/>',
+          bindings: { root: { figma: { fills: [{ ...source, scaleMode: 'FILL' }] } } }
+        })
+      ).toBe(accepted)
+    }
   })
 
   it('accepts every native Figma paint type and its mode-specific fields', () => {
@@ -1544,7 +1560,7 @@ describe('mcp/tools canvas authoring schemas', () => {
                 },
                 {
                   type: 'IMAGE',
-                  imageUrl: 'https://images.example.com/cover.png',
+                  imageUrl: 'http://images.example.com/cover.png',
                   scaleMode: 'FIT'
                 },
                 {
@@ -1663,6 +1679,7 @@ describe('mcp/tools canvas authoring schemas', () => {
       scaleMode: 'FIT'
     },
     { type: 'VIDEO', videoUrl: 'file:///tmp/demo.mp4', scaleMode: 'FIT' },
+    { type: 'VIDEO', videoUrl: 'http://media.example.com/video.mp4', scaleMode: 'FILL' },
     { type: 'IMAGE', imageHash: null, scaleMode: 'FILL', filters: {} },
     {
       type: 'PATTERN',
@@ -1758,7 +1775,7 @@ describe('mcp/tools canvas authoring schemas', () => {
                   color: { r: 0, g: 0, b: 0, a: 1 },
                   secondaryColor: { r: 1, g: 1, b: 1, a: 1 },
                   noiseSize: 2,
-                  noiseSizeVector: { x: 2, y: 2 },
+                  noiseSizeVector: { x: 2, y: 3 },
                   density: 0.5
                 },
                 {
@@ -1772,7 +1789,7 @@ describe('mcp/tools canvas authoring schemas', () => {
                 {
                   type: 'TEXTURE',
                   noiseSize: 1,
-                  noiseSizeVector: { x: 1, y: 1 },
+                  noiseSizeVector: { x: 1, y: 2 },
                   radius: 4,
                   clipToShape: true
                 },
@@ -1855,7 +1872,7 @@ describe('mcp/tools canvas authoring schemas', () => {
         color: { r: 0, g: 0, b: 0, a: 1 },
         secondaryColor: { r: 1, g: 1, b: 1, a: 1 },
         noiseSize: 2,
-        noiseSizeVector: { x: 2, y: 3 },
+        noiseSizeVector: { x: 2, y: Infinity },
         density: 1
       }
     ],
@@ -2502,29 +2519,6 @@ describe('mcp/tools parameter schemas', () => {
     expect(GetCodeParametersSchema.safeParse({ sessionId: '' }).success).toBe(false)
   })
 
-  it('enforces token name canonical format and non-empty names list', () => {
-    expect(
-      GetTokenDefsParametersSchema.safeParse({
-        sessionId: 'tab-a',
-        names: ['--color-primary', '--spacing-2'],
-        includeAllModes: false
-      }).success
-    ).toBe(true)
-
-    expect(
-      GetTokenDefsParametersSchema.safeParse({
-        names: [],
-        includeAllModes: true
-      }).success
-    ).toBe(false)
-
-    expect(
-      GetTokenDefsParametersSchema.safeParse({
-        names: ['color-primary']
-      }).success
-    ).toBe(false)
-  })
-
   it('accepts empty screenshot params and optional structure depth', () => {
     expect(GetScreenshotParametersSchema.safeParse({}).success).toBe(true)
     expect(
@@ -2562,36 +2556,5 @@ describe('mcp/tools parameter schemas', () => {
         }
       }
     })
-  })
-
-  it('validates get_assets hash inputs and get_assets result shape', () => {
-    expect(
-      GetAssetsParametersSchema.safeParse({
-        hashes: [ASSET_HASH, OTHER_ASSET_HASH]
-      }).success
-    ).toBe(true)
-
-    expect(
-      GetAssetsParametersSchema.safeParse({
-        hashes: ['bad-hash']
-      }).success
-    ).toBe(false)
-
-    expect(
-      GetAssetsResultSchema.safeParse({
-        assets: [
-          {
-            hash: ASSET_HASH,
-            url: 'https://example.com/a.png',
-            mimeType: 'image/png',
-            size: 10
-          }
-        ],
-        missing: [OTHER_ASSET_HASH]
-      }).success
-    ).toBe(true)
-    expect(GetAssetsResultSchema.safeParse({ assets: [], missing: ['not-a-hash'] }).success).toBe(
-      false
-    )
   })
 })

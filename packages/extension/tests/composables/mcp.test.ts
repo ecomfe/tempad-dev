@@ -1,11 +1,18 @@
-import type { BridgeToPageMessage, DesignTask, PageToBridgeMessage } from '@tempad-dev/shared'
+import type {
+  BridgeToPageMessage,
+  DesignTask,
+  FeedbackDraftRequest,
+  PageToBridgeMessage
+} from '@tempad-dev/shared'
 
 import {
   TEMPAD_MCP_BROWSER_PROTOCOL_VERSION,
   TEMPAD_MCP_BROWSER_SOURCE,
   TEMPAD_MCP_ERROR_CODES
 } from '@tempad-dev/shared'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { AssetDownloader, AssetUploadRequest } from '@/mcp/assets'
 
 import { MCP_LOCAL_HOST_PERMISSION_ERROR, MCP_PERMISSION_REQUEST_EVENT } from '@/mcp/permissions'
 import { reportCanvasPlacement } from '@/mcp/tools/canvas/feedback'
@@ -30,10 +37,8 @@ const mocks = vi.hoisted(() => {
     watchCallbacks: [] as Array<() => void>,
     runMcpTool: vi.fn(),
     options,
-    resetAssetCache: vi.fn(),
     runtimeMode,
     setAssetDownloader: vi.fn(),
-    setAssetServerUrl: vi.fn(),
     setAssetUploader: vi.fn(),
     window
   }
@@ -46,6 +51,7 @@ vi.mock('vue', () => ({
     }
   }),
   shallowRef: (value: unknown) => ({ value }),
+  shallowReactive: (value: unknown) => value,
   watch: (
     source: { value: unknown },
     callback: (value: unknown) => void,
@@ -73,19 +79,10 @@ vi.mock('@vueuse/core', () => ({
   }
 }))
 
-vi.mock('@/mcp/assets', () => ({
-  resetAssetCache: mocks.resetAssetCache,
+vi.mock('@/mcp/assets', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/mcp/assets')>()),
   setAssetDownloader: mocks.setAssetDownloader,
-  setAssetServerUrl: mocks.setAssetServerUrl,
   setAssetUploader: mocks.setAssetUploader
-}))
-
-vi.mock('@/mcp/errors', () => ({
-  createCodedError: (code: string, message: string) => Object.assign(new Error(message), { code }),
-  coerceToolErrorPayload: (error: Error & { code?: string }) => ({
-    message: error.message,
-    code: error.code
-  })
 }))
 
 vi.mock('@/mcp/runtime', () => ({
@@ -99,6 +96,7 @@ vi.mock('@/ui/state', () => ({
 }))
 
 import { useMcp } from '@/composables/mcp'
+import { isAssetConnected, setAssetConnection } from '@/mcp/assets'
 
 const ORIGIN = 'https://www.figma.com'
 
@@ -115,12 +113,13 @@ function getPostedMessage(type: PageToBridgeMessage['type']): PageToBridgeMessag
 function bridgeState(
   sessionId: string,
   status: 'connected' | 'connecting',
-  errorMessage: string | null
+  errorMessage: string | null,
+  assetServerUrl: string | null = null
 ): BridgeToPageMessage {
   return {
     payload: {
       activeSessionId: status === 'connected' ? sessionId : null,
-      assetServerUrl: null,
+      assetServerUrl,
       errorMessage,
       sessionCount: status === 'connected' ? 1 : 0,
       sessionId,
@@ -145,6 +144,80 @@ function receive(message: BridgeToPageMessage): void {
 }
 
 describe('composables/mcp', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('keeps concurrent comments, receipts and Stop bound to their own reviews', async () => {
+    Object.assign(mocks.window, {
+      figma: { fileKey: 'file-a', root: { name: 'Design' }, currentPage: { id: 'page-a' } },
+      INITIAL_OPTIONS: { editor_type: 'design' }
+    })
+    const mcp = useMcp()
+    const state = bridgeState(mcp.sessionId, 'connected', null)
+    if (state.type === 'mcp.state') state.payload.gatewayId = 'gateway-a'
+    receive(state)
+    const base = {
+      source: TEMPAD_MCP_BROWSER_SOURCE,
+      version: TEMPAD_MCP_BROWSER_PROTOCOL_VERSION
+    } as const
+    for (const [index, id] of ['a', 'b'].entries()) {
+      receive({
+        ...base,
+        type: 'mcp.designTaskState',
+        gatewayId: 'gateway-a',
+        peerIds: index ? ['a'] : [],
+        task: {
+          taskId: id,
+          title: id,
+          status: 'active',
+          operation: null,
+          target: {
+            sessionId: mcp.sessionId,
+            fileKey: 'file-a',
+            fileName: 'Design',
+            pageId: 'page-a'
+          },
+          client: { kind: 'codex-app', name: 'Codex', sessionId: 'thread-' + id },
+          expiresAt: Date.now() + 300000,
+          revision: index + 1
+        }
+      })
+    }
+    const feedback = {
+      id: '77bf50b5-d652-4b94-9970-a537b6a32e1f',
+      mode: 'queue' as const,
+      fileKey: 'file-a',
+      comment: 'First design',
+      items: [],
+      createdAt: 1
+    }
+    await expect(mcp.sendDesignFeedback(feedback)).rejects.toThrow('no longer available')
+    const sent = mcp.sendDesignFeedback(feedback, 'a')
+    expect(getPostedMessage('mcp.designAction')).toMatchObject({
+      action: { taskId: 'a', action: 'feedback' },
+      draftScope: { conversationId: 'thread-a' }
+    })
+    receive({
+      ...base,
+      type: 'mcp.designActionResult',
+      result: {
+        requestId: feedback.id,
+        taskId: 'a',
+        status: 'delivered',
+        message: 'Delivered'
+      }
+    })
+    await sent
+    mocks.window.postMessage.mockClear()
+    mcp.stopDesignTask('b')
+    expect(getPostedMessage('mcp.designAction')).toMatchObject({
+      action: { taskId: 'b', action: 'stop' }
+    })
+    expect(mcp.designReviews.value).toMatchObject([
+      { task: { taskId: 'a', status: 'active' }, result: { taskId: 'a' } },
+      { task: { taskId: 'b', status: 'cancelled' }, result: null }
+    ])
+  })
+
   beforeEach(() => {
     mocks.options.value.mcpOn = true
     mocks.runtimeMode.value = 'standard'
@@ -157,12 +230,45 @@ describe('composables/mcp', () => {
     Reflect.deleteProperty(mocks.window, 'sessionStorage')
     mocks.window.dispatchEvent.mockReset()
     mocks.window.postMessage.mockReset()
-    mocks.resetAssetCache.mockReset()
+    setAssetConnection(null)
     mocks.setAssetDownloader.mockReset()
-    mocks.setAssetServerUrl.mockReset()
     mocks.setAssetUploader.mockReset()
     vi.stubGlobal('window', mocks.window)
     vi.stubGlobal('location', { origin: ORIGIN })
+  })
+
+  it('reports a lost result when a completed write cannot be transferred', async () => {
+    Object.assign(mocks.window, {
+      figma: { fileKey: 'file-a', root: { name: 'Design' }, currentPage: { id: 'page-a' } },
+      INITIAL_OPTIONS: { editor_type: 'design' }
+    })
+    const mcp = useMcp()
+    const state = bridgeState(mcp.sessionId, 'connected', null)
+    if (state.type === 'mcp.state') state.payload.gatewayId = 'gateway-a'
+    receive(state)
+    mocks.runMcpTool.mockResolvedValueOnce({ rootNodeId: 'written', mutationCount: 1 })
+    mocks.window.postMessage.mockImplementation((message: PageToBridgeMessage) => {
+      if (message.type === 'mcp.toolResult' && 'payload' in message)
+        throw new DOMException('Cannot clone result', 'DataCloneError')
+    })
+    receive({
+      type: 'mcp.toolCall',
+      source: TEMPAD_MCP_BROWSER_SOURCE,
+      version: TEMPAD_MCP_BROWSER_PROTOCOL_VERSION,
+      callId: 'write',
+      route: { gatewayId: 'gateway-a', sessionId: mcp.sessionId, fileKey: 'file-a' },
+      payload: { name: 'apply_canvas', args: { mode: 'create' } }
+    })
+    await vi.waitFor(() =>
+      expect(mocks.window.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          callId: 'write',
+          error: expect.objectContaining({ code: TEMPAD_MCP_ERROR_CODES.EXTENSION_RESULT_LOST })
+        }),
+        ORIGIN
+      )
+    )
+    expect(mocks.runMcpTool).toHaveBeenCalledOnce()
   })
 
   it.each([false, true])(
@@ -226,10 +332,10 @@ describe('composables/mcp', () => {
   )
 
   it.each([
-    ['stop', 'Stop confirmation timed out.'],
+    ['stop', 'Stop acknowledgement timed out.'],
     ['done', 'Finishing the review timed out.'],
     ['feedback', 'Sending comments timed out.']
-  ] as const)('identifies the %s action when confirmation times out', async (action, message) => {
+  ] as const)('identifies the %s action when its reply times out', async (action, message) => {
     vi.useFakeTimers()
     try {
       Object.assign(mocks.window, {
@@ -287,6 +393,58 @@ describe('composables/mcp', () => {
   })
 
   it.each([
+    ['load', 'Loading comments', {}],
+    ['clear', 'Clearing comments', {}],
+    ['comment', 'Saving comments', { comment: 'Keep this' }],
+    [
+      'save',
+      'Saving comments',
+      {
+        item: {
+          nodeId: 'node-a',
+          nodeName: 'Node',
+          pageId: 'page-a',
+          text: 'Keep this',
+          createdAt: 1
+        }
+      }
+    ],
+    ['remove', 'Removing comments', { nodeId: 'node-a' }]
+  ] as const)(
+    'identifies draft operation %s when its request times out or disconnects',
+    async (operation, action, payload) => {
+      vi.useFakeTimers()
+      try {
+        Object.assign(mocks.window, {
+          figma: { fileKey: 'file-a', root: { name: 'Design' }, currentPage: { id: 'page-a' } },
+          INITIAL_OPTIONS: { editor_type: 'design' }
+        })
+        const mcp = useMcp()
+        const request = {
+          operation,
+          scope: {
+            taskId: 'task-a',
+            fileKey: 'file-a',
+            clientKind: 'codex-app',
+            conversationId: 'thread-a'
+          },
+          ...payload
+        } as FeedbackDraftRequest
+        const timeout = mcp.requestFeedbackDrafts(request).catch((error: unknown) => error)
+        await vi.advanceTimersByTimeAsync(8000)
+        expect(await timeout).toEqual(new Error(`${action} timed out.`))
+        const disconnected = mcp.requestFeedbackDrafts(request).catch((error: unknown) => error)
+        mocks.options.value.mcpOn = false
+        mocks.watchCallbacks.forEach((callback) => callback())
+        expect(await disconnected).toEqual(new Error(`Disconnected while ${action.toLowerCase()}.`))
+        expect(vi.getTimerCount()).toBe(0)
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+  )
+
+  it.each([
     { kind: 'feedback', failure: 'post' },
     { kind: 'drafts', failure: 'post' },
     { kind: 'feedback', failure: 'invalidated' },
@@ -303,21 +461,29 @@ describe('composables/mcp', () => {
         })
         const mcp = useMcp()
         receive(bridgeState(mcp.sessionId, 'connected', null))
-        mcp.designTask.value = {
-          taskId: 'task-a',
-          title: 'Design',
-          status: 'completed',
-          operation: null,
-          target: {
-            sessionId: mcp.sessionId,
-            fileKey: 'file-a',
-            fileName: 'Design',
-            pageId: 'page-a'
-          },
-          client: { kind: 'codex-app', name: 'Codex', sessionId: 'thread-a' },
-          expiresAt: Date.now() + 300000,
-          revision: 1
-        }
+        mcp.designReviews.value = [
+          {
+            anchor: null,
+            restored: false,
+            closing: false,
+            result: null,
+            task: {
+              taskId: 'task-a',
+              title: 'Design',
+              status: 'completed',
+              operation: null,
+              target: {
+                sessionId: mcp.sessionId,
+                fileKey: 'file-a',
+                fileName: 'Design',
+                pageId: 'page-a'
+              },
+              client: { kind: 'codex-app', name: 'Codex', sessionId: 'thread-a' },
+              expiresAt: Date.now() + 300000,
+              revision: 1
+            }
+          }
+        ]
         if (failure === 'post') {
           mocks.window.postMessage.mockImplementationOnce(() => {
             throw new DOMException('Cannot clone request', 'DataCloneError')
@@ -364,7 +530,7 @@ describe('composables/mcp', () => {
           status: 'delivered' as const,
           message: 'Sent'
         }
-        mcp.designActionResult.value = newer
+        mcp.designReviews.value[0]!.result = newer
         await vi.advanceTimersByTimeAsync(30000)
         expect(mcp.designActionResult.value).toEqual(newer)
       } finally {
@@ -472,7 +638,10 @@ describe('composables/mcp', () => {
     expect(mocks.runMcpTool).not.toHaveBeenCalled()
     expect(getPostedMessage('mcp.toolResult')).toMatchObject({
       callId: 'stale-write',
-      error: { code: TEMPAD_MCP_ERROR_CODES.DESIGN_TASK_INACTIVE }
+      error: {
+        code: TEMPAD_MCP_ERROR_CODES.CANVAS_APPLY_ABORTED,
+        message: expect.stringContaining('DESIGN_TASK_INACTIVE')
+      }
     })
     update({ ...task, taskId: 'task-b', revision: 4 })
     mcp.dismissDesignTask('task-a')
@@ -612,7 +781,10 @@ describe('composables/mcp', () => {
       })
       expect(mocks.runMcpTool).not.toHaveBeenCalled()
       expect(getPostedMessage('mcp.toolResult')).toMatchObject({
-        error: { code: TEMPAD_MCP_ERROR_CODES.DESIGN_TASK_INACTIVE }
+        error: {
+          code: TEMPAD_MCP_ERROR_CODES.CANVAS_APPLY_ABORTED,
+          message: expect.stringContaining('DESIGN_TASK_INACTIVE')
+        }
       })
     }
   )
@@ -841,11 +1013,15 @@ describe('composables/mcp', () => {
           args: { mode: 'create', markup: '<div />', ...(page ? { page } : {}) }
         }
       })
-      expect(mocks.runMcpTool).toHaveBeenCalledWith('apply_canvas', {
-        mode: 'create',
-        markup: '<div />',
-        page: { ...page, id: 'page-a' }
-      })
+      expect(mocks.runMcpTool).toHaveBeenCalledWith(
+        'apply_canvas',
+        {
+          mode: 'create',
+          markup: '<div />',
+          page: { ...page, id: 'page-a' }
+        },
+        expect.any(Function)
+      )
       mocks.options.value.mcpOn = false
       mocks.watchCallbacks.forEach((callback) => callback())
       expect(
@@ -876,6 +1052,10 @@ describe('composables/mcp', () => {
 
   it.each([
     'valid',
+    'SECTION',
+    'COMPONENT',
+    'COMPONENT_SET',
+    'INSTANCE',
     'legacy-completed',
     'removed',
     'missing',
@@ -886,7 +1066,9 @@ describe('composables/mcp', () => {
   ])('restores only a usable anchor for the recovered local task (%s)', async (scenario) => {
     const node = {
       id: 'frame-a',
-      type: 'FRAME',
+      type: ['SECTION', 'COMPONENT', 'COMPONENT_SET', 'INSTANCE'].includes(scenario)
+        ? scenario
+        : 'FRAME',
       removed: scenario === 'removed',
       parent: { id: 'page-a', type: 'PAGE' }
     }
@@ -948,7 +1130,9 @@ describe('composables/mcp', () => {
     publish({ ...task, revision: 2, target: { ...task.target, sessionId: mcp.sessionId } })
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(mcp.designAnchor.value).toBe(
-      ['valid', 'legacy-completed'].includes(scenario) ? node : null
+      ['valid', 'SECTION', 'COMPONENT', 'COMPONENT_SET', 'legacy-completed'].includes(scenario)
+        ? node
+        : null
     )
     expect(api.currentPage.id).toBe('page-a')
     expect(mocks.runMcpTool).not.toHaveBeenCalled()
@@ -1066,7 +1250,8 @@ describe('composables/mcp', () => {
     Object.assign(mocks.window, { figma: api, INITIAL_OPTIONS: { editor_type: 'design' } })
     vi.stubGlobal('figma', api)
     vi.stubGlobal('location', { origin: ORIGIN, pathname: '/design/file-a/Design' })
-    const mcp = useMcp()
+    const onApplied = vi.fn()
+    const mcp = useMcp(onApplied)
     const sessionId = mcp.sessionId
     const state = bridgeState(sessionId, 'connected', null)
     if (state.type === 'mcp.state') state.payload.gatewayId = 'gateway-a'
@@ -1116,6 +1301,11 @@ describe('composables/mcp', () => {
     }
     const result = { mutationCount: 1, rootNodeId: node.id, page: { id: page.id } }
     expect(mcp.designAnchor.value).toBeNull()
+    await apply(result, 'get_structure')
+    expect(onApplied).not.toHaveBeenCalled()
+    const activated = { mutationCount: 0, page: { id: page.id } }
+    await apply(activated, 'apply_canvas', 'activate')
+    expect(onApplied).toHaveBeenCalledWith(activated, false)
     await apply(async () => {
       reportCanvasPlacement(node as unknown as SceneNode)
       expect(mcp.designAnchor.value).toBe(node)
@@ -1126,11 +1316,13 @@ describe('composables/mcp', () => {
     node.removed = false
     await apply(result, 'apply_canvas', 'update')
     expect(mcp.designAnchor.value).toBeNull()
+    onApplied.mockImplementationOnce(() => {
+      throw new Error('Inspector detached')
+    })
     await apply(result)
     expect(mcp.designAnchor.value).toBe(node)
     await apply({ ...result, mutationCount: 0 })
     await apply(new Error('Rolled back'))
-    await apply(result, 'get_structure')
     await apply(result)
     await apply({ mutationCount: 1, page: { id: page.id } })
     expect(mcp.designAnchor.value).toBe(node)
@@ -1164,6 +1356,13 @@ describe('composables/mcp', () => {
       error: { code: 'DESIGN_TASK_INACTIVE' }
     })
     expect(mcp.designAnchor.value).toBe(node)
+    for (const type of ['SECTION', 'COMPONENT', 'COMPONENT_SET']) {
+      nextNode.type = type
+      expect(await anchor(nextNode.id)).toMatchObject({
+        payload: { nodeId: nextNode.id, pageId: page.id }
+      })
+    }
+    nextNode.type = 'FRAME'
     expect(await anchor(nextNode.id)).toMatchObject({
       payload: { nodeId: nextNode.id, pageId: page.id }
     })
@@ -1238,6 +1437,7 @@ describe('composables/mcp', () => {
   it('routes asset downloads through the active browser session', async () => {
     useMcp()
     const sessionId = getPostedMessage('mcp.enable').sessionId
+    receive(bridgeState(sessionId, 'connected', null, 'http://127.0.0.1:9000/fixture'))
     const download = mocks.setAssetDownloader.mock.calls[0]?.[0] as
       | ((hash: string) => Promise<{ base64: string; mimeType: string; size: number }>)
       | undefined
@@ -1290,6 +1490,7 @@ describe('composables/mcp', () => {
   it('routes asset uploads through the same request lifecycle', async () => {
     useMcp()
     const sessionId = getPostedMessage('mcp.enable').sessionId
+    receive(bridgeState(sessionId, 'connected', null, 'http://127.0.0.1:9000/fixture'))
     const upload = mocks.setAssetUploader.mock.calls[0]?.[0] as
       | ((request: {
           bytes: Uint8Array
@@ -1326,4 +1527,93 @@ describe('composables/mcp', () => {
 
     await expect(pending).resolves.toBeUndefined()
   })
+
+  it.each(['disconnect', 'disable', 'endpoint', 'gateway'] as const)(
+    'settles both asset requests immediately on %s and ignores late results',
+    async (change) => {
+      vi.useFakeTimers()
+      const { sessionId } = useMcp()
+      const url = 'http://127.0.0.1:9000/fixture'
+      const upload = mocks.setAssetUploader.mock.calls[0]![0] as (
+        request: AssetUploadRequest
+      ) => Promise<void>
+      const download = mocks.setAssetDownloader.mock.calls[0]![0] as AssetDownloader
+      const hash = 'a'.repeat(64)
+      await expect(download(hash)).rejects.toThrow('MCP is not connected.')
+      expect(vi.getTimerCount()).toBe(0)
+      expect(mocks.window.postMessage.mock.calls.flat()).not.toContainEqual(
+        expect.objectContaining({ type: 'mcp.downloadAsset' })
+      )
+      receive(bridgeState(sessionId, 'connected', null, url))
+      const pendingUpload = expect(
+        upload({ bytes: new Uint8Array([1]), hash, mimeType: 'image/png' })
+      ).rejects.toThrow(/asset connection changed/)
+      const pendingDownload = expect(download(hash)).rejects.toThrow(/asset connection changed/)
+      const uploadRequest = getPostedMessage('mcp.uploadAsset') as Extract<
+        PageToBridgeMessage,
+        { type: 'mcp.uploadAsset' }
+      >
+      const downloadRequest = getPostedMessage('mcp.downloadAsset') as Extract<
+        PageToBridgeMessage,
+        { type: 'mcp.downloadAsset' }
+      >
+
+      // A change in active tab or session count leaves the transport intact.
+      const same = bridgeState(sessionId, 'connected', null, url)
+      if (same.type !== 'mcp.state') throw new Error('Expected state')
+      receive({ ...same, payload: { ...same.payload, activeSessionId: null, sessionCount: 2 } })
+      expect(vi.getTimerCount()).toBe(2)
+
+      if (change === 'disable') {
+        mocks.options.value.mcpOn = false
+        mocks.watchCallbacks[0]!()
+      } else if (change === 'disconnect') {
+        receive(bridgeState(sessionId, 'connecting', 'Disconnected', url))
+        expect(isAssetConnected()).toBe(false)
+      } else if (change === 'endpoint') {
+        receive(bridgeState(sessionId, 'connected', null, `${url}-new`))
+      } else {
+        receive({ ...same, payload: { ...same.payload, gatewayId: 'new-gateway' } })
+      }
+      await Promise.all([pendingUpload, pendingDownload])
+      expect(vi.getTimerCount()).toBe(0)
+
+      if (change === 'disable') {
+        mocks.options.value.mcpOn = true
+        mocks.watchCallbacks[0]!()
+      }
+      receive(bridgeState(sessionId, 'connected', null, `${url}-new`))
+      mocks.window.postMessage.mockClear()
+      const current = download(hash)
+      const nextRequest = getPostedMessage('mcp.downloadAsset') as typeof downloadRequest
+      const payload = { base64: 'AQID', mimeType: 'image/png', size: 3 }
+      const { source, version } = downloadRequest
+      receive({
+        type: 'mcp.assetUploadResult',
+        requestId: uploadRequest.requestId,
+        source,
+        version,
+        sessionId
+      })
+      receive({
+        type: 'mcp.assetDownloadResult',
+        requestId: downloadRequest.requestId,
+        payload,
+        source,
+        version,
+        sessionId
+      })
+      expect(vi.getTimerCount()).toBe(1)
+      receive({
+        type: 'mcp.assetDownloadResult',
+        requestId: nextRequest.requestId,
+        payload,
+        source,
+        version,
+        sessionId
+      })
+      await expect(current).resolves.toEqual(payload)
+      expect(vi.getTimerCount()).toBe(0)
+    }
+  )
 })

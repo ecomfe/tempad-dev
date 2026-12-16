@@ -1,5 +1,6 @@
 import type { DesignTask, FeedbackDraftScope } from '@tempad-dev/shared'
 
+import { DesignTaskSchema } from '@tempad-dev/shared'
 import { describe, expect, it, vi } from 'vitest'
 
 import { DesignReviews } from '@/mcp/broker/design-reviews'
@@ -35,6 +36,46 @@ function storage() {
 }
 
 describe('saved design reviews', () => {
+  it('keeps sibling reviews and their independent Stop and Done receipts across a restart', async () => {
+    const data = storage()
+    const reviews = new DesignReviews(data)
+    const peer = { ...task, taskId: 'task-b', revision: 6, status: 'active' as const }
+    await reviews.save(task)
+    await reviews.save(peer, [task.taskId])
+    await reviews.close(task)
+    await reviews.restore({ ...peer, status: 'cancelled' })
+    const restarted = new DesignReviews(data)
+    await restarted.ready()
+    expect(restarted.get('file-a', task.taskId)).toMatchObject({
+      reviewClosed: true,
+      status: 'completed'
+    })
+    expect(restarted.get('file-a', peer.taskId)).toMatchObject({ status: 'cancelled' })
+    expect(restarted.get('file-b', peer.taskId)).toBeUndefined()
+  })
+  it('applies a replayed Stop to a matching Hub save already writing to storage', async () => {
+    const data = storage()
+    const reviews = new DesignReviews(data)
+    let finish!: () => void
+    const write = vi.spyOn(data, 'set').mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        })
+    )
+    const saving = reviews.save({ ...task, status: 'active' })
+    await vi.waitFor(() => expect(write).toHaveBeenCalledOnce())
+    const restoring = reviews.restore({ ...task, status: 'cancelled', reviewClosed: true })
+    expect(reviews.get('file-a')).toMatchObject({ status: 'cancelled' })
+    expect(reviews.get('file-a')?.reviewClosed).toBeUndefined()
+    finish()
+    expect(await saving).toMatchObject({ status: 'cancelled' })
+    await restoring
+    const restarted = new DesignReviews(data)
+    await restarted.ready()
+    expect(restarted.get('file-a')).toMatchObject({ status: 'cancelled' })
+  })
+
   it.each(['save', 'restore'] as const)(
     'keeps an offline Stop in memory after failed %s storage and does not acknowledge unpersisted Done',
     async (operation) => {
@@ -102,6 +143,102 @@ describe('saved design reviews', () => {
     expect(reviews.get('file-a')?.status).toBe('cancelled')
   })
 
+  it('projects additive stored fields without weakening wire validation or losing them on save', async () => {
+    const data = storage()
+    const saved = {
+      ...task,
+      status: 'cancelled',
+      futureTask: { value: 1 },
+      target: { ...task.target, futureTarget: true },
+      client: { ...task.client, futureClient: true },
+      capabilities: {
+        interrupt: false,
+        queue: false,
+        steer: false,
+        continue: false,
+        futureCapability: true
+      }
+    }
+    await data.set({ 'tempad.design-reviews.v1': [saved] })
+    const reviews = new DesignReviews(data)
+    await reviews.ready()
+    const projected = reviews.get('file-a')!
+    expect(projected).toMatchObject({ taskId: task.taskId, status: 'cancelled' })
+    expect(DesignTaskSchema.safeParse(saved).success).toBe(false)
+    expect(DesignTaskSchema.safeParse(projected).success).toBe(true)
+    expect(projected).not.toHaveProperty('futureTask')
+    expect(projected.target).not.toHaveProperty('futureTarget')
+    expect(projected.client).not.toHaveProperty('futureClient')
+    expect(projected.capabilities).not.toHaveProperty('futureCapability')
+    await reviews.save({ ...projected, status: 'active', revision: 6 })
+    expect((await data.get('tempad.design-reviews.v1'))['tempad.design-reviews.v1']).toEqual([
+      { ...saved, revision: 6 }
+    ])
+    const restarted = new DesignReviews(data)
+    await restarted.ready()
+    expect(restarted.get('file-a')).toMatchObject({ status: 'cancelled', revision: 6 })
+  })
+
+  it('preserves incompatible records and their order while saving another file or a new task', async () => {
+    const data = storage()
+    const future = { ...task, taskId: 'future-task', status: 'future-status' }
+    const invalid = { broken: true }
+    const unknownClient = { ...task, client: { ...task.client, kind: 'future-agent' } }
+    await data.set({ 'tempad.design-reviews.v1': [task, future, invalid, unknownClient] })
+    const reviews = new DesignReviews(data)
+    await reviews.ready()
+    const other = { ...task, taskId: 'other', target: { ...task.target, fileKey: 'other-file' } }
+    await reviews.save(other)
+    expect((await data.get('tempad.design-reviews.v1'))['tempad.design-reviews.v1']).toEqual([
+      task,
+      future,
+      invalid,
+      unknownClient,
+      other
+    ])
+    const fresh = { ...task, taskId: 'fresh-task' }
+    await reviews.save(fresh)
+    expect((await data.get('tempad.design-reviews.v1'))['tempad.design-reviews.v1']).toEqual([
+      future,
+      invalid,
+      unknownClient,
+      other,
+      fresh
+    ])
+    const restarted = new DesignReviews(data)
+    await restarted.ready()
+    expect(restarted.get('file-a')?.taskId).toBe('fresh-task')
+  })
+
+  it('flushes an unsaved Stop alongside another file without reviving cleared identity fields', async () => {
+    const data = storage()
+    const saved = { ...task, client: { ...task.client, futureClient: true }, futureTask: true }
+    await data.set({ 'tempad.design-reviews.v1': [saved] })
+    const reviews = new DesignReviews(data)
+    await reviews.ready()
+    const set = vi.spyOn(data, 'set').mockRejectedValueOnce(new Error('Storage unavailable'))
+    await expect(
+      reviews.save({ ...task, client: undefined, status: 'cancelled' })
+    ).rejects.toThrow()
+    const other = { ...task, taskId: 'other', target: { ...task.target, fileKey: 'other-file' } }
+    await reviews.save(other)
+    expect(set).toHaveBeenCalledTimes(2)
+    const restarted = new DesignReviews(data)
+    await restarted.ready()
+    expect(restarted.get('file-a')).toMatchObject({ status: 'cancelled' })
+    expect(restarted.get('file-a')?.client).toBeUndefined()
+    expect((await data.get('tempad.design-reviews.v1'))['tempad.design-reviews.v1']).toEqual([
+      {
+        ...task,
+        client: undefined,
+        status: 'cancelled',
+        reviewClosed: undefined,
+        futureTask: true
+      },
+      other
+    ])
+  })
+
   it('merges an offline Stop without replacing a newer review', async () => {
     const reviews = new DesignReviews(storage())
     await reviews.save(task)
@@ -110,6 +247,17 @@ describe('saved design reviews', () => {
     await reviews.save({ ...task, taskId: 'new-task' })
     await reviews.restore({ ...task, status: 'cancelled' })
     expect(reviews.get('file-a')?.taskId).toBe('new-task')
+  })
+
+  it('fences the latest task when two tabs report different saved Stops together', async () => {
+    const reviews = new DesignReviews(storage())
+    await reviews.save(task)
+    const stale = reviews.restore({ ...task, taskId: 'older-task', status: 'cancelled' })
+    const latest = reviews.restore({ ...task, status: 'cancelled' })
+    expect(reviews.get('file-a')).toMatchObject({ taskId: task.taskId, status: 'cancelled' })
+    expect(reviews.get('file-a', 'older-task')?.status).toBe('cancelled')
+    await Promise.all([stale, latest])
+    expect(reviews.get('file-a')).toMatchObject({ taskId: task.taskId, status: 'cancelled' })
   })
   it('keeps queued Done behind a failing save and continues after the failure', async () => {
     const data = storage()

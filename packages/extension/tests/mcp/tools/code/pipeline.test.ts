@@ -1,3 +1,9 @@
+import {
+  GetStructureParametersSchema,
+  MCP_NODE_READ_BUDGET_BYTES,
+  buildGetStructureToolResult,
+  measureToolResultBudgetBytes
+} from '@tempad-dev/shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { CANVAS_COUNTER_AXIS_SYNC_NAME, CANVAS_KEY_NAMESPACE } from '@/mcp/tools/canvas/identity'
@@ -13,6 +19,7 @@ import {
   resolveStyleMap
 } from '@/mcp/tools/code/tokens/resolve'
 import { buildVisibleTree } from '@/mcp/tools/code/tree'
+import { handleGetStructure } from '@/mcp/tools/structure'
 import { serializeVariableValue } from '@/mcp/tools/token/value'
 import { stringifyComponent } from '@/utils/component'
 
@@ -57,6 +64,156 @@ function node(
 afterEach(() => vi.unstubAllGlobals())
 
 describe('get_code bounded tree recovery', () => {
+  it.each([
+    [0, 0],
+    [220, 0],
+    [800, 0],
+    [220, 239],
+    [800, 239],
+    [120, 0, 7]
+  ])(
+    'enumerates a wide frame with exact node IDs after compaction (padding %i from child %i)',
+    (padding, start, stripe = 0) => {
+      const leaves = Array.from({ length: 2000 }, (_, i) => {
+        const short = i < start || (stripe > 0 && Math.floor(i / stripe) % 2 === 0)
+        const child = node(`leaf-${i}-${'a'.repeat(short ? 0 : padding)}`, 'RECTANGLE', 0, i)
+        if (stripe) child.name = '卡片组件数字和价格'.repeat(6)
+        return child
+      })
+      const hidden = Object.assign(node('hidden', 'RECTANGLE', 0, 0), { visible: false })
+      const children = [...leaves]
+      children.splice(239, 0, hidden)
+      const parent = node('parent', 'FRAME', 0, 0, children)
+      const byId = new Map([[parent.id, parent]])
+      for (const child of children) {
+        Object.assign(child, { parent })
+        byId.set(child.id, child)
+      }
+      let result = handleGetStructure([parent], 1, true)
+      const ids = result.roots[0]!.children!.map((child) => child.id)
+      for (let page = 0; ; page++) {
+        expect(page).toBeLessThan(100)
+        expect(
+          measureToolResultBudgetBytes(buildGetStructureToolResult(result))
+        ).toBeLessThanOrEqual(MCP_NODE_READ_BUDGET_BYTES)
+        expect(result.remainingNodeIds).toBeUndefined()
+        if (!result.nextChildPage) break
+        // Long multibyte labels used to alternate packed pages with almost empty ones.
+        if (stripe && page > 0) expect(result.roots.length - 1).toBeGreaterThan(100)
+        const { nodeIds, options } = GetStructureParametersSchema.parse(result.nextChildPage)
+        expect(options).toEqual({ depth: 0, native: true })
+        expect(nodeIds![0]).toBe(parent.id)
+        expect(nodeIds!.length).toBeLessThanOrEqual(240)
+        result = handleGetStructure(
+          nodeIds!.map((id) => byId.get(id)!),
+          options!.depth,
+          options!.native
+        )
+        ids.push(...result.roots.slice(1).map((child) => child.id))
+      }
+      expect(ids.length).toBe(2000)
+      expect(ids).toEqual(leaves.map((child) => child.id))
+    }
+  )
+
+  it('bounds a continuation by the next native properties and skips hidden siblings', () => {
+    const children = Array.from({ length: 250 }, (_, i) => node(String(i), 'FRAME', 0, i))
+    const parent = node('parent', 'FRAME', 0, 0, children)
+    for (const child of children) Object.assign(child, { parent })
+    const guides = Array.from({ length: 1100 }, (_, offset) => ({ axis: 'X', offset }))
+    Object.assign(children[239]!, { guides })
+    Object.assign(children[240]!, { visible: false })
+    Object.assign(children[241]!, { guides })
+    const first = handleGetStructure([parent], 1, true)
+    expect(first.nextChildPage?.nodeIds).toEqual(['parent', '239'])
+    const second = handleGetStructure([parent, children[239]!], 0, true)
+    expect(second.remainingNodeIds).toBeUndefined()
+    expect(second.roots[1]?.native?.guides).toEqual(guides)
+    expect(second.nextChildPage?.nodeIds[1]).toBe('241')
+  })
+
+  it('does not offer unrelated siblings for a disjoint exact-root read', () => {
+    const children = Array.from({ length: 5 }, (_, i) => node(String(i), 'RECTANGLE', 0, i))
+    const parent = node('parent', 'FRAME', 0, 0, children)
+    for (const child of children) Object.assign(child, { parent })
+    const selection = [parent, children[3]!, children[0]!]
+    const result = handleGetStructure(selection, 0)
+    expect(result.roots.map((root) => root.id)).toEqual(selection.map((root) => root.id))
+    expect(result.nextChildPage).toBeUndefined()
+  })
+
+  it('keeps the full tree when oversized whitespace has no styled runs and renders empty', async () => {
+    vi.stubGlobal('__DEV__', false)
+    vi.stubGlobal('figma', {
+      mixed: Symbol('mixed'),
+      variables: { getVariableById: () => null, getVariableCollectionById: () => null },
+      getStyleById: () => null
+    })
+    const blank = node('blank', 'TEXT', 0, 0)
+    Object.assign(blank, { characters: ' '.repeat(70_000), getStyledTextSegments: () => [] })
+    const result = await handleGetCode([node('root', 'FRAME', 0, 0, [blank])])
+    expect(result.code).toContain('<span')
+    expect(result.code).not.toContain('omitted direct children')
+    expect(blank.getCSSAsync).toHaveBeenCalledOnce()
+  })
+
+  it('returns a shell at the 2,000-node depth boundary without reading descendant CSS or modes', async () => {
+    vi.stubGlobal('__DEV__', false)
+    vi.stubGlobal('figma', {
+      mixed: Symbol('mixed'),
+      variables: { getVariableById: () => null, getVariableCollectionById: () => null },
+      getStyleById: () => null
+    })
+    const css = vi.fn(async () => ({}))
+    const modes = vi.fn(() => ({}))
+    let children: SceneNode[] = []
+    for (let i = 1999; i > 0; i--) {
+      const child = node(String(i), 'FRAME', 0, 0, children)
+      child.getCSSAsync = css
+      Object.defineProperty(child, 'explicitVariableModes', { get: modes })
+      children = [child]
+    }
+    const root = node('root', 'FRAME', 0, 0, children)
+    const result = await handleGetCode([root])
+    expect(result.code).toContain('omitted direct children: 1')
+    expect(result.warnings?.map((warning) => warning.type)).toEqual(['shell'])
+    expect(root.getCSSAsync).toHaveBeenCalledOnce()
+    expect(css).not.toHaveBeenCalled()
+    expect(modes).not.toHaveBeenCalled()
+  })
+
+  it('retains a nested component hint instead of absorbing the instance into ancestor SVG', async () => {
+    vi.stubGlobal('__DEV__', false)
+    vi.stubGlobal('figma', {
+      mixed: Symbol('mixed'),
+      variables: { getVariableById: () => null, getVariableCollectionById: () => null },
+      getStyleById: () => null
+    })
+    const glyph = node('glyph', 'VECTOR', 0, 0)
+    const instance = node('status-icon', 'INSTANCE', 0, 0, [glyph])
+    Object.assign(instance, { componentProperties: {} })
+    const shell = node('shell', 'FRAME', 0, 0, [instance])
+    const root = node('root', 'GROUP', 0, 0, [shell])
+    for (const current of [root, shell, instance, glyph]) {
+      Object.assign(current, {
+        exportAsync: vi.fn(async () => {
+          throw new Error('Native export unavailable')
+        })
+      })
+      if ('children' in current) {
+        for (const child of current.children) Object.assign(child, { parent: current })
+      }
+    }
+
+    const result = await handleGetCode([root])
+
+    expect(result.code).toContain('data-hint-design-component="StatusIcon"')
+    expect(result.code).toContain('<svg')
+    expect(glyph.exportAsync).toHaveBeenCalledOnce()
+    expect(root.exportAsync).not.toHaveBeenCalled()
+    expect(shell.exportAsync).not.toHaveBeenCalled()
+  })
+
   it.each(['layered', 'wide'] as const)(
     'returns bounded root context for a %s tree',
     async (shape) => {
@@ -251,6 +408,88 @@ describe('get_code with native opacity bindings', () => {
 })
 
 describe('real collect to render pipeline', () => {
+  it('serializes hug dimensions as intrinsic Tailwind sizes through the public code handler', async () => {
+    vi.stubGlobal('__DEV__', false)
+    vi.stubGlobal('figma', {
+      mixed: Symbol('mixed'),
+      variables: { getVariableById: () => null, getVariableCollectionById: () => null },
+      getStyleById: () => null
+    })
+    const child = node('child', 'FRAME', 0, 0)
+    const root = node('root', 'FRAME', 0, 0, [child], {
+      display: 'flex',
+      width: '120px',
+      height: '60px',
+      padding: '10px'
+    })
+    Object.assign(root, {
+      width: 120,
+      height: 60,
+      absoluteBoundingBox: { x: 0, y: 0, width: 120, height: 60 },
+      absoluteRenderBounds: { x: 0, y: 0, width: 120, height: 60 },
+      layoutMode: 'HORIZONTAL',
+      layoutSizingHorizontal: 'HUG',
+      layoutSizingVertical: 'HUG'
+    })
+    Object.assign(child, { parent: root })
+
+    const result = await handleGetCode([root])
+
+    expect(result.code).toContain('w-max')
+    expect(result.code).toContain('h-max')
+    expect(result.code).not.toContain('w-[120px]')
+    expect(result.code).not.toContain('h-[60px]')
+  })
+
+  it('preserves cross-gap tokens and absolute offsets while exporting overlapping flow items', async () => {
+    vi.stubGlobal('figma', {
+      mixed: Symbol('mixed'),
+      variables: { getVariableById: () => null },
+      getStyleById: () => null
+    })
+    const children = ['a', 'b', 'absolute'].map((id) => node(id, 'FRAME', 5, 7))
+    const root = node('root', 'FRAME', 0, 0, children, {
+      display: 'flex',
+      'row-gap': 'var(--cross-gap)',
+      'column-gap': '-10px'
+    })
+    Object.assign(root, { layoutMode: 'HORIZONTAL' })
+    for (const child of children) {
+      Object.assign(child, {
+        parent: root,
+        layoutPositioning: child.id === 'absolute' ? 'ABSOLUTE' : 'AUTO'
+      })
+    }
+    const config = { cssUnit: 'px', scale: 1, rootFontSize: 16 } as const
+    const tree = buildVisibleTree([root])
+    const cache = createGetCodeCacheContext()
+    const collected = await collectNodeData(tree, config, new Map(), cache)
+    sanitizeStyles(tree, collected.styles, new Set(), cache)
+
+    expect(collected.styles.get('root')).toMatchObject({
+      'row-gap': 'var(--cross-gap)',
+      'column-gap': '0px',
+      'padding-left': '10px'
+    })
+    expect(collected.styles.get('absolute')).toMatchObject({
+      position: 'absolute',
+      left: '5px',
+      top: '7px'
+    })
+    expect(collected.styles.get('absolute')).not.toHaveProperty('margin-left')
+    for (const id of ['a', 'b']) expect(collected.styles.get(id)?.['margin-left']).toBe('-10px')
+    const rendered = await renderTree(root.id, tree, {
+      ...collected,
+      nodes: new Map([...tree.nodes].map(([id, snapshot]) => [id, snapshot.node])),
+      layout: new Map(),
+      svgs: new Map(),
+      config,
+      preferredLang: 'jsx'
+    })
+    if (!rendered || typeof rendered === 'string') throw new Error('Expected component tree')
+    expect(stringifyComponent(rendered, { lang: 'jsx' })).toContain('--cross-gap')
+  })
+
   it.each([false, true])(
     'preserves interleaved native stacking with reverse=%s',
     async (reverse) => {
@@ -403,9 +642,9 @@ describe('real collect to render pipeline', () => {
       const rendered = await renderTree('root', tree, ctx)
       if (!rendered || typeof rendered === 'string') throw new Error('Expected component tree')
       const processed = await processTokens({
-        code: stringifyComponent(rendered, { lang: 'jsx' }),
+        component: rendered,
+        serialize: (component) => stringifyComponent(component, 'jsx'),
         variableIds: new Set(['o']),
-        usedCandidateIds: new Set(),
         variableCache: cache,
         styles: collected.styles,
         textSegments: collected.textSegments,
@@ -562,9 +801,9 @@ describe('real collect to render pipeline', () => {
       if (!rendered || typeof rendered === 'string') throw new Error('Expected component tree')
       const code = stringifyComponent(rendered, { lang: 'jsx' })
       const processed = await processTokens({
-        code,
+        component: rendered,
+        serialize: (component) => stringifyComponent(component, 'jsx'),
         variableIds: new Set(['bound']),
-        usedCandidateIds: new Set(),
         variableCache: cache,
         styles: collected.styles,
         textSegments: collected.textSegments,
@@ -649,11 +888,11 @@ describe('real collect to render pipeline', () => {
       const code = stringifyComponent(rendered, { lang: 'jsx' })
       if (resolveTokens) {
         expect(code).toContain('opacity-[0.5]')
-        expect(code).toContain(`gap-[${value}]`)
+        expect(code).toContain(`[gap:${value}]`)
         expect(code).not.toContain('var(--shared)')
       } else {
         expect(code).toContain(`opacity-[calc(var(--shared)_/_${denominator})]`)
-        expect(code).toContain('gap-')
+        expect(code).toContain('[gap:var(--shared)]')
         expect(code).toContain('var(--shared)')
       }
       expect(Number.parseFloat(value) / Number.parseFloat(denominator)).toBe(0.5)

@@ -8,6 +8,7 @@ import ArrowUp from '@/components/icons/ArrowUp.vue'
 import Check from '@/components/icons/Check.vue'
 import Comment from '@/components/icons/Comment.vue'
 import Spinner from '@/components/icons/Spinner.vue'
+import TemPadMark from '@/components/icons/TemPadMark.vue'
 import Times from '@/components/icons/Times.vue'
 import { useFeedbackCanvas } from '@/composables/feedback-canvas'
 import {
@@ -20,7 +21,11 @@ import { FEEDBACK_DRAFT_CONFLICT_MESSAGE } from '@/mcp/design-feedback'
 import { readFigmaSession } from '@/mcp/figma-session'
 import { getContainingPage } from '@/mcp/local-resources'
 
-const props = defineProps<FeedbackStateOptions>()
+const props = defineProps<
+  FeedbackStateOptions & {
+    reviewAnchors: ReadonlyMap<string, string | null>
+  }
+>()
 const { show: showError } = useToast()
 const emit = defineEmits<{
   dismissBlocked: [blocked: boolean]
@@ -119,8 +124,15 @@ useEventListener(
 useEventListener(window, 'blur', () => {
   submitModifierPressed.value = false
 })
-const batchMode = computed(() =>
-  submitModifierPressed.value && hasContent.value ? 'steer' : 'queue'
+function batchMode(modified: boolean) {
+  if (!modified) return 'queue'
+  return props.task.capabilities?.steer ? 'steer' : null
+}
+
+const batchAction = computed(() =>
+  hasContent.value && batchMode(submitModifierPressed.value) === 'steer'
+    ? 'Steer now'
+    : 'Queue comments'
 )
 const editorAction = computed(() =>
   submitModifierPressed.value && hasEditorContent.value ? 'Save & Queue' : 'Save comment'
@@ -160,8 +172,9 @@ function submitEditor(event?: KeyboardEvent | MouseEvent): Promise<void> {
   return saveEditor(!!(event?.metaKey || event?.ctrlKey))
 }
 
-function submitBatch(event: KeyboardEvent | MouseEvent): Promise<void> {
-  return sendBatch(event.metaKey || event.ctrlKey ? 'steer' : 'queue')
+function submitBatch(event: KeyboardEvent | MouseEvent) {
+  const mode = batchMode(event.metaKey || event.ctrlKey)
+  if (mode) return sendBatch(mode)
 }
 
 function submitOnEnter(event: KeyboardEvent, submit: (event: KeyboardEvent) => unknown): void {
@@ -177,6 +190,8 @@ onClickOutside(editorElement, dismissEditor, {
 const canvas = useFeedbackCanvas(
   () => ({
     enabled: commentsEnabled.value,
+    taskId: props.task.taskId,
+    reviewAnchors: props.reviewAnchors,
     fileKey: scope.value?.fileKey,
     canDraft: canDraft.value,
     canAdd: canDraft.value && ready.value && !busy.value,
@@ -193,7 +208,7 @@ const canvas = useFeedbackCanvas(
   },
   () => void hydrateNodes()
 )
-const { projection, hoveredMarker, editorMultiline, commentMultiline } = canvas
+const { projection, editorMultiline, commentMultiline } = canvas
 
 watch(dismissBlocked, (blocked) => emit('dismissBlocked', blocked), { immediate: true })
 bindCanvas(canvas)
@@ -236,8 +251,6 @@ bindCanvas(canvas)
         v-show="!marker.occluded && editor?.nodeId !== marker.nodeId"
         class="tp-feedback-marker-position"
         :style="{ transform: `translate(${marker.x}px, ${marker.y}px)` }"
-        @mouseenter="hoveredMarker = marker.nodeId"
-        @mouseleave="hoveredMarker === marker.nodeId && (hoveredMarker = null)"
       >
         <button
           type="button"
@@ -246,7 +259,7 @@ bindCanvas(canvas)
             'tp-feedback-marker-sent': fadingNodes.has(marker.nodeId),
             'tp-feedback-marker-draft': marker.number !== null,
             'tp-feedback-marker-add': marker.number === null,
-            'tp-feedback-marker-revealed': marker.revealed
+            'tp-feedback-marker-light': marker.lightIcon
           }"
           :disabled="busy || marker.occluded"
           :aria-label="
@@ -258,7 +271,7 @@ bindCanvas(canvas)
           data-tooltip-type="text"
           @click.stop="openEditor(marker)"
         >
-          <Comment v-if="marker.number === null" aria-hidden="true" /><span v-else>{{
+          <TemPadMark v-if="marker.number === null" aria-hidden="true" /><span v-else>{{
             marker.number
           }}</span>
         </button>
@@ -331,14 +344,14 @@ bindCanvas(canvas)
             />
             <IconButton
               class="tp-feedback-submit tp-feedback-send"
-              :title="batchMode === 'steer' ? 'Steer now' : 'Queue comments'"
+              :title="batchAction"
               :aria-busy="!!submitting || deliveryPending || loading"
               :disabled="!hasContent || !!queuedFeedbackId"
               @click="submitBatch"
               ><ArrowUp
             /></IconButton>
           </div>
-          <Button v-if="commentError" :disabled="!commentText.trim()" @click="saveComment">
+          <Button v-if="commentError" :disabled="busy" @click="saveComment">
             Retry saving comment
           </Button>
           <Button
@@ -609,7 +622,6 @@ bindCanvas(canvas)
   border-radius: 8px;
   corner-shape: squircle;
   background: var(--color-bg, light-dark(#fff, #2c2c2c));
-  color: var(--color-icon-brand, #0d99ff);
   box-shadow: none;
   font: 500 11px/1 var(--font-family-ui, Inter, sans-serif);
   cursor: default;
@@ -619,8 +631,8 @@ bindCanvas(canvas)
     opacity 220ms ease-in;
 }
 .tp-feedback-marker svg {
-  width: 12px;
-  height: 12px;
+  width: 14px;
+  height: 14px;
 }
 .tp-feedback-marker-draft {
   background: var(--color-bg-brand, #0d99ff);
@@ -629,21 +641,14 @@ bindCanvas(canvas)
 }
 .tp-feedback-marker-add {
   background: transparent;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 120ms ease-out;
+  color: #007be5;
 }
-.tp-feedback-marker-add svg {
-  stroke-width: 1.6;
-}
-.tp-feedback-marker-add.tp-feedback-marker-revealed,
-.tp-feedback-marker-add:focus-visible {
-  opacity: 1;
-  pointer-events: auto;
+.tp-feedback-marker-light {
+  color: #80caff;
 }
 .tp-feedback-marker-add:hover,
 .tp-feedback-marker-add:focus-visible {
-  --comment-inner-stroke: var(--color-icon-onbrand, #fff);
+  color: var(--color-icon-onbrand, #fff);
   background: var(--color-bg-brand, #0d99ff);
 }
 .tp-feedback-editor-warned {
@@ -668,12 +673,6 @@ bindCanvas(canvas)
     transform: translateX(2px) rotate(0.5deg);
   }
 }
-@media (hover: none) {
-  .tp-feedback-marker-add {
-    opacity: 1;
-    pointer-events: auto;
-  }
-}
 .tp-feedback-marker-sent {
   transform: scale(0.4);
   opacity: 0;
@@ -688,6 +687,8 @@ bindCanvas(canvas)
   }
   .tp-feedback-editor-warned {
     animation: none;
+    outline: 2px solid var(--color-border-warning, #9c6b00);
+    outline-offset: -2px;
   }
   .tp-feedback-marker {
     transition: none;

@@ -2,7 +2,7 @@
 import { useDraggable, useEventListener, useWindowSize, watchDebounced } from '@vueuse/core'
 
 import { useScrollbar, VERTICAL_SCROLLBAR_OPTIONS } from '@/composables'
-import { ui } from '@/ui/figma'
+import { clampPanelWidth, ui } from '@/ui/figma'
 import { options } from '@/ui/state'
 
 const panel = useTemplateRef('panel')
@@ -31,10 +31,6 @@ let resizeState: {
   target: HTMLElement
   pointerId: number
 } | null = null
-
-function clampWidth(value: number): number {
-  return Math.max(ui.tempadPanelWidth, Math.min(ui.tempadPanelMaxWidth, value))
-}
 
 function startResize(e: PointerEvent, direction: 'left' | 'right') {
   e.preventDefault()
@@ -66,8 +62,8 @@ function onPointerMove(e: PointerEvent) {
   const deltaX = e.clientX - resizeState.startX
   const newWidth =
     resizeState.direction === 'right'
-      ? clampWidth(resizeState.startWidth + deltaX)
-      : clampWidth(resizeState.startWidth - deltaX)
+      ? clampPanelWidth(resizeState.startWidth + deltaX)
+      : clampPanelWidth(resizeState.startWidth - deltaX)
 
   if (resizeState.direction === 'left') {
     const positionDelta = panelWidth.value - newWidth
@@ -80,13 +76,13 @@ function onPointerMove(e: PointerEvent) {
 function endResize(e: PointerEvent) {
   if (!resizeState || e.pointerId !== resizeState.pointerId) return
 
-  resizeState.target.releasePointerCapture(resizeState.pointerId)
+  const { target, pointerId } = resizeState
+  resizeState = null
+  if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId)
 
   if (position) {
     options.value.panelPosition.width = panelWidth.value
   }
-
-  resizeState = null
 }
 
 function resetWidth(direction: 'left' | 'right') {
@@ -189,11 +185,13 @@ const rightHandleCursor = computed(() => getResizeCursor('right'))
     <div
       class="tp-panel-resize-handle tp-panel-resize-handle-left"
       @pointerdown="startResize($event, 'left')"
+      @lostpointercapture="endResize"
       @dblclick="resetWidth('left')"
     />
     <div
       class="tp-panel-resize-handle tp-panel-resize-handle-right"
       @pointerdown="startResize($event, 'right')"
+      @lostpointercapture="endResize"
       @dblclick="resetWidth('right')"
     />
     <div class="tp-panel-wrapper">

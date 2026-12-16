@@ -6,12 +6,10 @@ import type { ToolResultMap } from '../../src/mcp/tools'
 import { TEMPAD_MCP_BRIDGE_PROTOCOL_VERSION } from '../../src/mcp/constants'
 import {
   buildApplyCanvasToolResult,
-  buildGetAssetsToolResult,
   buildGetCodeToolResult,
   buildGetDesignSystemToolResult,
   buildGetScreenshotToolResult,
   buildGetStructureToolResult,
-  buildGetTokenDefsToolResult,
   buildUploadAssetToolResult,
   measureCallToolResultBytes,
   utf8Bytes
@@ -83,23 +81,10 @@ describe('mcp/responses helpers', () => {
     expect(result.isError).toBeUndefined()
   })
 
-  it('reports missing assets separately from successfully uploaded images', () => {
-    const empty = buildGetAssetsToolResult({ assets: [], missing: [ASSET_HASH] })
-    expect(empty.content?.[0]?.text).toContain('No assets were resolved')
-    expect(empty.content?.[0]?.text).toContain(`Missing: ${ASSET_HASH}`)
-    const asset = {
-      hash: ASSET_HASH,
-      url: 'http://127.0.0.1/asset',
-      mimeType: 'image/png',
-      size: 10
-    }
-    expect(buildGetAssetsToolResult({ assets: [asset], missing: [] }).content?.[0]?.text).toContain(
-      'Resolved 1 asset'
-    )
+  it('reports uploaded images and empty token definitions', () => {
     const uploaded = { assetHash: ASSET_HASH, mimeType: 'image/png' as const, size: 10 }
     expect(buildUploadAssetToolResult(uploaded).structuredContent).toEqual(uploaded)
     expect(buildUploadAssetToolResult(uploaded).content?.[0]?.text).toContain('10 B')
-    expect(buildGetTokenDefsToolResult({}).content?.[0]?.text).toContain('No token definitions')
   })
 
   it('measures CallToolResult bytes beyond the bare text payload', () => {
@@ -166,6 +151,11 @@ describe('mcp/responses helpers', () => {
     expect(truncated.content?.[0]?.text).toContain('partial')
     expect(truncated.content?.[0]?.text).not.toContain('full outline')
 
+    const nextChildPage = { nodeIds: ['parent', 'next'], options: { depth: 0 as const } }
+    const wide = buildGetStructureToolResult({ roots: [], nextChildPage, truncated: true })
+    expect(wide.content?.[0]?.text).toContain('nextChildPage')
+    expect(wide.structuredContent).toMatchObject({ nextChildPage })
+
     const emptyPage = buildGetStructureToolResult({
       roots: [],
       page: {
@@ -179,14 +169,6 @@ describe('mcp/responses helpers', () => {
       }
     })
     expect(emptyPage.content?.[0]?.text).toContain('with 0 children')
-
-    const tokens = buildGetTokenDefsToolResult({
-      '--color-primary': {
-        kind: 'color',
-        value: '#fff'
-      }
-    })
-    expect(tokens.content?.[0]?.text).toContain('Resolved 1 token definition')
   })
 
   it('distinguishes failed structure roots from roots deferred by the safety cap', () => {

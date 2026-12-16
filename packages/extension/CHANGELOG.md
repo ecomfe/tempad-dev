@@ -1,35 +1,146 @@
 # Changelog
 
-## Unreleased
+## 1.2.0
 
-- Improved CSS exports for layered fills, stacking and blending, mixed fonts, variable opacity,
-  and SVG sizing and placement.
-- Fixed canvas updates involving components, grids, fonts, and variable modes. Invalid resource
-  changes are rejected earlier, with clearer errors when failed edits cannot be fully restored.
-- Improved responsiveness when reading large designs and exporting screenshots.
-- Fixed blank images with the extension enabled and improved Figma script loading and recovery.
-- Kept the selected Figma file active across reconnects and extension background restarts.
+**For agent integration, upgrade to MCP 2.2.0 or later and reload Figma.** The Code Inspector
+and output plugins still work without MCP.
+
+### Design tasks and comments
+
+- Work on separate top-level regions in the same Figma tab from different conversations.
+  Each task has its own status bar, drafts, Stop and Done controls. Page-wide changes and
+  edits to shared resources still require exclusive access.
+- Add a layer comment from the TemPad icon above the selection when exactly one review
+  contains it. The editor stays in place when the selection clears.
+- Keep the latest comment when an autosave or delivery confirmation arrives late, even
+  when you clear the text or change it back to the original wording.
+- Show Steer only when available and clarify when Stop can halt design edits but the
+  desktop reply may continue.
+
+### Inspection and code output
+
+- Refresh code and developer links after edits to the selected layer. Switching to
+  multiple layers immediately clears the previous layer’s code, links and component details.
+- Keep code copyable if syntax highlighting fails, align line numbers with the text
+  and ignore invalid saved display preferences.
+- Preserve variable bindings across same-name colors, gradients and SVGs. Improve
+  Tailwind output, text truncation, flex sizing and clipping around rounded corners.
+- Updating a plugin preserves the active plugin and any text in the install field.
+  Other plugins remain usable if one saved entry is unreadable.
+- Detect a disconnected or replaced plugin sandbox immediately so the next request
+  can start a new connection.
+- Read wide frames in order without skipping layers between pages. Improve SVG and
+  screenshot export reliability when the Figma tab is in the background.
+
+## 1.1.3
+
+- Update the Code Inspector when switching layers even if Figma does not deliver a selection
+  event.
+- Remove the Refresh links button. Developer resource links load automatically when selecting
+  a layer.
+
+## 1.1.2
+
+- Budget paginated reads and canvas receipts for both existing connections and the JSON text returned by MCP 2.1.
+
+## 1.1.1
+
+- Place task controls on an existing Section, Component or ComponentSet. Automatic binding
+  still uses the first new top-level Frame.
+
+- Honor a restored Stop on the first session update and block writes from other tabs on
+  the same Figma file, including while browser storage is unavailable.
+- Keep design-system references and catalog pages scoped to the Figma file that issued them.
+- Apply the same Figma bootstrap rewrites to dynamically inserted scripts, and preserve
+  script execution order and native loading when a rewrite cannot be applied.
+- Emit grid spans only for grid children in exported code.
+- Preserve zero lengths and full-grid spans across canvas markup and code export. Reuse
+  parsed class lists and read native layout and paint properties on demand.
+- Skip descendants of plugin-replaced instances in code export and credit a plugin when
+  its replacement or variable naming affects the exported result.
+- Format built-in selection output without starting a plugin worker, load syntax highlighting
+  with the code view, and reduce idle Hub discovery and hover sampling.
+- Use an asset key for private images. Direct image URLs accept public HTTP(S) destinations
+  without embedded credentials.
+
+## 1.1.0
+
+- Added Figma's beta 3D transforms, transform origins, perspective, and Preserve 3D to
+  independent CSS/JavaScript code generation, code-output plugins, and MCP code export.
+- Added native 3D authoring and readback through MCP, including disabled settings, explicit
+  clearing, rollback, and repeated updates without unnecessary mutations.
+- Kept native 3D readback sparse by omitting default fields and empty blocks while retaining
+  configured disabled settings. Explicit clears still use full native verification.
+- Preserved 3D scene structure and stacking during export, with bounded warnings for native
+  vector snapshots and freeform transforms that cannot be represented as editable CSS.
+- Kept disabled 3D effects out of generated code while retaining independent 2D transforms.
+- Require Chrome 119 or later for the updated availability polling dependency.
+
+## 1.0.0
+
+### Code export
+
+- Fixed layered image backgrounds with variable colors, gradient opacity and stop positions,
+  Crop positioning, Tile sizing, and background repeat utilities.
+- Fixed cropped or misplaced SVGs and rotated vectors, stretched content-sized frames, and
+  absolute children positioned outside their parent. Preserved stacking, blending, and CSS
+  properties without a dedicated Tailwind utility.
+- Preserved literal JSX/Vue text, HTML/SVG attributes, token names, URLs, and font names during
+  escaping, unit conversion, and token processing.
+- Fixed mixed-font output, paragraph spacing and indentation, nested lists, soft line breaks,
+  and trailing empty or whitespace-only paragraphs.
+- Fixed token resolution for different layers and variable modes, including near-opaque colors.
+  Added compatibility warnings for token-based font weight and opacity.
+
+### Canvas editing
+
+- Fixed partial text updates clearing neighboring variable bindings or skipping unbound paragraphs.
+  Corrected interactions between native text styles, line breaks, and explicit binding removal.
+- Fixed component and Slot updates, grid settings, variable modes, SVG imports, and independent
+  Noise/Texture dimensions. Preserved valid resource and node keys during validation.
+- Rejected invalid resources and ownership conflicts before editing. Detected silently ignored
+  writes and reported incomplete rollback or unsupported text bindings instead of claiming success.
+- Preserved supplied text when decoding entities; unsupported entity names now produce warnings.
+
+### Tasks and interface
+
 - Stop now cancels immediately and discards unsent comments, including during disconnection.
-- Preserved feedback drafts after failed delivery and added a reload action for conflicting
-  comments saved in another tab.
-- Fixed stale selection code, incorrect unit conversions, and misleading copy or plugin-install
-  success messages. Added code-generation progress and Retry. Improved keyboard access.
-- Preserved independent preferences across tabs and allowed plugin deletion when storage is full.
-- Added Refresh links and documentation links for component sets.
+  Fixed repeated cleanup errors after cancellation.
+- Preserved feedback drafts after failed delivery and added a reload action for comments changed
+  in another tab. Clicking outside a nonempty comment editor first keeps it open with a shake.
+- Preserved preferences and plugin changes across tabs, added recovery for malformed saved plugins,
+  and avoided clearing code when an unrelated plugin changes.
+- Added code-generation progress and Retry, plus refresh and documentation links for component sets.
+  Copy and plugin installation no longer report success after failure; copy controls support keyboard use.
+- Restored selection and measurement tools after switching windows with keys held, and preserved
+  panel resizing when pointer capture is lost.
+
+### Performance and reliability
+
+- Kept development MCP connections on separate ports from installed releases.
+- Shared node CSS reads between plugin preparation and MCP export, reducing two reads to one on
+  that path. Reused variable and plugin results within each request and skipped unrelated text ranges.
+- Fixed traversal failures on very wide designs, with regression coverage for 150,000 sibling nodes.
+  Stopped further work at export deadlines while preserving completed results.
+- Prevented optional image-size lookups from holding up an export; fall back to Figma's CSS dimensions.
+- Fixed blank images with the extension enabled and improved Figma script loading and failure recovery.
+- Kept the active Figma file across reconnects and background restarts; reconnected after Chrome
+  local-host permission changes and rejected stale connections without disturbing replacements.
+- Hardened plugin isolation and payload limits, and kept asset access credentials out of export logs.
 
 ## 0.23.4
 
 - Simplified the dynamic script interceptor to use packaged matching rules directly, preserving
   Rspack chunk loading and existing failure recovery.
 
-## 0.23.3
+## 0.23.3 (not released)
 
 - Removed rewrite hot updates and the remote JSON endpoint. Use packaged rules and `figma.js`
   for both static scripts and dynamic chunks, and clear persisted rules from older versions.
 - Preserve clipped SVG placement and fractional viewport dimensions, including Boolean assets,
   rotated vectors, and inline fallbacks. Keep freeform clipping frames out of inferred flex layout.
 
-## 0.23.2
+## 0.23.2 (not released)
 
 - Fixed radial gradient centers and radii in generated styles, preserving native Figma geometry.
 - Fixed SVG export bounds to match generated node dimensions and preserved SVG attribute casing

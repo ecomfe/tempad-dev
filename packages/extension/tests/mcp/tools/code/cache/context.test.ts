@@ -11,13 +11,66 @@ vi.mock('@/mcp/tools/token/raw-name', () => ({
 }))
 
 import { analyzeVectorColorModel } from '@/mcp/tools/code/assets/vector-semantics'
-import { createGetCodeCacheContext, getNodeSemanticsCached } from '@/mcp/tools/code/cache'
+import {
+  createGetCodeCacheContext,
+  getNodeSemanticsCached,
+  getRawCssCached
+} from '@/mcp/tools/code/cache'
+import { getInferredAutoLayout } from '@/mcp/tools/code/layout-parent'
 import { cleanFigmaSpecificStyles } from '@/mcp/tools/code/styles/background'
 import { collectCandidateVariableIds } from '@/mcp/tools/token/candidates'
-import { TEXT_VARIABLE_FIELDS } from '@/utils/figma-variables'
+import { collectNodeVariableIds, TEXT_VARIABLE_FIELDS } from '@/utils/figma-variables'
 import { formatNodeStyleForMcp } from '@/utils/variable-output'
 
 describe('code cache context', () => {
+  it('shares native bindings across reads without mutating paints or reusing a previous request', () => {
+    const paint = Object.freeze({ type: 'SOLID', color: { r: 0, g: 0, b: 1 } })
+    const paints = Object.freeze([paint])
+    const read = vi
+      .fn()
+      .mockReturnValueOnce({ fills: [{ type: 'VARIABLE_ALIAS', id: 'first' }] })
+      .mockReturnValueOnce(undefined)
+    const node = {
+      id: 'icon',
+      type: 'VECTOR',
+      fills: paints,
+      get boundVariables() {
+        return read()
+      }
+    } as unknown as SceneNode
+    const cache = createGetCodeCacheContext()
+    expect(collectNodeVariableIds(node, cache.readers)).toEqual(new Set(['first']))
+    const { fills } = getNodeSemanticsCached(node, cache)
+    expect(fills).toMatchObject([{ boundVariables: { color: { id: 'first' } } }])
+    expect(getNodeSemanticsCached(node, cache).fills).toBe(fills)
+    expect(read).toHaveBeenCalledTimes(1)
+    const fresh = getNodeSemanticsCached(node, createGetCodeCacheContext())
+    expect(fresh.fills).toBe(paints)
+    expect(fresh.boundVariables).toBeUndefined()
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['throw', 'reject'] as const)(
+    'shares a failed native CSS %s only within the current request',
+    async (failure) => {
+      const reason = new Error('CSS unavailable')
+      const node = {
+        id: 'unavailable',
+        getCSSAsync: vi.fn(() => {
+          if (failure === 'throw') throw reason
+          return Promise.reject(reason)
+        })
+      } as unknown as SceneNode
+      const cache = createGetCodeCacheContext()
+
+      await expect(getRawCssCached(node, cache)).rejects.toBe(reason)
+      await expect(getRawCssCached(node, cache)).rejects.toBe(reason)
+      expect(node.getCSSAsync).toHaveBeenCalledOnce()
+      await expect(getRawCssCached(node, createGetCodeCacheContext())).rejects.toBe(reason)
+      expect(node.getCSSAsync).toHaveBeenCalledTimes(2)
+    }
+  )
+
   beforeEach(() => {
     vi.unstubAllGlobals()
   })
@@ -47,6 +100,9 @@ describe('code cache context', () => {
 
   it('extracts inferred-layout semantics once per node across repeated pipeline reads', () => {
     const ctx = createGetCodeCacheContext(new Map(), { metrics: true })
+    const readInferredLayout = vi.fn((index: number) => ({
+      layoutMode: index % 2 ? 'VERTICAL' : 'HORIZONTAL'
+    }))
     const nodes = Array.from(
       { length: 12 },
       (_, index) =>
@@ -54,17 +110,82 @@ describe('code cache context', () => {
           id: `layout-${index}`,
           type: 'FRAME',
           visible: true,
-          inferredAutoLayout: { layoutMode: index % 2 ? 'VERTICAL' : 'HORIZONTAL' }
+          get inferredAutoLayout() {
+            return readInferredLayout(index)
+          }
         }) as unknown as SceneNode
     )
 
-    nodes.forEach((node) => getNodeSemanticsCached(node, ctx))
-    nodes.forEach((node) => getNodeSemanticsCached(node, ctx))
+    nodes.forEach((node) =>
+      expect(getNodeSemanticsCached(node, ctx).paint.fillsState.kind).toBe('missing')
+    )
+    expect(readInferredLayout).not.toHaveBeenCalled()
+    nodes.forEach((node) => {
+      const inferred = getInferredAutoLayout(node, ctx)
+      expect(inferred?.layoutMode).toMatch(/^(HORIZONTAL|VERTICAL)$/)
+      expect(getInferredAutoLayout(node, ctx)).toBe(inferred)
+    })
+    expect(readInferredLayout).toHaveBeenCalledTimes(nodes.length)
 
     expect(ctx.metrics).toMatchObject({
-      nodeSemanticHits: nodes.length,
+      nodeSemanticHits: 0,
       nodeSemanticMisses: nodes.length
     })
+  })
+
+  it('uses mask and 3D reads without sampling planar geometry or layout', () => {
+    const readTransform = vi.fn(() => [
+      [1, 0, 0],
+      [0, 1, 0]
+    ])
+    const readLayout = vi.fn(() => 'NONE')
+    const node = {
+      id: 'mask',
+      type: 'FRAME',
+      isMask: true,
+      get relativeTransform() {
+        return readTransform()
+      },
+      get layoutMode() {
+        return readLayout()
+      }
+    } as unknown as SceneNode
+    const semantics = getNodeSemanticsCached(node, createGetCodeCacheContext())
+
+    expect(semantics.isMask).toBe(true)
+    expect(semantics.geometry.threeD).toEqual({})
+    expect(readTransform).not.toHaveBeenCalled()
+    expect(readLayout).not.toHaveBeenCalled()
+    expect(semantics.geometry.relativeTransform).toBe(semantics.geometry.relativeTransform)
+    expect(readTransform).toHaveBeenCalledOnce()
+  })
+
+  it('caches negative and missing native values for the duration of a request', () => {
+    const mask = vi.fn(() => false)
+    const constraints = vi.fn(() => null)
+    const node = {
+      id: 'first',
+      type: 'FRAME',
+      get isMask() {
+        return mask()
+      },
+      get constraints() {
+        return constraints()
+      }
+    } as unknown as SceneNode
+    const ctx = createGetCodeCacheContext()
+    const first = getNodeSemanticsCached(node, ctx)
+    expect(mask).not.toHaveBeenCalled()
+    expect(constraints).not.toHaveBeenCalled()
+    for (let i = 0; i < 2; i++) {
+      expect(first.isMask).toBe(false)
+      expect(first.geometry.constraints).toBeNull()
+    }
+    expect(mask).toHaveBeenCalledOnce()
+    expect(constraints).toHaveBeenCalledOnce()
+    mask.mockReturnValue(true)
+    expect(getNodeSemanticsCached(node, ctx).isMask).toBe(false)
+    expect(getNodeSemanticsCached(node, createGetCodeCacheContext()).isMask).toBe(true)
   })
 
   it('reuses text range bindings between candidate scanning and style formatting within one call', () => {
@@ -94,14 +215,14 @@ describe('code cache context', () => {
     const ctx = createGetCodeCacheContext(new Map(), { metrics: true })
 
     let nodeVariableIds: ReadonlySet<string> | undefined
-    const mappings = collectCandidateVariableIds([node], ctx.variables, ctx.readers, {
+    const ids = collectCandidateVariableIds([node], ctx.readers, {
       onNodeVariableIds: (_id, ids) => {
         nodeVariableIds = ids
       }
     })
     const style = formatNodeStyleForMcp({ 'font-size': '12px' }, node, ctx.readers, nodeVariableIds)
 
-    expect(mappings.variableIds).toEqual(new Set(['size']))
+    expect(ids).toEqual(new Set(['size']))
     expect(style['font-size']).toBe('var(--Font-Size)')
     expect(getRangeBoundVariable).toHaveBeenCalledTimes(TEXT_VARIABLE_FIELDS.length)
     expect(ctx.metrics).toMatchObject({
@@ -110,7 +231,7 @@ describe('code cache context', () => {
     })
 
     const nextCtx = createGetCodeCacheContext()
-    collectCandidateVariableIds([node], nextCtx.variables, nextCtx.readers)
+    collectCandidateVariableIds([node], nextCtx.readers)
     expect(getRangeBoundVariable).toHaveBeenCalledTimes(TEXT_VARIABLE_FIELDS.length * 2)
   })
 

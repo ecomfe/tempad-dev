@@ -1,6 +1,6 @@
 const SERVER_NAME = 'tempad-dev'
 const SERVER_COMMAND = 'npx'
-const SERVER_ARGS = ['-y', '@tempad-dev/mcp@latest'] as const
+const SERVER_ARGS = ['-y', '@tempad-dev/mcp@latest', '--runtime-updates=stable'] as const
 const REPOSITORY = 'ecomfe/tempad-dev'
 const PLUGIN_INSTALL_COMMAND = `npx plugins add ${REPOSITORY}`
 
@@ -167,7 +167,8 @@ function buildCodexConfigSnippet(): string {
     `[mcp_servers.${SERVER_NAME}]`,
     `command = ${JSON.stringify(SERVER_COMMAND)}`,
     `args = [${SERVER_ARGS.map((arg) => JSON.stringify(arg)).join(', ')}]`,
-    'tool_timeout_sec = 300'
+    'tool_timeout_sec = 300',
+    'startup_timeout_sec = 120'
   ].join('\n')
 }
 

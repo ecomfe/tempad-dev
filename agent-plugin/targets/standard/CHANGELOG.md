@@ -1,5 +1,59 @@
 # Changelog
 
+## 1.0.7
+
+- Design in Figma checks the intended user outcome before expanding a new design.
+  It targets the smallest affected region, verifies edits in context and rereads the
+  design before retrying a conflicting edit.
+- The handoff now includes confirmed behavior that Figma layers cannot express
+  and flags open decisions that would change the implementation.
+- Figma Design to Code keeps follow-up reads in the same Figma session, retrieves
+  omitted layers in order and checks that unrelated behavior stays intact.
+
+## 1.0.5
+
+- Bind Claude tasks when the host wraps the JSON text result in an MCP result envelope.
+
+## 1.0.4
+
+- Old standalone installs of `figma-canvas-authoring` now direct users to the current
+  `design-in-figma` skill. Its authoring instructions and references ship under the current name.
+
+## 1.0.3
+
+- Claude lifecycle hooks on Windows verify the connected Hub pipe's owner and access rules
+  before sending session details or accepting a Stop notice.
+- Idle Claude hooks return promptly when the Hub is absent. A ready Hub can confirm a
+  durable lifecycle update on the first connection.
+- The canvas skill links directly to each visual asset reference and leaves element counting
+  to the markup validator.
+
+## 1.0.2
+
+- Documented native 3D transforms, origins, perspective, Preserve 3D, and disabled-state
+  readback in the canvas geometry reference. Imported freeform transforms remain read-only.
+- Clarified sparse 3D omission semantics and full native verification for explicit clears.
+- Added 3D upgrade guidance for extension 1.1.0. Published MCP 1.0.3 already supports
+  transport of the new native fields; MCP 1.0.4 adds sparse readback tool guidance.
+
+## 1.0.1
+
+- Set Codex's MCP startup timeout to 120 seconds to allow for npm downloads and first-run
+  runtime preparation. Other hosts retain their own startup timeout settings.
+
+## 1.0.0
+
+- Enabled verified runtime downloads and compatible Hub updates between operations on macOS,
+  Linux and Windows with MCP 1.0.0. Claude requires a verified session and current lifecycle
+  hooks; development checkouts keep their bundled runtime.
+- Retried interrupted Claude lifecycle messages without repeating their effects, including
+  during runtime switches. Preserved Unicode text and tolerated malformed Hub replies.
+- Kept development Claude hooks connected to their own checkout while a release runtime is running.
+- Clarified recovery after failed or uncertain canvas writes, native text binding limits,
+  supported text entities, and browser compatibility for token-based CSS. Unsupported entity
+  warnings require extension 1.0.0 or later.
+- Corrected component sizing, asset storage, shadow inspection, and Chinese setup guidance.
+
 ## 0.5.1
 
 - Fixed Claude session binding so Figma Stop reaches the correct conversation.

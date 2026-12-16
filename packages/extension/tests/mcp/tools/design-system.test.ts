@@ -1,6 +1,7 @@
 import { buildGetDesignSystemToolResult, measureCallToolResultBytes } from '@tempad-dev/shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { resolveCanvasInput } from '@/mcp/tools/canvas/resolve'
 import { handleGetDesignSystem } from '@/mcp/tools/design-system'
 import {
   registerDesignSystemCatalog,
@@ -188,6 +189,7 @@ function stubFigma({
 }
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -262,6 +264,23 @@ describe('mcp/tools/design-system', () => {
     expect(result.components[0]!.props).toHaveProperty('class2')
   })
 
+  it('avoids reserved native tags in every casing without merging component identities', async () => {
+    const names = ['DIV', 'DiV', 'SPAN', 'SpAn', 'BR', 'Br', 'Button', 'BUTTON']
+    stubFigma({ components: names.map((name) => component(name, name)) })
+    const result = await handleGetDesignSystem({})
+    const tags = Object.fromEntries(result.components.map((entry) => [entry.name, entry.tag]))
+    expect(tags).toEqual({
+      DIV: 'DIV2',
+      DiV: 'DiV2',
+      SPAN: 'SPAN2',
+      SpAn: 'SpAn2',
+      BR: 'BR2',
+      Br: 'Br2',
+      Button: 'Button',
+      BUTTON: 'BUTTON'
+    })
+  })
+
   it('preserves WEB variable syntax for authoritative resource aliases', async () => {
     stubFigma({
       localCollections: [collection('collection:1', 'Theme')],
@@ -278,6 +297,25 @@ describe('mcp/tools/design-system', () => {
     expect(
       requireDesignSystemCatalog(result.catalogId).entries.get(result.variables[0]!.ref)?.definition
     ).toMatchObject({ authoringKey: 'product/surface', codeSyntax: { WEB: 'var(--surface)' } })
+  })
+
+  it('keeps generated suffixes distinct from native names including reserved tags', async () => {
+    stubFigma({
+      components: ['Button', 'Button', 'Button', 'Button2', 'Button2', 'Div', 'Div', 'Div2'].map(
+        (name, index) => component(String(index), name)
+      )
+    })
+    const result = await handleGetDesignSystem()
+    expect(result.components.map(({ tag }) => tag)).toEqual([
+      'Button',
+      'Button2',
+      'Button3',
+      'Button22',
+      'Button23',
+      'Div2',
+      'Div3',
+      'Div22'
+    ])
   })
 
   it('returns one custom tag per component family', async () => {
@@ -949,6 +987,48 @@ describe('mcp/tools/design-system', () => {
     expect(figma.currentPage.findAllWithCriteria).toHaveBeenCalledOnce()
   })
 
+  it('frees a stalled discovery for retry without letting the late read publish a catalog', async () => {
+    vi.useFakeTimers()
+    stubFigma({ components: [component('c:button', 'Button')] })
+    const stale = Promise.withResolvers<PaintStyle[]>()
+    vi.mocked(figma.getLocalPaintStylesAsync).mockReturnValueOnce(stale.promise)
+    const failed = vi.fn()
+    const reads = [handleGetDesignSystem().catch(failed), handleGetDesignSystem().catch(failed)]
+    await vi.advanceTimersByTimeAsync(41_999)
+    expect(failed).not.toHaveBeenCalled()
+    expect(figma.getLocalPaintStylesAsync).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(failed).toHaveBeenCalledTimes(2)
+    expect(failed).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining('timed out') })
+    )
+    await Promise.all(reads)
+    const fresh = await handleGetDesignSystem()
+    expect(fresh.components[0]?.name).toBe('Button')
+    stale.resolve([])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(figma.variables.getLocalVariablesAsync).toHaveBeenCalledOnce()
+    expect(requireDesignSystemCatalog(fresh.catalogId).id).toBe(fresh.catalogId)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('bounds native font and component lookups by the general read budget', async () => {
+    vi.useFakeTimers()
+    stubFigma({ components: [component('c:button', 'Button')] })
+    const { catalogId } = await handleGetDesignSystem()
+    const delayed = Promise.withResolvers<never>()
+    Object.assign(figma, { listAvailableFontsAsync: () => delayed.promise })
+    vi.mocked(figma.getNodeByIdAsync).mockReturnValueOnce(delayed.promise)
+    const failed = vi.fn()
+    const fonts = handleGetDesignSystem({ scope: 'fonts' }).catch(failed)
+    const detail = handleGetDesignSystem({ catalogId, ref: 'c1' }).catch(failed)
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(failed).toHaveBeenCalledTimes(2)
+    await Promise.all([fonts, detail])
+    delayed.reject(new Error('Late failure'))
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('keeps concurrent full and page-scoped catalogs separate', async () => {
     stubFigma({
       pages: [
@@ -1045,7 +1125,7 @@ describe('mcp/tools/design-system', () => {
       definition: {}
     }))
     const warnings = ['资源来自可访问的页面。']
-    const catalog = registerDesignSystemCatalog(entries, undefined, undefined, warnings)
+    const catalog = registerDesignSystemCatalog(entries, { warnings })
     for (const cursor of [0, 4, 8]) {
       const result = await handleGetDesignSystem({ catalogId: catalog.id, cursor })
       expect(result).toEqual({
@@ -1064,6 +1144,40 @@ describe('mcp/tools/design-system', () => {
       })
       expect(new TextEncoder().encode(JSON.stringify(result)).length).toBeLessThanOrEqual(16 * 1024)
     }
+  })
+
+  it('packs the exact byte boundary including cursors, counts, commas and the first shader', async () => {
+    stubFigma()
+    const warnings = ['界🙂"\\\n']
+    const entries = Array.from({ length: 13 }, (_, index) => ({
+      kind: 'shader' as const,
+      id: String(index),
+      ref: `h${index}`,
+      shaderType: 'effect' as const,
+      name: 's',
+      definition: {}
+    }))
+    const catalog = registerDesignSystemCatalog(entries, { warnings })
+    const expected = {
+      catalogId: catalog.id,
+      components: [],
+      variables: [],
+      collections: [],
+      styles: [],
+      shaders: entries.slice(8, 10).map(({ ref, name }) => ({ ref, name, type: 'effect' })),
+      nextCursor: 10,
+      omitted: { shaders: 3 },
+      warnings
+    }
+    const padding = 16 * 1024 - new TextEncoder().encode(JSON.stringify(expected)).length
+    entries[8]!.name += 'x'.repeat(padding)
+    expected.shaders[0]!.name = entries[8]!.name
+    expect(await handleGetDesignSystem({ catalogId: catalog.id, cursor: 8 })).toEqual(expected)
+    entries[8]!.name += 'x'
+    expect(await handleGetDesignSystem({ catalogId: catalog.id, cursor: 8 })).toMatchObject({
+      nextCursor: 9,
+      omitted: { shaders: 4 }
+    })
   })
 
   it('keeps an oversized first catalog entry reachable and continues after it', async () => {
@@ -1087,6 +1201,82 @@ describe('mcp/tools/design-system', () => {
     expect(last.shaders).toEqual([{ ref: 'h2', name: 'Small', type: 'effect' }])
     expect(last.nextCursor).toBeUndefined()
     expect(last.omitted).toBeUndefined()
+  })
+
+  it('bounds verbose component summaries while retaining exact catalog identities and continuation', async () => {
+    const options = Array.from({ length: 40 }, (_, index) => `${index}-${'界'.repeat(80)}`)
+    const definitions = Object.fromEntries(
+      Array.from({ length: 32 }, (_, index) => [
+        `State${index}`,
+        { type: 'VARIANT' as const, defaultValue: options[0]!, variantOptions: options }
+      ])
+    )
+    stubFigma({
+      components: [
+        component('large', 'A large', { componentPropertyDefinitions: definitions }),
+        component('small', 'Z small')
+      ]
+    })
+
+    const first = await handleGetDesignSystem()
+    expect(measureCallToolResultBytes(buildGetDesignSystemToolResult(first))).toBeLessThanOrEqual(
+      64 * 1024
+    )
+    const summary = first.components[0]!
+    expect(summary.ref).toBe('c1')
+    expect(summary.tag).toBe('ALarge')
+    expect(Object.keys(summary.props)).toHaveLength(32)
+    for (const property of Object.values(summary.props)) {
+      expect(property.options?.length).toBeLessThan(32)
+      expect(property.options).toEqual(options.slice(0, property.options!.length))
+      expect(property.omittedOptions).toBe(options.length - property.options!.length)
+    }
+    expect(first.nextCursor).toBe(1)
+    expect(first.omitted).toEqual({ components: 1 })
+    const catalog = requireDesignSystemCatalog(first.catalogId)
+    const entry = catalog.entries.get('c1')!
+    expect(entry.kind === 'component' && entry.properties.state0?.options).toEqual(options)
+    const detail = await handleGetDesignSystem({ catalogId: first.catalogId, ref: 'c1' })
+    expect(detail.details).toMatchObject({ kind: 'component', definition: { id: 'large' } })
+    expect(measureCallToolResultBytes(buildGetDesignSystemToolResult(detail))).toBeLessThanOrEqual(
+      64 * 1024
+    )
+    const rest = await handleGetDesignSystem({ catalogId: first.catalogId, cursor: 1 })
+    expect(rest.components.map(({ ref }) => ref)).toEqual(['c2'])
+    expect(rest.nextCursor).toBeUndefined()
+  })
+
+  it('reports byte-omitted properties without shortening native property names in the catalog', async () => {
+    const names = Array.from({ length: 40 }, (_, index) => `${'属性'.repeat(500)}${index}`)
+    stubFigma({
+      components: [
+        component('large-labels', 'Labels', {
+          componentPropertyDefinitions: Object.fromEntries(
+            names.map((name) => [name, { type: 'BOOLEAN', defaultValue: true }])
+          )
+        })
+      ]
+    })
+    const result = await handleGetDesignSystem()
+    expect(measureCallToolResultBytes(buildGetDesignSystemToolResult(result))).toBeLessThanOrEqual(
+      64 * 1024
+    )
+    const summary = result.components[0]!
+    const properties = Object.values(summary.props)
+    expect(properties.length).toBeLessThan(32)
+    expect(summary.omittedProps).toBe(names.length - properties.length)
+    expect(properties.map(({ label }) => label)).toEqual(names.slice(0, properties.length))
+    const entry = requireDesignSystemCatalog(result.catalogId).entries.get(summary.ref)!
+    expect(
+      entry.kind === 'component' && Object.values(entry.properties).map(({ name }) => name)
+    ).toEqual(names)
+  })
+
+  it('rejects an unbounded catalog identity instead of returning an undeliverable response', async () => {
+    stubFigma({ components: [component('huge-name', 'A'.repeat(64 * 1024))] })
+    await expect(handleGetDesignSystem()).rejects.toThrow(
+      'Design-system catalog entry exceeds the 64 KiB inline result budget.'
+    )
   })
 
   it('compacts each considered definition once without reading omitted definition names', async () => {
@@ -1159,6 +1349,73 @@ describe('mcp/tools/design-system', () => {
     await expect(handleGetDesignSystem({ catalogId: result.catalogId, ref: 'c1' })).rejects.toThrow(
       'Unknown or expired'
     )
+  })
+
+  it.each([
+    { path: '/design/document-a/Name', nextPath: '/file/document-b/Name' },
+    { path: '/file/document-a/Name', nextPath: '/design/document-a/branch/branch-b/Name' },
+    {
+      path: '/design/document-a/branch/branch-a/Name',
+      nextPath: '/design/document-a/branch/branch-b/Name',
+      fileKey: 'document-a'
+    },
+    { path: '/other', nextPath: '/other' }
+  ])(
+    'isolates catalog reads and consumption after navigation from $path',
+    async ({ path, nextPath, fileKey }) => {
+      vi.stubGlobal('location', { pathname: path })
+      stubFigma({ fileKey, components: [component('component:1', 'Button')] })
+      const { catalogId } = await handleGetDesignSystem()
+      const detail = { catalogId, ref: 'c1' }
+      const page = { catalogId, cursor: 0 }
+      const canvas = { catalogId, mode: 'create' as const, markup: '<Button data-key="button" />' }
+
+      expect((await handleGetDesignSystem(detail)).details?.ref).toBe('c1')
+      expect((await handleGetDesignSystem(page)).components[0]?.ref).toBe('c1')
+      expect(resolveCanvasInput(canvas).catalog?.id).toBe(catalogId)
+
+      vi.stubGlobal('location', { pathname: nextPath })
+      if (path === nextPath) stubFigma({ components: [component('component:1', 'Another Button')] })
+      await expect(handleGetDesignSystem(detail)).rejects.toThrow('Unknown or expired')
+      await expect(handleGetDesignSystem(page)).rejects.toThrow('Unknown or expired')
+      expect(() => resolveCanvasInput(canvas)).toThrow('Unknown or expired')
+    }
+  )
+
+  it('does not share or publish in-flight discovery after changing files', async () => {
+    vi.stubGlobal('location', { pathname: '/design/before/Name' })
+    stubFigma({ components: [component('component:1', 'Before')] })
+    const paintStyles = Promise.withResolvers<PaintStyle[]>()
+    vi.mocked(figma.getLocalPaintStylesAsync).mockReturnValueOnce(paintStyles.promise)
+    const stale = handleGetDesignSystem({ pageId: 'page:current' })
+
+    vi.stubGlobal('location', { pathname: '/design/after/Name' })
+    stubFigma({ components: [component('component:1', 'After')] })
+    const current = handleGetDesignSystem({ pageId: 'page:current' })
+    paintStyles.resolve([])
+
+    const [discovered] = await Promise.all([
+      current,
+      expect(stale).rejects.toThrow('Figma file changed')
+    ])
+    expect(discovered.components.map(({ name }) => name)).toEqual(['After'])
+  })
+
+  it('rejects exact details if the active file changes during a live ref read', async () => {
+    const button = component('component:1', 'Button')
+    vi.stubGlobal('location', { pathname: '/design/before/Name' })
+    stubFigma({ components: [button] })
+    const { catalogId } = await handleGetDesignSystem()
+    // The same document can be opened by either URL shape.
+    vi.stubGlobal('location', { pathname: '/file/before/Renamed' })
+    const node = Promise.withResolvers<BaseNode | null>()
+    vi.mocked(figma.getNodeByIdAsync).mockReturnValueOnce(node.promise)
+    const pending = handleGetDesignSystem({ catalogId, ref: 'c1' })
+
+    vi.stubGlobal('location', { pathname: '/design/after/Name' })
+    node.resolve(button)
+
+    await expect(pending).rejects.toThrow('Figma file changed')
   })
 
   it('bounds verbose component details instead of failing the inline result', async () => {

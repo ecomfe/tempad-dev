@@ -50,7 +50,11 @@ export async function exportVectorAssets(
   }
 
   for (let index = 0; index < candidates.length; index += VECTOR_EXPORT_CONCURRENCY) {
-    assertActive()
+    // Start a fresh task even for the first batch of a later root. Chained
+    // native exports can stall until the next hidden-tab timer wake-up.
+    if (globalThis.document?.hidden)
+      await scheduler.postTask(assertActive, { signal: cache?.signal })
+    else assertActive()
     const batch = candidates.slice(index, index + VECTOR_EXPORT_CONCURRENCY)
     const results = await Promise.all(
       batch.map(async ({ id, node }) => {
@@ -78,7 +82,14 @@ export async function exportVectorAssets(
 
     assertActive()
     results.forEach(({ entry, exportedAssets, id }) => {
-      exportedAssets.forEach((asset, hash) => assetRegistry.set(hash, asset))
+      exportedAssets.forEach((asset, hash) => {
+        const existing = assetRegistry.get(hash)
+        const descriptor = { ...asset }
+        // Shared bytes do not establish shared variable semantics. A fixed-color
+        // consumer keeps the deduplicated asset fixed, regardless of export order.
+        if (existing && !existing.themeable) delete descriptor.themeable
+        assetRegistry.set(hash, descriptor)
+      })
       if (!entry) {
         if (cache?.metrics) cache.metrics.vectorExportNull += 1
         return

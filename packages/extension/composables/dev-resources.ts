@@ -3,9 +3,10 @@ import type { MaybeRefOrGetter } from 'vue'
 import { computed, reactive, toValue, watchEffect } from 'vue'
 
 import { bytesToBase64 } from '@/mcp/encoding'
+import { selectionRevision } from '@/ui/state'
 
 const devResourcesCache = reactive(new WeakMap<SceneNode, DevResourceWithNodeId[]>())
-const inflightDevResources = new WeakMap<SceneNode, Promise<void>>()
+const inflightDevResources = new WeakMap<SceneNode, number>()
 
 const faviconCache = reactive<Map<string, string | null>>(new Map())
 const inflightFavicons = new Map<string, Promise<void>>()
@@ -42,6 +43,7 @@ export function useDevResourceLinks(nodeSource: MaybeRefOrGetter<SceneNode | nul
       return []
     }
 
+    void selectionRevision.value
     const documentationLinks = getDocumentationLinks(node)
     const resources = devResourcesCache.get(node) ?? []
 
@@ -59,9 +61,7 @@ export function useDevResourceLinks(nodeSource: MaybeRefOrGetter<SceneNode | nul
       return
     }
 
-    void refreshDevResourceLinks(node).catch(() => {
-      // Preserve the last successful links; explicit refresh reports failures.
-    })
+    void refreshDevResourceLinks(node, selectionRevision.value)
   })
 
   watchEffect(() => {
@@ -80,21 +80,17 @@ export function useDevResourceLinks(nodeSource: MaybeRefOrGetter<SceneNode | nul
   return links
 }
 
-export function refreshDevResourceLinks(node: SceneNode): Promise<void> {
-  const pending = inflightDevResources.get(node)
-  if (pending) return pending
-
-  // Register before invoking the native API, including its synchronous failures.
-  const request = Promise.resolve()
-    .then(async () => {
-      const resources = await node.getDevResourcesAsync()
-      devResourcesCache.set(node, resources)
-    })
-    .finally(() => {
-      inflightDevResources.delete(node)
-    })
-  inflightDevResources.set(node, request)
-  return request
+async function refreshDevResourceLinks(node: SceneNode, revision: number) {
+  if (inflightDevResources.get(node) === revision) return
+  inflightDevResources.set(node, revision)
+  try {
+    const resources = await node.getDevResourcesAsync()
+    if (inflightDevResources.get(node) === revision) devResourcesCache.set(node, resources)
+  } catch {
+    // Keep the last successful links when a read fails.
+  } finally {
+    if (inflightDevResources.get(node) === revision) inflightDevResources.delete(node)
+  }
 }
 
 function ensureFavicon(url: string) {

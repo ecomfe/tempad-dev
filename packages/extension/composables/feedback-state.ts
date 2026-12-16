@@ -38,7 +38,6 @@ type Editor = { key: string; node: SceneNode } & NonNullable<
 
 type FeedbackCanvasEffects = {
   reset: () => void
-  suppressSelection: () => void
   syncDraftMarkers: () => void
 }
 
@@ -237,9 +236,7 @@ export function useFeedbackState(
 
   function installSnapshot(snapshot: FeedbackDraftSnapshot, knownNode?: SceneNode): void {
     const previous = drafts.value
-    const previousComment = savedComment.value
     savedComment.value = snapshot.comment ?? ''
-    if (commentText.value.trim() === previousComment) commentText.value = savedComment.value
     ready.value = true
     drafts.value = snapshot.items.map((item) => ({
       item,
@@ -267,6 +264,9 @@ export function useFeedbackState(
     let snapshot = await requestDrafts(request)
     while (token === generation) {
       if (revision === deliveryRevision) {
+        // An autosave acknowledges its own text. The user may already have cleared or reverted it.
+        if (request.operation !== 'comment' && commentText.value.trim() === savedComment.value)
+          commentText.value = snapshot.comment ?? ''
         installSnapshot(snapshot, knownNode)
         return snapshot
       }
@@ -545,17 +545,12 @@ export function useFeedbackState(
     deliveries.delete(requestId)
     if (queuedFeedbackId.value === requestId) queuedFeedbackId.value = null
     if (attempt?.id === requestId) attempt = undefined
-    if (feedback.comment) {
-      if (savedComment.value === feedback.comment) savedComment.value = ''
-      if (commentText.value.trim() === feedback.comment) commentText.value = ''
-    }
     const token = generation
     deliveredItems.push(...feedback.items)
     const submitted = (draft: FeedbackDraft) =>
       deliveredItems.some((item) => sameFeedbackItem(draft.item, item))
     fadingNodes.value = new Set(drafts.value.filter(submitted).map((draft) => draft.item.nodeId))
     fading.value = true
-    canvas.suppressSelection()
     requestError.value = ''
     clearTimeout(clearTimer)
     clearTimer = setTimeout(() => {
@@ -565,6 +560,7 @@ export function useFeedbackState(
       deliveredItems = []
       fadingNodes.value = new Set()
       fading.value = false
+      // Only the broker knows which revision of the general comment was delivered.
       void loadDrafts()
     }, 220)
   }

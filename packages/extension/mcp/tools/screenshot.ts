@@ -1,13 +1,15 @@
 import type { GetScreenshotResult } from '@tempad-dev/shared'
 
-import { MCP_MAX_ASSET_BYTES, MCP_TOOL_TIMEOUT_MS } from '@tempad-dev/shared'
+import { MCP_GET_SCREENSHOT_TIMEOUT_MS, MCP_MAX_ASSET_BYTES } from '@tempad-dev/shared'
 
 import { ensureAssetUploaded } from '@/mcp/assets'
+import { asUnsharedBytes } from '@/mcp/encoding'
+import { READ_RESPONSE_RESERVE_MS, withReadDeadline } from '@/mcp/read-deadline'
 
 const SCALE_STEPS = [1, 0.75, 0.5, 0.25]
-// Leave time for the page/broker response before the Hub's single-node deadline.
-// Batches additionally reserve their work window plus this final node's deadline.
-const SCREENSHOT_WORK_TIMEOUT_MS = MCP_TOOL_TIMEOUT_MS - 3000
+const MAX_EXPORT_SIDE = 4096
+const MAX_EXPORT_PIXELS = 16_000_000
+const SCREENSHOT_WORK_TIMEOUT_MS = MCP_GET_SCREENSHOT_TIMEOUT_MS - READ_RESPONSE_RESERVE_MS
 
 interface PngCropRect {
   x: number
@@ -67,9 +69,10 @@ function sameRect(a: Rect, b: Rect): boolean {
   return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
 }
 
-function resolveDirectCropSource(node: SceneNode): CropSource | null {
-  const sourceBounds = overlapBounds(node)
-  const targetBounds = finiteRect(node.absoluteBoundingBox)
+function resolveDirectCropSource(
+  sourceBounds: Rect | null,
+  targetBounds: Rect | null
+): CropSource | null {
   if (
     !sourceBounds ||
     !targetBounds ||
@@ -81,28 +84,31 @@ function resolveDirectCropSource(node: SceneNode): CropSource | null {
   return { sourceBounds, targetBounds }
 }
 
-function resolveAncestorCropSource(node: SceneNode): AncestorCropSource | null {
+function resolveAncestorCropSource(
+  node: SceneNode,
+  checkpoint: () => void
+): AncestorCropSource | null {
   const targetBounds = finiteRect(node.absoluteBoundingBox)
   if (!targetBounds) return null
 
-  let branch: BaseNode = node
+  let branch = node
   let parent = node.parent
-  let ancestor: SceneNode | null = null
+  if (parent?.type === 'PAGE') return null
 
   while (parent) {
     if (!('children' in parent)) return null
 
     for (const sibling of parent.children) {
+      checkpoint()
       const siblingBounds =
         sibling === branch || sibling.visible === false ? null : overlapBounds(sibling)
       if (siblingBounds && intersects(targetBounds, siblingBounds)) return null
     }
 
     if (parent.type === 'PAGE') {
-      if (!ancestor || ancestor === node) return null
-      const ancestorBounds = finiteRect(ancestor.absoluteBoundingBox)
-      if (!ancestorBounds || !contains(ancestorBounds, targetBounds)) return null
-      return { ancestor, sourceBounds: ancestorBounds, targetBounds }
+      const sourceBounds = finiteRect(branch.absoluteBoundingBox)
+      if (!sourceBounds || !contains(sourceBounds, targetBounds)) return null
+      return { ancestor: branch, sourceBounds, targetBounds }
     }
 
     if (!('visible' in parent) || !parent.visible || !('absoluteBoundingBox' in parent)) return null
@@ -110,7 +116,6 @@ function resolveAncestorCropSource(node: SceneNode): AncestorCropSource | null {
       const bounds = finiteRect(parent.absoluteBoundingBox)
       if (!bounds || !contains(bounds, targetBounds)) return null
     }
-    ancestor = parent as SceneNode
     branch = parent
     parent = parent.parent
   }
@@ -118,10 +123,16 @@ function resolveAncestorCropSource(node: SceneNode): AncestorCropSource | null {
   return null
 }
 
-function resolveCropRect(
-  source: CropSource,
-  image: { width: number; height: number }
-): PngCropRect | null {
+function fitsExportLimits({ width, height }: Rect, scale: number): boolean {
+  return (
+    width * scale <= MAX_EXPORT_SIDE &&
+    height * scale <= MAX_EXPORT_SIDE &&
+    width * height * scale * scale <= MAX_EXPORT_PIXELS
+  )
+}
+
+function resolveCropRect(source: CropSource, bytes: Uint8Array): PngCropRect | null {
+  const image = readPngDimensions(bytes)
   const scaleX = image.width / source.sourceBounds.width
   const scaleY = image.height / source.sourceBounds.height
   if (
@@ -167,7 +178,7 @@ function canvasToPng(canvas: HTMLCanvasElement): Promise<Blob> {
 }
 
 export async function cropPngWithCanvas(bytes: Uint8Array, rect: PngCropRect): Promise<Uint8Array> {
-  const sourceBlob = new Blob([bytes.slice().buffer], { type: 'image/png' })
+  const sourceBlob = new Blob([asUnsharedBytes(bytes)], { type: 'image/png' })
   const bitmap = await createImageBitmap(sourceBlob)
 
   try {
@@ -234,93 +245,83 @@ export async function handleGetScreenshot(
   node: SceneNode,
   options: ScreenshotRuntimeOptions = {}
 ): Promise<GetScreenshotResult> {
-  const controller = new AbortController()
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    return await Promise.race([
-      exportScreenshot(node, options, controller.signal),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          const error = new Error(
-            'Screenshot export or asset upload timed out. No automatic retry was started. Select a smaller node or reload the Figma tab before trying again.'
-          )
-          controller.abort(error)
-          reject(error)
-        }, SCREENSHOT_WORK_TIMEOUT_MS)
-      })
-    ])
-  } finally {
-    clearTimeout(timer)
+  let uploading = false
+  const timeoutError = () => {
+    // Visibility is relevant only if export is still pending at the deadline.
+    const message = uploading
+      ? 'Screenshot asset upload timed out. Check the MCP connection and try again.'
+      : globalThis.document?.visibilityState === 'hidden'
+        ? 'Screenshot export timed out while the Figma tab was hidden. Bring the Figma tab into view and keep it visible while retrying.'
+        : 'Screenshot export timed out. Select a smaller node or reload the Figma tab before trying again.'
+    return new Error(`${message} No automatic retry was started.`)
   }
+  return withReadDeadline<GetScreenshotResult>(
+    SCREENSHOT_WORK_TIMEOUT_MS,
+    timeoutError,
+    async (_, checkpoint) => {
+      const { bytes, width, height, scale } = await exportScreenshot(node, options, checkpoint)
+      checkpoint()
+      uploading = true
+      const asset = await ensureAssetUploaded(bytes, 'image/png', { width, height })
+      return { format: 'png', width, height, scale, bytes: bytes.byteLength, asset }
+    }
+  )
 }
 
 async function exportScreenshot(
   node: SceneNode,
   options: ScreenshotRuntimeOptions,
-  signal: AbortSignal
-): Promise<GetScreenshotResult> {
-  const directCropSource = resolveDirectCropSource(node)
-  const ancestorCropSource = resolveAncestorCropSource(node)
+  checkpoint: () => void
+) {
+  const bounds = overlapBounds(node)
+  const directCropSource = resolveDirectCropSource(bounds, finiteRect(node.absoluteBoundingBox))
+  let ancestorCropSource: AncestorCropSource | null | undefined
   const cropPng = options.cropPng ?? cropPngWithCanvas
 
-  const bounds = overlapBounds(node)
   const initialScale = bounds
     ? Math.min(
         1,
-        4096 / Math.max(bounds.width, bounds.height),
-        Math.sqrt(16_000_000 / (bounds.width * bounds.height))
+        MAX_EXPORT_SIDE / Math.max(bounds.width, bounds.height),
+        Math.sqrt(MAX_EXPORT_PIXELS / (bounds.width * bounds.height))
       )
     : 1
   for (const step of SCALE_STEPS) {
-    signal.throwIfAborted()
+    checkpoint()
     const scale = initialScale * step
-    const directBytes = await node.exportAsync({
-      format: 'PNG',
-      constraint: { type: 'SCALE', value: scale }
-    })
-    signal.throwIfAborted()
-    const directCropRect = directCropSource
-      ? resolveCropRect(directCropSource, readPngDimensions(directBytes))
-      : null
-    let bytes = directCropRect ? await cropPng(directBytes, directCropRect) : directBytes
-    signal.throwIfAborted()
+    const settings = { format: 'PNG', constraint: { type: 'SCALE', value: scale } } as const
+    let directBytes: Uint8Array | undefined
+    let cropped: Uint8Array | undefined
+    if (directCropSource) {
+      directBytes = await node.exportAsync(settings)
+      checkpoint()
+      const rect = resolveCropRect(directCropSource, directBytes)
+      if (rect) cropped = await cropPng(directBytes, rect)
+    }
 
+    // A valid ancestor crop already contains the target. Export the target alone
+    // only when the crop is unsafe or its pixel geometry does not match.
+    if (!cropped && ancestorCropSource === undefined) {
+      ancestorCropSource = resolveAncestorCropSource(node, checkpoint)
+      checkpoint()
+    }
     if (
-      !directCropRect &&
+      !cropped &&
       ancestorCropSource &&
-      ancestorCropSource.sourceBounds.width * scale <= 4096 &&
-      ancestorCropSource.sourceBounds.height * scale <= 4096 &&
-      ancestorCropSource.sourceBounds.width *
-        ancestorCropSource.sourceBounds.height *
-        scale *
-        scale <=
-        16_000_000
+      fitsExportLimits(ancestorCropSource.sourceBounds, scale)
     ) {
       const ancestorBytes = await ancestorCropSource.ancestor.exportAsync({
-        format: 'PNG',
-        constraint: { type: 'SCALE', value: scale },
+        ...settings,
         useAbsoluteBounds: true
       })
-      signal.throwIfAborted()
-      const ancestorDimensions = readPngDimensions(ancestorBytes)
-      const ancestorCropRect = resolveCropRect(ancestorCropSource, ancestorDimensions)
-      if (ancestorCropRect) bytes = await cropPng(ancestorBytes, ancestorCropRect)
+      checkpoint()
+      const rect = resolveCropRect(ancestorCropSource, ancestorBytes)
+      if (rect) cropped = await cropPng(ancestorBytes, rect)
     }
-    const { byteLength } = bytes
-    signal.throwIfAborted()
+    const bytes = cropped ?? directBytes ?? (await node.exportAsync(settings))
+    checkpoint()
 
-    if (byteLength <= MCP_MAX_ASSET_BYTES) {
-      const { width, height } = readPngDimensions(bytes)
-      const asset = await ensureAssetUploaded(bytes, 'image/png', { width, height })
-
-      return {
-        format: 'png',
-        width,
-        height,
-        scale,
-        bytes: byteLength,
-        asset
-      }
+    if (bytes.byteLength <= MCP_MAX_ASSET_BYTES) {
+      return { ...readPngDimensions(bytes), bytes, scale }
     }
   }
 

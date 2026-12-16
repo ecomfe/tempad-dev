@@ -12,17 +12,11 @@ import CodeSection from '@/components/sections/CodeSection.vue'
 import ErrorSection from '@/components/sections/ErrorSection.vue'
 import MetaSection from '@/components/sections/MetaSection.vue'
 import PrefSection from '@/components/sections/PrefSection.vue'
-import {
-  syncSelection,
-  useFigmaAvailability,
-  useKeyLock,
-  useMcp,
-  useSelection
-} from '@/composables'
-import { layoutReady, options, runtimeMode, selection } from '@/ui/state'
+import { useFigmaAvailability, useKeyLock, useMcp, useSelection } from '@/composables'
+import { layoutReady, options, runtimeMode } from '@/ui/state'
 import { getCanvas } from '@/utils'
 
-useSelection()
+const refreshAfterApply = useSelection()
 useKeyLock()
 
 const HINT_CHECK_INTERVAL = 500
@@ -36,12 +30,9 @@ function toggleMinimized() {
 }
 
 const {
-  designTask,
-  designTaskRestored,
-  designActionResult,
+  designReviews,
   sendDesignFeedback,
   requestFeedbackDrafts,
-  designAnchor,
   sessionId,
   stopDesignTask,
   dismissDesignTask,
@@ -53,7 +44,17 @@ const {
   needsLocalHostPermission,
   activate,
   requestLocalHostPermission
-} = useMcp()
+} = useMcp(refreshAfterApply)
+
+const reviewAnchors = computed(() => {
+  if (designReviews.value.length < 2) return
+  const anchors = new Map<string, string | null>()
+  for (const { task, anchor } of designReviews.value) {
+    if (!anchor || anchor.removed || task.reviewClosed || task.status === 'cancelled') continue
+    anchors.set(anchor.id, anchors.has(anchor.id) ? null : task.taskId)
+  }
+  return anchors
+})
 
 const isMcpConnected = computed(() => status.value === 'connected')
 
@@ -89,7 +90,8 @@ const mcpBadgeTooltip = computed(() => {
     return `Active${fileLabel}`
   }
 
-  return `Inactive${fileLabel}\nClick to activate`
+  const reason = errorMessage.value ? `\n${errorMessage.value}` : ''
+  return `Inactive${fileLabel}${reason}\nClick to activate`
 })
 
 const mcpBadgeStatusClass = computed(() => `tp-mcp-badge-${status.value}`)
@@ -139,16 +141,6 @@ useTimeoutFn(() => {
 }, 3000)
 
 const showHint = computed(() => (idle.value || initialLock.value) && lowVisibility.value)
-
-watch(layoutReady, (ready) => {
-  if (ready) {
-    syncSelection()
-    return
-  }
-  if (selection.value.length) {
-    selection.value = []
-  }
-})
 
 function activateMcp() {
   if (needsLocalHostPermission.value) {
@@ -209,15 +201,18 @@ function activateMcp() {
       </div>
     </template>
     <DesignTaskStatus
-      :task="designTask"
-      :anchor="designAnchor"
-      :action-result="designActionResult"
-      :send-feedback="sendDesignFeedback"
+      v-for="review in designReviews"
+      :key="review.task.taskId"
+      :review-anchors="reviewAnchors"
+      :task="review.task"
+      :anchor="review.anchor"
+      :action-result="review.result"
+      :send-feedback="(feedback) => sendDesignFeedback(feedback, review.task.taskId)"
       :request-drafts="requestFeedbackDrafts"
       :close-review="closeDesignReview"
       :session-id="sessionId"
-      :restored="designTaskRestored"
-      @stop="stopDesignTask"
+      :restored="review.restored"
+      @stop="stopDesignTask(review.task.taskId)"
       @done="dismissDesignTask"
     />
     <ErrorSection v-if="runtimeMode === 'unavailable'" />

@@ -3,13 +3,13 @@ import type {
   GetCodeParametersInput,
   GetCodeResult,
   GetCodeWarning,
-  GetTokenDefsResult,
+  TokenDefinitions,
   ToolResponseLike
 } from '@tempad-dev/shared'
 
 import {
   MCP_GET_CODE_TIMEOUT_MS,
-  MCP_TOOL_INLINE_BUDGET_BYTES,
+  MCP_NODE_READ_BUDGET_BYTES,
   buildGetCodeToolResult
 } from '@tempad-dev/shared'
 
@@ -20,6 +20,7 @@ import { PluginSandboxError } from '@/plugin-sandbox/client'
 import { activePlugin } from '@/ui/state'
 import { stringifyComponent } from '@/utils/component'
 import { simplifyColorMixToRgba, stripFallback } from '@/utils/css'
+import { disambiguateVariableNames } from '@/utils/figma-variables'
 import { logger } from '@/utils/log'
 
 import type { TokenReadContext } from '../token/context'
@@ -31,6 +32,7 @@ import type { CodeLanguage, RenderContext } from './render'
 import type { PluginComponent } from './render/plugin'
 import type { StyleVarResolver } from './tokens'
 
+import { READ_RESPONSE_RESERVE_MS } from '../../read-deadline'
 import { currentCodegenConfig } from '../config'
 import { collectCandidateVariableIds } from '../token/candidates'
 import { createTokenReadContext } from '../token/context'
@@ -51,12 +53,13 @@ import { resolvePluginComponents } from './render/plugin'
 import { buildLayoutStyles, prepareStyles } from './styles'
 import {
   createTokenConsumerResolver,
+  createTokenNameRewriter,
   createStyleVarResolver,
   processTokens,
-  resolveStyleMap,
-  rewriteTokenNamesInCode
+  resolveStyleMap
 } from './tokens'
 import { createTokenDiagnostics } from './tokens/diagnostics'
+import { mapTokenValues } from './tokens/markup'
 import { addVariableModeHints } from './tokens/modes'
 import { addSubtreeIds, buildVisibleTree } from './tree'
 
@@ -126,7 +129,6 @@ type PipelineInput = {
   rootTag?: string
   lang?: CodeLanguage
   variableIds: Set<string>
-  usedCandidateIds: Set<string>
   variableCache: Map<string, Variable | null>
   tokenContext: TokenReadContext
   resolveTokens?: boolean
@@ -136,7 +138,8 @@ type PipelineInput = {
 type PipelineOutput = {
   code: string
   lang: CodeLanguage
-  tokens?: GetTokenDefsResult
+  pluginApplied: boolean
+  tokens?: TokenDefinitions
   tokenWarnings?: GetCodeWarning[]
 }
 
@@ -147,6 +150,15 @@ export type GetCodeRuntimeOptions = {
 }
 
 type RenderStep = 'render' | 'stringify' | 'transform'
+
+type RenderedMarkup = {
+  component: DevComponent
+  serialize: (component: DevComponent) => string
+  lang: CodeLanguage
+  pluginApplied: boolean
+  fontStyleVariableIds: Set<string>
+  textStyleInputs: Array<{ style: Record<string, string>; node?: SceneNode }>
+}
 
 export async function handleGetCode(
   nodes: SceneNode[],
@@ -172,9 +184,11 @@ export async function handleGetCode(
   const t = now()
   const fullTimeoutMs = (MCP_GET_CODE_TIMEOUT_MS * 2) / 3
   const startedAt = performance.now()
+  const cache = runtimeOptions.cache ?? createGetCodeCacheContext(undefined, { metrics: measure })
   const tree = buildVisibleTree(
     nodes,
-    runtimeOptions.unbounded ? undefined : createCodeCheckpoint(fullTimeoutMs)
+    runtimeOptions.unbounded ? undefined : createCodeCheckpoint(fullTimeoutMs),
+    cache
   )
   stamp('tree', t)
   const rootId = tree.rootIds[0]
@@ -186,7 +200,6 @@ export async function handleGetCode(
     logger.warn(`[get_code] Tree depth capped at ${depth}; output may be incomplete.`)
   }
 
-  const cache = runtimeOptions.cache ?? createGetCodeCacheContext(undefined, { metrics: measure })
   const tokenContext = (cache.tokens ??= createTokenReadContext(
     currentCodegenConfig(),
     activePlugin.value?.code,
@@ -211,24 +224,21 @@ export async function handleGetCode(
       checkpoint
     })
   const root = tree.nodes.get(rootId)
-  if (
-    runtimeOptions.unbounded ||
-    (!root?.children.length && !tree.stats.capped) ||
-    root?.assetKind === 'vector'
-  ) {
-    return generate()
-  }
+  if (runtimeOptions.unbounded) return generate()
 
-  // Leave time to return the parent shell before the Hub's default hard timeout.
+  // Even a single native read can stall. Leave time for a terminal response
+  // so the page and Hub can release the operation without a tab reload.
+  const canSplit = root?.assetKind !== 'vector' && (!!root?.children.length || tree.stats.capped)
+  const workMs = canSplit ? fullTimeoutMs : MCP_GET_CODE_TIMEOUT_MS - READ_RESPONSE_RESERVE_MS
   try {
-    return await withCodeDeadline(
-      fullTimeoutMs - (performance.now() - startedAt),
-      (signal, checkpoint) => generate(signal, false, checkpoint)
+    return await withCodeDeadline(workMs - (performance.now() - startedAt), (signal, checkpoint) =>
+      generate(signal, false, checkpoint)
     )
   } catch (error) {
     if (
-      !(error instanceof CodeDeadlineExceededError) &&
-      !(error instanceof PluginSandboxError && error.code === 'timeout')
+      !canSplit ||
+      (!(error instanceof CodeDeadlineExceededError) &&
+        !(error instanceof PluginSandboxError && error.code === 'timeout'))
     )
       throw error
     return withCodeDeadline(MCP_GET_CODE_TIMEOUT_MS / 6, (signal, checkpoint) =>
@@ -270,22 +280,24 @@ async function generateCode({
   const stamp = trace?.stamp ?? (() => {})
   const traceInfo: TraceInfo | undefined = trace ? { now, stamp } : undefined
   const { config, pluginCode } = tokenContext
+  const getAssetPlan = () => (assetPlan.current ??= planAssets(tree, undefined, cache))
   if (forceShell) {
     // A vector container may depend on masks or compositing across its children.
     // Reuse the full read's plan, including plugin overrides, whenever available.
-    assetPlan.current ??= planAssets(tree, undefined, cache)
-    if (assetPlan.current.vectorRoots.has(rootId)) throw new CodeDeadlineExceededError()
+    if (getAssetPlan().vectorRoots.has(rootId)) throw new CodeDeadlineExceededError()
   }
   const maxResultBytes = runtimeOptions.unbounded
     ? Number.MAX_SAFE_INTEGER
-    : MCP_TOOL_INLINE_BUDGET_BYTES
+    : MCP_NODE_READ_BUDGET_BYTES
   const formatResult = runtimeOptions.formatResult ?? buildGetCodeToolResult
   const budgetPreflight = forceShell
     ? undefined
     : preflightGetCodeBudget(tree, rootId, {
         maxResultBytes,
         pluginEnabled: !!pluginCode,
-        unbounded: !!runtimeOptions.unbounded
+        unbounded: !!runtimeOptions.unbounded,
+        getAssetPlan,
+        checkpoint
       })
   const earlyShell = forceShell || budgetPreflight?.kind === 'shell'
   checkpoint?.()
@@ -293,9 +305,8 @@ async function generateCode({
   let t = now()
   const variableCache = cache.variables
   const nodeVariableIds = new Map<string, ReadonlySet<string>>()
-  const mappings = collectCandidateVariableIds(
+  const variableIds = collectCandidateVariableIds(
     earlyShell ? nodes : [...tree.nodes.values()].map((snapshot) => snapshot.node),
-    variableCache,
     cache.readers,
     {
       checkpoint,
@@ -304,35 +315,38 @@ async function generateCode({
       onNodeVariableIds: (id, ids) => nodeVariableIds.set(id, ids)
     }
   )
+  cache.readers = {
+    ...cache.readers,
+    variableNames: disambiguateVariableNames(variableIds, cache.readers.getVariableById, checkpoint)
+  }
   stamp('vars', t)
   checkpoint?.()
 
-  const { pluginComponents, pluginSkipped } =
-    pluginCode && !earlyShell
-      ? await collectPluginOutput(tree, config, pluginCode, preferredLang, cache.signal)
-      : { pluginComponents: undefined, pluginSkipped: new Set<string>() }
+  const { pluginComponents, pluginSkipped } = pluginCode
+    ? await collectPluginOutput(tree, config, pluginCode, preferredLang, cache, earlyShell)
+    : { pluginComponents: undefined, pluginSkipped: new Set<string>() }
   cache.signal?.throwIfAborted()
   checkpoint?.()
 
   t = now()
   const plan = earlyShell
     ? { vectorRoots: new Set<string>(), skippedIds: new Set<string>() }
-    : planAssets(tree, pluginSkipped, cache)
+    : (assetPlan.current ?? planAssets(tree, pluginSkipped, cache))
   if (!earlyShell) assetPlan.current = plan
   stamp('plan-assets', t)
 
   const assetRegistry = new Map<string, AssetDescriptor>()
-  const skipIds = earlyShell
-    ? new Set(tree.order.filter((id) => id !== rootId))
-    : buildSkipIds(plan.skippedIds, pluginSkipped)
+  // Retain child geometry for shell ordering, but visit only the root in every
+  // collection, sanitization and mode-hint pass.
+  const workTree = earlyShell ? { ...tree, order: tree.rootIds } : tree
   t = now()
   checkpoint?.()
   const collected = await collectNodeData(
-    tree,
+    workTree,
     config,
     assetRegistry,
     cache,
-    skipIds,
+    buildSkipIds(plan.skippedIds, pluginSkipped),
     nodeVariableIds,
     plan.vectorRoots,
     checkpoint
@@ -345,11 +359,9 @@ async function generateCode({
     ensureEarlyShellRootPositioning(rootId, tree, collected.styles)
   }
 
-  const { usedCandidateIds, layout: layoutStyles } = prepareStyles({
-    tree,
+  const { layout: layoutStyles } = prepareStyles({
+    tree: workTree,
     styles: collected.styles,
-    mappings,
-    variableCache,
     vectorRoots: plan.vectorRoots,
     cache,
     trace: traceInfo
@@ -364,7 +376,7 @@ async function generateCode({
   checkpoint?.()
   stamp('export-assets', t)
 
-  const nodeMap = buildNodeMap(collected.nodes)
+  const nodeMap = earlyShell ? new Map([[rootId, nodes[0]!]]) : buildNodeMap(collected.nodes)
   const ctx: RenderContext = {
     signal: cache.signal,
     styles: collected.styles,
@@ -387,14 +399,13 @@ async function generateCode({
   const baseInput: Omit<PipelineInput, 'mode'> = {
     checkpoint,
     rootId,
-    tree,
+    tree: workTree,
     ctx,
     collected,
     vectorRoots: plan.vectorRoots,
     rootTag,
     lang: preferredLang,
-    variableIds: mappings.variableIds,
-    usedCandidateIds,
+    variableIds,
     variableCache,
     tokenContext,
     resolveTokens,
@@ -402,6 +413,8 @@ async function generateCode({
   }
   const allAssets = Array.from(assetRegistry.values())
   const { rootVideoPreviewAssetHashes, videoPreviewAssetHashes } = collected
+  const root3dWarning = collected.threeDWarnings?.get(rootId)
+  const shellTransformWarnings = root3dWarning ? [root3dWarning] : undefined
 
   if (earlyShell) {
     const shellMode = createShellMode(rootId, tree, ctx)
@@ -420,7 +433,8 @@ async function generateCode({
     const warnings = buildGetCodeWarnings(shell.code, {
       depthCapped: tree.stats.capped,
       shell: true,
-      tokenWarnings: shell.tokenWarnings
+      tokenWarnings: shell.tokenWarnings,
+      transformWarnings: shellTransformWarnings
     })
     const assets = selectAssetsForCode(allAssets, shell.code, videoPreviewAssetHashes)
     const result = buildCodeResult(shell, codegen, assets, undefined, warnings)
@@ -447,7 +461,8 @@ async function generateCode({
     const warnings = buildGetCodeWarnings(output.code, {
       depthCapped: tree.stats.capped,
       literalClusters,
-      tokenWarnings: output.tokenWarnings
+      tokenWarnings: output.tokenWarnings,
+      transformWarnings: [...(collected.threeDWarnings?.values() ?? [])]
     })
     const assets = selectAssetsForCode(allAssets, output.code, videoPreviewAssetHashes)
     const result = buildCodeResult(output, codegen, assets, literalClusters, warnings)
@@ -482,7 +497,8 @@ async function generateCode({
     const warnings = buildGetCodeWarnings(shell.code, {
       depthCapped: tree.stats.capped,
       shell: true,
-      tokenWarnings: shell.tokenWarnings
+      tokenWarnings: shell.tokenWarnings,
+      transformWarnings: shellTransformWarnings
     })
     const assets = selectAssetsForCode(allAssets, shell.code, rootVideoPreviewAssetHashes)
     const result = buildCodeResult(shell, codegen, assets, undefined, warnings)
@@ -524,9 +540,10 @@ async function tryRenderPipeline(input: PipelineInput): Promise<PipelineOutput |
   const diagnostics = createTokenDiagnostics()
   addVariableModeHints(
     input.tree,
-    new Set([...input.variableIds, ...input.usedCandidateIds]),
+    input.variableIds,
     input.tokenContext,
-    diagnostics.report
+    diagnostics.report,
+    input.checkpoint
   )
   const rendered = await renderMarkup(input)
   if (!rendered) {
@@ -559,7 +576,7 @@ async function renderPipeline(input: PipelineInput): Promise<PipelineOutput> {
 
 async function finalizeRenderedOutput(
   input: PipelineInput,
-  rendered: { code: string; lang: CodeLanguage; fontStyleVariableIds: Set<string> },
+  rendered: RenderedMarkup,
   diagnostics: ReturnType<typeof createTokenDiagnostics>
 ): Promise<PipelineOutput> {
   const collected = getTokenCollectedContext(input)
@@ -573,9 +590,10 @@ async function finalizeRenderedOutput(
     resolveNodeIds,
     rewriteMap
   } = await processTokens({
-    code: rendered.code,
+    component: rendered.component,
+    serialize: rendered.serialize,
     variableIds: input.variableIds,
-    usedCandidateIds: input.usedCandidateIds,
+    variableNames: input.ctx.readers?.variableNames,
     fontStyleVariableIds: rendered.fontStyleVariableIds,
     variableCache: input.variableCache,
     styles: collected.styles,
@@ -606,6 +624,7 @@ async function finalizeRenderedOutput(
         ...input,
         collected,
         lang: rendered.lang,
+        textStyleInputs: rendered.textStyleInputs,
         sourceIndex,
         resolveNodeIds,
         tokenMatcher,
@@ -620,7 +639,12 @@ async function finalizeRenderedOutput(
         report: diagnostics.report
       })
       if (resolved) {
-        outputCode = rewriteTokenNamesInCode(stripFallback(resolved.code), rewriteMap ?? new Map())
+        const rewriteNames = createTokenNameRewriter(rewriteMap ?? new Map())
+        outputCode = resolved.serialize(
+          mapTokenValues(resolved.component, (value, syntax) =>
+            rewriteNames(stripFallback(value, syntax), syntax)
+          )
+        )
       }
     }
     if (stamp && now) {
@@ -632,6 +656,7 @@ async function finalizeRenderedOutput(
   return {
     lang: rendered.lang,
     code: outputCode,
+    pluginApplied: rendered.pluginApplied || !!rewriteMap?.size,
     tokenWarnings: diagnostics.warnings(),
     ...(tokensPayload ? { tokens: tokensPayload } : {})
   }
@@ -662,6 +687,7 @@ async function rerenderResolvedOutput({
   resolveNodeIds,
   tokenMatcher,
   styleResolver,
+  textStyleInputs,
   report,
   ...input
 }: {
@@ -669,10 +695,11 @@ async function rerenderResolvedOutput({
   resolveNodeIds?: Set<string>
   tokenMatcher?: (value: string) => boolean
   styleResolver?: StyleVarResolver
+  textStyleInputs: RenderedMarkup['textStyleInputs']
   report: ReturnType<typeof createTokenDiagnostics>['report']
 } & PipelineInput & {
     lang: CodeLanguage
-  }): Promise<{ code: string } | null> {
+  }): Promise<RenderedMarkup | null> {
   const resolveStyleVars =
     styleResolver ??
     createStyleVarResolver(
@@ -689,7 +716,7 @@ async function rerenderResolvedOutput({
   if (
     !resolvedEntriesChanged(input.collected.styles, resolvedStyles) &&
     !resolvedEntriesChanged(input.ctx.svgs, resolvedSvgs) &&
-    !input.collected.textSegments.size
+    !textStyleInputs.some(({ style, node }) => resolveStyleVars(style, node) !== style)
   ) {
     return null
   }
@@ -753,39 +780,53 @@ async function collectPluginOutput(
   tree: VisibleTree,
   config: CodegenConfig,
   pluginCode: string,
-  preferredLang?: CodeLanguage,
-  signal?: AbortSignal
+  preferredLang: CodeLanguage | undefined,
+  cache: GetCodeCacheContext,
+  rootOnly: boolean
 ): Promise<{
   pluginComponents: Map<string, PluginComponent | null>
   pluginSkipped: Set<string>
 }> {
   const pluginComponents = new Map<string, PluginComponent | null>()
-  const instances: Array<{ id: string; node: InstanceNode }> = []
-  for (const id of tree.order) {
-    const snapshot = tree.nodes.get(id)
-    if (snapshot?.node.type === 'INSTANCE') {
-      instances.push({ id: snapshot.id, node: snapshot.node })
-    }
-  }
-
-  const components = await resolvePluginComponents(
-    instances.map(({ node }) => node),
-    config,
-    pluginCode,
-    preferredLang,
-    signal
-  )
-  instances.forEach(({ id }, resultIndex) => {
-    pluginComponents.set(id, components[resultIndex] ?? null)
-  })
   const pluginSkipped = new Set<string>()
+  let pending = tree.rootIds
 
-  if (pluginComponents.size) {
-    for (const [id, component] of pluginComponents.entries()) {
-      if (!component) continue
-      const snapshot = tree.nodes.get(id)
+  // Batch the outermost available instances first. Descend only if the plugin
+  // falls back, since a replacement never renders its native children.
+  while (pending.length) {
+    const instances: InstanceNode[] = []
+    const stack = pending.toReversed()
+    while (stack.length) {
+      cache.checkpoint?.()
+      const snapshot = tree.nodes.get(stack.pop()!)
       if (!snapshot) continue
-      snapshot.children.forEach((childId) => addSubtreeIds(childId, tree, pluginSkipped))
+      if (snapshot.node.type === 'INSTANCE') {
+        instances.push(snapshot.node)
+      } else if (!rootOnly) {
+        for (let index = snapshot.children.length - 1; index >= 0; index -= 1) {
+          stack.push(snapshot.children[index]!)
+        }
+      }
+    }
+
+    pending = []
+    if (!instances.length) break
+    const components = await resolvePluginComponents(
+      instances,
+      config,
+      pluginCode,
+      preferredLang,
+      cache
+    )
+    for (const [index, node] of instances.entries()) {
+      const component = components[index] ?? null
+      pluginComponents.set(node.id, component)
+      const children = tree.nodes.get(node.id)!.children
+      if (component) {
+        for (const id of children) addSubtreeIds(id, tree, pluginSkipped)
+      } else if (!rootOnly) {
+        for (const id of children) pending.push(id)
+      }
     }
   }
 
@@ -804,34 +845,6 @@ function buildNodeMap(nodes: Map<string, { node: SceneNode }>): Map<string, Scen
   return out
 }
 
-function normalizeRootString(
-  content: string,
-  fallbackTag: string | undefined,
-  nodeId: string,
-  lang: CodeLanguage
-) {
-  return stringifyComponent(
-    {
-      name: fallbackTag || 'div',
-      props: { 'data-hint-id': nodeId },
-      children: [content]
-    },
-    createStringifyOptions(lang)
-  )
-}
-
-function stringifyComponentTree(
-  component: DevComponent | string,
-  rootTag: string | undefined,
-  nodeId: string,
-  lang: CodeLanguage
-) {
-  if (typeof component === 'string') {
-    return normalizeRootString(component, rootTag, nodeId, lang)
-  }
-  return stringifyComponent(component, createStringifyOptions(lang))
-}
-
 async function renderMarkup({
   mode,
   rootId,
@@ -844,12 +857,28 @@ async function renderMarkup({
   checkpoint
 }: PipelineInput & {
   transform?: (markup: string) => string
-}): Promise<{ code: string; lang: CodeLanguage; fontStyleVariableIds: Set<string> } | null> {
+}): Promise<RenderedMarkup | null> {
   const clock = trace?.now
   let t = clock ? clock() : 0
   checkpoint?.()
   const fontStyleVariableIds = new Set<string>()
-  const renderContext = { ...ctx, fontStyleVariableIds }
+  let pluginApplied = false
+  const textStyleInputs: RenderedMarkup['textStyleInputs'] = []
+  const renderContext: RenderContext = {
+    ...ctx,
+    fontStyleVariableIds,
+    onPluginReplacement: () => {
+      pluginApplied = true
+    },
+    // Capture the actual run styles while rendering, including inheritance pruning
+    // and normal-weight resets. Token checks can reuse them without native reads.
+    resolveStyleVars:
+      ctx.resolveStyleVars ??
+      ((style, node) => {
+        textStyleInputs.push({ style, node })
+        return style
+      })
+  }
   const rendered = await renderTreeForMode(mode, rootId, tree, renderContext)
   checkpoint?.()
   if (!rendered) {
@@ -859,22 +888,25 @@ async function renderMarkup({
 
   const resolvedLang = lang ?? renderContext.detectedLang ?? 'jsx'
   t = clock ? clock() : 0
-  const markup = stringifyComponentTree(rendered, rootTag, rootId, resolvedLang)
-  stampRenderPhase(trace, mode, 'stringify', t)
-
-  t = clock ? clock() : 0
-  const output = transform ? transform(markup) : markup
+  const component: DevComponent =
+    typeof rendered === 'string'
+      ? { name: rootTag || 'div', props: { 'data-hint-id': rootId }, children: [rendered] }
+      : rendered
+  const transformed = transform ? mapTokenValues(component, transform) : component
   stampRenderPhase(trace, mode, 'transform', t)
-  return { code: output, lang: resolvedLang, fontStyleVariableIds }
-}
-
-function createStringifyOptions(lang: CodeLanguage): {
-  lang: CodeLanguage
-  isInline: (tag: string) => boolean
-} {
+  const serialize = (value: DevComponent) => {
+    const start = clock ? clock() : 0
+    const code = stringifyComponent(value, { lang: resolvedLang, isInline: isCompactTag })
+    stampRenderPhase(trace, mode, 'stringify', start)
+    return code
+  }
   return {
-    lang,
-    isInline: isCompactTag
+    component: transformed,
+    serialize,
+    lang: resolvedLang,
+    pluginApplied,
+    fontStyleVariableIds,
+    textStyleInputs
   }
 }
 
@@ -935,7 +967,7 @@ function buildCodeResult(
     ...(assets.length ? { assets } : {}),
     ...(output.tokens ? { tokens: output.tokens } : {}),
     ...(literalClusters?.length ? { literalClusters } : {}),
-    codegen,
+    codegen: { ...codegen, plugin: output.pluginApplied ? codegen.plugin : 'none' },
     ...(warnings?.length ? { warnings } : {})
   }
 }

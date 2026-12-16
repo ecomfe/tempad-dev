@@ -1,6 +1,6 @@
 {
   "name": "@tempad-dev/plugins",
-  "version": "0.6.3",
+  "version": "1.0.1",
   "description": "Plugin utils for TemPad Dev.",
   "license": "MIT",
   "repository": {
@@ -38,8 +38,8 @@
     "prepublishOnly": "pnpm run build"
   },
   "devDependencies": {
-    "tsdown": "^0.23.1",
+    "tsdown": "^0.23.7",
     "typescript": "^6.0.3",
-    "vitest": "5.0.4"
+    "vitest": "5.1.2"
   }
 }

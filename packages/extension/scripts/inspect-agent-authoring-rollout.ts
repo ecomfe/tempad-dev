@@ -1,9 +1,8 @@
 import { Buffer } from 'node:buffer'
-import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
-import { decodeXmlText, inspectAgentRunIdentity } from './inspect-agent-run-identity'
+import { inspectAgentRun } from './inspect-agent-run-identity'
 import { parseRolloutRows } from './rollout-rows'
 
 interface NodeLimitAttempt {
@@ -13,7 +12,7 @@ interface NodeLimitAttempt {
 }
 
 interface AuthoringRolloutInspection {
-  execution: ReturnType<typeof inspectAgentRunIdentity>
+  execution: ReturnType<typeof inspectAgentRun>['identity']
   prompt: {
     text: string | null
     sha256: string | null
@@ -135,6 +134,7 @@ interface CallEvent {
 }
 
 interface CompletedToolEvent {
+  item: unknown
   failed: boolean
   name: string
   timestampMs: number | null
@@ -416,70 +416,13 @@ function completedToolEvents(parsedRows: unknown[]): CompletedToolEvent[] {
     if (!name) return []
     return [
       {
+        item,
         name,
         failed: get(item, 'status') === 'failed' || get(get(item, 'result'), 'isError') === true,
         timestampMs: timestampMs(get(row, 'timestamp'))
       }
     ]
   })
-}
-
-function messageText(row: unknown): { role: string | null; text: string } | null {
-  if (get(row, 'type') !== 'response_item') return null
-  const payload = get(row, 'payload')
-  if (get(payload, 'type') !== 'message') return null
-  const content = get(payload, 'content')
-  if (!Array.isArray(content)) return null
-  return {
-    role: typeof get(payload, 'role') === 'string' ? String(get(payload, 'role')) : null,
-    text: content
-      .map((item) => (typeof get(item, 'text') === 'string' ? String(get(item, 'text')) : ''))
-      .join('\n')
-  }
-}
-
-function createThreadOutputText(row: unknown): string | null {
-  if (get(row, 'type') !== 'response_item') return null
-  const payload = get(row, 'payload')
-  if (
-    get(payload, 'type') !== 'function_call_output' ||
-    get(payload, 'namespace') !== 'codex_app' ||
-    get(payload, 'name') !== 'create_thread'
-  ) {
-    return null
-  }
-  const output = get(payload, 'output')
-  return typeof output === 'string' ? output : null
-}
-
-function normalizePrompt(value: string): string {
-  return value.trim().replaceAll(/\s+/g, ' ')
-}
-
-function extractPrompt(parsedRows: unknown[]): string | null {
-  const messages = parsedRows.flatMap((row) => {
-    const message = messageText(row)
-    return message ? [message] : []
-  })
-  const delegatedTexts = [
-    ...messages.map(({ text }) => text),
-    ...parsedRows.flatMap((row) => {
-      const output = createThreadOutputText(row)
-      return output ? [output] : []
-    })
-  ]
-  for (const text of delegatedTexts) {
-    const delegated = text.match(/<codex_delegation>[\s\S]*?<input>([\s\S]*?)<\/input>/)
-    if (delegated?.[1]) return normalizePrompt(decodeXmlText(delegated[1]))
-  }
-  const userMessages = messages
-    .filter(
-      ({ role, text }) =>
-        role === 'user' && !/<recommended_plugins>|<environment_context>/.test(text)
-    )
-    .map(({ text }) => normalizePrompt(text))
-    .filter(Boolean)
-  return userMessages.at(-1) ?? null
 }
 
 function skillResources(input: string): string[] {
@@ -516,14 +459,20 @@ function runtimeObservation(value: unknown, seen = new Set<unknown>()): RuntimeO
     const hubFingerprint = get(hub, 'runtimeFingerprint')
     const extensionFingerprint = get(extension, 'runtimeFingerprint')
     const issues = get(value, 'issues')
+    const complete = [hubFingerprint, extensionFingerprint].every(
+      (fingerprint) => typeof fingerprint === 'string' && /^[a-f0-9]{64}$/.test(fingerprint)
+    )
+    const identityIssues = Array.isArray(issues)
+      ? issues.filter((issue): issue is string => typeof issue === 'string')
+      : []
+    if (!complete)
+      identityIssues.push('An apply_canvas runtime identity is missing valid fingerprints.')
     return {
       locked,
-      valid,
+      valid: valid && complete,
       hubFingerprint: typeof hubFingerprint === 'string' ? hubFingerprint : null,
       extensionFingerprint: typeof extensionFingerprint === 'string' ? extensionFingerprint : null,
-      issues: Array.isArray(issues)
-        ? issues.filter((issue): issue is string => typeof issue === 'string')
-        : []
+      issues: identityIssues
     }
   }
   for (const nested of Object.values(value)) {
@@ -533,16 +482,53 @@ function runtimeObservation(value: unknown, seen = new Set<unknown>()): RuntimeO
   return null
 }
 
-function imageViewPaths(parsedRows: unknown[]): string[] {
-  return parsedRows.flatMap((row) => {
-    if (get(row, 'type') !== 'event_msg') return []
-    const payload = get(row, 'payload')
-    if (get(payload, 'type') !== 'item_completed') return []
-    const item = get(payload, 'item')
-    if (get(item, 'type') !== 'ImageView') return []
-    const path = get(item, 'path')
-    return typeof path === 'string' ? [path] : []
+function screenshotPaths(result: unknown): string[] {
+  let payload = get(result, 'structuredContent')
+  if (!payload) {
+    const content = get(result, 'content')
+    const text = Array.isArray(content) && get(content[0], 'text')
+    if (typeof text !== 'string') return []
+    try {
+      payload = JSON.parse(text)
+    } catch {
+      return []
+    }
+  }
+  const entries = get(payload, 'results')
+  const shots = Array.isArray(entries) ? entries.map((entry) => get(entry, 'result')) : [payload]
+  return shots.flatMap((shot) => {
+    const path = get(get(shot, 'asset'), 'localPath')
+    if (typeof path !== 'string' || !path) return []
+    try {
+      return [path, pathToFileURL(path, { windows: !path.startsWith('/') }).href]
+    } catch {
+      return []
+    }
   })
+}
+
+function inspectImageViews(tools: CompletedToolEvent[]) {
+  const paths = new Set<string>()
+  const timestamps: number[] = []
+  const counts = { total: 0, references: 0, tempadScreenshots: 0, other: 0 }
+  for (const { item, name, failed, timestampMs } of tools) {
+    if (failed) continue
+    if (name === 'tempad-dev-dev.get_screenshot' || name === 'tempad-dev.get_screenshot') {
+      for (const path of screenshotPaths(get(item, 'result'))) paths.add(path)
+      continue
+    }
+    if (get(item, 'type') !== 'ImageView') continue
+    const path = get(item, 'path')
+    if (typeof path !== 'string') continue
+    counts.total++
+    // Older rollouts may only retain the release asset path.
+    if (paths.has(path) || (!paths.size && path.includes('/tempad-dev/assets/'))) {
+      counts.tempadScreenshots++
+      if (timestampMs !== null) timestamps.push(timestampMs)
+    } else if (/\/work\/(?:references|research)\//.test(path)) counts.references++
+    else counts.other++
+  }
+  return { counts, timestamps }
 }
 
 function itemTimestampMs(row: unknown, itemType: string): number | null {
@@ -593,7 +579,8 @@ export function inspectAuthoringRollout(rolloutJsonl: string): AuthoringRolloutI
   const callInputs = callEvents.map(({ input }) => input)
   const commandInputs = commandExecutionInputs(parsedRows)
   const completedTools = completedToolEvents(parsedRows)
-  const viewedImages = imageViewPaths(parsedRows)
+  const { counts: imageViews, timestamps: openedTempadScreenshotTimestamps } =
+    inspectImageViews(completedTools)
   const applyPayloads = applies.map((event) => stringify(event.arguments))
   const failureCodes: Record<string, number> = {}
   const nodeLimitAttempts: NodeLimitAttempt[] = []
@@ -603,7 +590,7 @@ export function inspectAuthoringRollout(rolloutJsonl: string): AuthoringRolloutI
     .map((row) => timestampMs(get(row, 'timestamp')))
     .filter((value): value is number => value !== null)
   const rolloutStartedMs = rowTimestamps.length ? Math.min(...rowTimestamps) : null
-  const prompt = extractPrompt(parsedRows)
+  const { identity: execution, prompt } = inspectAgentRun(rows)
   const finalResponseMs = parsedRows.reduce<number | null>((latest, row) => {
     const value = itemTimestampMs(row, 'AgentMessage')
     return value === null || (latest !== null && value <= latest) ? latest : value
@@ -641,13 +628,6 @@ export function inspectAuthoringRollout(rolloutJsonl: string): AuthoringRolloutI
   const lastSuccessfulApplyAt = successfulApplyTimestamps.length
     ? Math.max(...successfulApplyTimestamps)
     : null
-  const openedTempadScreenshotTimestamps = parsedRows.flatMap((row) => {
-    const value = itemTimestampMs(row, 'ImageView')
-    if (value === null) return []
-    const payload = get(row, 'payload')
-    const path = get(get(payload, 'item'), 'path')
-    return typeof path === 'string' && /\/tempad-dev\/assets\//.test(path) ? [value] : []
-  })
   const firstOpenedTempadScreenshotAt = openedTempadScreenshotTimestamps.length
     ? Math.min(...openedTempadScreenshotTimestamps)
     : null
@@ -698,12 +678,6 @@ export function inspectAuthoringRollout(rolloutJsonl: string): AuthoringRolloutI
 
   const allCalls = callInputs.join('\n')
   const iconEvidence = [...applyPayloads, ...callInputs].join('\n')
-  const referenceImageViews = viewedImages.filter((path) =>
-    /\/work\/(?:references|research)\//.test(path)
-  ).length
-  const tempadScreenshotViews = viewedImages.filter((path) =>
-    /\/tempad-dev\/assets\//.test(path)
-  ).length
   if (/lucide-icons|lucide-static/i.test(iconEvidence)) iconLibraries.add('Lucide')
   if (/primer\\?\/octicons|@primer\\?\/octicons/i.test(iconEvidence)) iconLibraries.add('Octicons')
   if (/material-design-icons|material-symbols/i.test(iconEvidence)) iconLibraries.add('Material')
@@ -748,10 +722,10 @@ export function inspectAuthoringRollout(rolloutJsonl: string): AuthoringRolloutI
   }
 
   return {
-    execution: inspectAgentRunIdentity(rows),
+    execution,
     prompt: {
       text: prompt,
-      sha256: prompt ? createHash('sha256').update(prompt).digest('hex') : null,
+      sha256: execution.promptSha256,
       wordCount: prompt ? prompt.split(/\s+/).filter(Boolean).length : 0,
       characterCount: prompt?.length ?? 0
     },
@@ -795,12 +769,7 @@ export function inspectAuthoringRollout(rolloutJsonl: string): AuthoringRolloutI
         /\.(?:getScreenshot|getAXStateAndScreenshot|screenshot)\s*\(/.test(input)
       ).length
     },
-    imageViews: {
-      total: viewedImages.length,
-      references: referenceImageViews,
-      tempadScreenshots: tempadScreenshotViews,
-      other: viewedImages.length - referenceImageViews - tempadScreenshotViews
-    },
+    imageViews,
     assets: {
       imageGenerationCalls: countMatches(allCalls, /image_gen__imagegen/g),
       appliedRemoteImageDomains: [...domains].sort(),

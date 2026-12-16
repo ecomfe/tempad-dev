@@ -17,6 +17,16 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./browser-gateway": {
+      "source": "./src/mcp/browser-gateway.ts",
+      "types": "./dist/browser-gateway.d.ts",
+      "import": "./dist/browser-gateway.js"
+    },
+    "./install": {
+      "source": "./src/mcp/install.ts",
+      "types": "./dist/install.d.ts",
+      "import": "./dist/install.js"
+    },
     "./ui": {
       "types": "./src/ui/index.ts",
       "import": "./src/ui/index.ts"
@@ -43,8 +53,8 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "tsdown": "^0.23.1",
+    "tsdown": "^0.23.7",
     "typescript": "^6.0.3",
-    "vitest": "5.0.4"
+    "vitest": "5.1.2"
   }
 }

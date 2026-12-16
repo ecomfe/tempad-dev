@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { suggestDepthLimit } from '@/mcp/semantic-tree'
+import { createGetCodeCacheContext } from '@/mcp/tools/code/cache'
 import { createCodeCheckpoint } from '@/mcp/tools/code/deadline'
+import { getChildOverflow } from '@/mcp/tools/code/styles/overflow'
 import { buildVisibleTree } from '@/mcp/tools/code/tree'
 
 vi.mock('@/mcp/semantic-tree', async (importOriginal) => ({
@@ -41,6 +43,84 @@ function createNode(
 }
 
 describe('mcp/tools/code/tree', () => {
+  it.each(['NONE', 'HORIZONTAL'] as const)(
+    'shares observed clipped overflow with semantics without eager work for %s layout',
+    (layoutMode) => {
+      vi.mocked(suggestDepthLimit).mockReturnValue(undefined)
+      const child = createNode('RECTANGLE', 'child')
+      const transform = vi.fn(() => [
+        [1, 0, 200],
+        [0, 1, 200]
+      ])
+      Object.defineProperty(child, 'relativeTransform', { get: transform })
+      const root = createNode(
+        'FRAME',
+        'root',
+        {
+          clipsContent: true,
+          layoutMode,
+          inferredAutoLayout: { layoutMode: 'HORIZONTAL' }
+        },
+        [child]
+      )
+      const cache = createGetCodeCacheContext()
+      const tree = buildVisibleTree([root], undefined, cache)
+      expect(transform).toHaveBeenCalledTimes(layoutMode === 'NONE' ? 1 : 0)
+      expect(tree.nodes.get(root.id)?.autoLayoutHint).toBeUndefined()
+      expect(getChildOverflow(root, cache)).toEqual({ x: true, y: true })
+      expect(transform).toHaveBeenCalledTimes(1)
+      transform.mockReturnValue([
+        [1, 0, 0],
+        [0, 1, 0]
+      ])
+      const nextRequest = createGetCodeCacheContext()
+      buildVisibleTree([root], undefined, nextRequest)
+      expect(getChildOverflow(root, nextRequest)).toEqual({
+        x: false,
+        y: false
+      })
+      expect(transform).toHaveBeenCalledTimes(2)
+    }
+  )
+
+  it('does not retain overflow from an interrupted scan', () => {
+    vi.mocked(suggestDepthLimit).mockReturnValue(undefined)
+    let interrupted = false
+    let left = 200
+    const child = createNode('RECTANGLE', 'child', { width: 10, height: 10 })
+    const transform = vi.fn(() => {
+      interrupted = true
+      return [
+        [1, 0, left],
+        [0, 1, 0]
+      ]
+    })
+    Object.defineProperty(child, 'relativeTransform', { get: transform })
+    const root = createNode(
+      'FRAME',
+      'root',
+      {
+        clipsContent: true,
+        layoutMode: 'NONE',
+        inferredAutoLayout: { layoutMode: 'HORIZONTAL' }
+      },
+      [child]
+    )
+    const cache = createGetCodeCacheContext()
+    expect(() =>
+      buildVisibleTree(
+        [root],
+        () => {
+          if (interrupted) throw new Error('deadline')
+        },
+        cache
+      )
+    ).toThrow('deadline')
+    left = 0
+    expect(getChildOverflow(root, cache)).toEqual({ x: false, y: false })
+    expect(transform).toHaveBeenCalledTimes(2)
+  })
+
   it.each([undefined, 0])('checks hidden children even at depth cap %s', (depthLimit) => {
     vi.mocked(suggestDepthLimit).mockReturnValue(depthLimit)
     let reads = 0
@@ -115,7 +195,10 @@ describe('mcp/tools/code/tree', () => {
   it('builds visible tree with semantic tags and composed hints', () => {
     vi.mocked(suggestDepthLimit).mockReturnValue(undefined)
 
-    const text = createNode('TEXT', 'text-1', { characters: 'a\nb' })
+    const text = createNode('TEXT', 'text-1', {
+      characters: 'a\nb',
+      absoluteRenderBounds: { x: 10.1234, y: 20.5678, width: 30.9876, height: 40.1111 }
+    })
     const image = createNode('RECTANGLE', 'image-1', {
       fills: [{ type: 'IMAGE', visible: true }]
     })
@@ -142,13 +225,7 @@ describe('mcp/tools/code/tree', () => {
           Swap: { type: 'INSTANCE_SWAP', value: 'skip' }
         },
         layoutMode: 'NONE',
-        inferredAutoLayout: { layoutMode: 'HORIZONTAL' },
-        absoluteRenderBounds: {
-          x: 10.1234,
-          y: 20.5678,
-          width: 30.9876,
-          height: 40.1111
-        }
+        inferredAutoLayout: { layoutMode: 'HORIZONTAL' }
       },
       [text, image, video, vector]
     )
@@ -166,7 +243,7 @@ describe('mcp/tools/code/tree', () => {
 
     const root = tree.nodes.get('instance-1')
     expect(root?.tag).toBe('div')
-    expect(root?.renderBounds).toEqual({
+    expect(tree.nodes.get('text-1')?.renderBounds).toEqual({
       x: 10.123,
       y: 20.568,
       width: 30.988,
@@ -186,6 +263,27 @@ describe('mcp/tools/code/tree', () => {
     expect(tree.nodes.get('video-1')?.assetKind).toBe('image')
     expect(tree.nodes.get('vector-1')?.tag).toBe('svg')
     expect(tree.nodes.get('vector-1')?.assetKind).toBe('vector')
+  })
+
+  it('classifies media once and only queries render bounds for nodes that consume them', () => {
+    vi.mocked(suggestDepthLimit).mockReturnValue(undefined)
+    const image = createNode('RECTANGLE', 'image')
+    const point = createNode('VECTOR', 'point', { width: 0, height: 0 })
+    const root = createNode('FRAME', 'root', {}, [image, point])
+    const fills = vi.fn(() => [{ type: 'IMAGE', visible: true }])
+    const renderBounds = vi.fn(() => ({ x: 0, y: 0, width: 1, height: 1 }))
+    const visible = vi.fn(() => true)
+    Object.defineProperty(image, 'fills', { get: fills })
+    for (const node of [root, image, point]) {
+      Object.defineProperty(node, 'absoluteRenderBounds', { get: renderBounds })
+      Object.defineProperty(node, 'visible', { get: visible })
+    }
+    const tree = buildVisibleTree([root])
+    expect(visible).toHaveBeenCalledTimes(3)
+    expect(fills).toHaveBeenCalledOnce()
+    expect(renderBounds).toHaveBeenCalledOnce()
+    expect(tree.nodes.get('point')?.renderBounds?.width).toBe(1)
+    expect(tree.nodes.get('image')).toMatchObject({ tag: 'img', assetKind: 'image' })
   })
 
   it('caps traversal at depth limit', () => {

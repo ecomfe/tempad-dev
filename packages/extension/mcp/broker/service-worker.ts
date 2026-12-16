@@ -8,11 +8,14 @@ import type {
   PageToBridgeMessage,
   RuntimeHelloMessage,
   TempadMcpErrorCode,
-  ToolCallMessage
+  ToolCallMessage,
+  TerminalReceipt,
+  ToolCompletionAckMessage
 } from '@tempad-dev/shared'
 
 import {
   MCP_MAX_ASSET_BYTES,
+  MCP_TOOL_TIMEOUT_MS,
   TEMPAD_MCP_BRIDGE_PROTOCOL_VERSION,
   TEMPAD_MCP_BROWSER_PROTOCOL_VERSION,
   TEMPAD_MCP_BROWSER_SOURCE,
@@ -27,10 +30,11 @@ import type { McpBrokerPort } from './sessions'
 import { readBoundedResponseBytes } from '../bounded-response'
 import { getFeedbackDraftScope } from '../design-feedback'
 import { base64ToBytes, bytesToBase64, digestMatchesAssetHash, sha256Hex } from '../encoding'
-import { coerceToolErrorPayload, createCodedError } from '../errors'
+import { canvasAbortedError, coerceToolErrorPayload, createCodedError } from '../errors'
 import {
   MCP_LOCAL_HOST_ORIGIN,
   MCP_LOCAL_HOST_PERMISSION_ERROR,
+  MCP_PERMISSION_CHANGE_MESSAGE,
   type McpPermissionMessageType,
   type McpPermissionResponse,
   isMcpPermissionMessage
@@ -45,9 +49,10 @@ type PageEnableMessage = Extract<PageToBridgeMessage, { type: 'mcp.enable' }>
 const BADGE_SELECTION_KEY = 'tempad.mcp.badge-selection'
 type BadgeSelection = { sessionId: string; tabId: number; documentId: string; fileKey: string }
 type AssetUploadMessage = Extract<PageToBridgeMessage, { type: 'mcp.uploadAsset' }>
-type AssetDownloadMessage = Extract<PageToBridgeMessage, { type: 'mcp.downloadAsset' }>
-type AssetDownloadResultPayload = NonNullable<
-  Extract<BridgeToPageMessage, { type: 'mcp.assetDownloadResult' }>['payload']
+type AssetRequest = Extract<PageToBridgeMessage, { type: 'mcp.uploadAsset' | 'mcp.downloadAsset' }>
+type AssetOutcome = Pick<
+  Extract<BridgeToPageMessage, { type: 'mcp.assetDownloadResult' }>,
+  'error' | 'payload'
 >
 
 export type McpBrokerHubClient = Pick<
@@ -55,6 +60,7 @@ export type McpBrokerHubClient = Pick<
   | 'getSnapshot'
   | 'sendActivate'
   | 'sendToolResult'
+  | 'sendToolCompletion'
   | 'sendSessions'
   | 'sendDesignAction'
   | 'start'
@@ -74,12 +80,23 @@ export class McpServiceWorkerBroker {
   private permissionRevision = 0
   private permissionChangeRevision = 0
   private readonly hubClient: McpBrokerHubClient
-  private readonly pendingToolCalls = new Map<string, string>()
-  private readonly portSessions = new WeakMap<McpBrokerPort, string>()
+  private readonly pendingToolCalls = new Map<
+    string,
+    {
+      sessionId: string
+      port: McpBrokerPort
+      receipt?: TerminalReceipt
+      completed?: true
+    }
+  >()
+  private readonly assetTransfers = new Map<AbortController, McpBrokerPort>()
+  private assetAuthority: { gatewayId: string | null; url: string } | null = null
+  // A null entry retires a disconnected or superseded port.
+  private readonly portSessions = new WeakMap<McpBrokerPort, string | null>()
   private readonly sessions = new McpSessionRegistry()
   private readonly serializeTaskState = createSerialQueue()
   private reviewStore: DesignReviews | undefined
-  private readonly restoredReviews = new Map<string, string>()
+  private readonly restoredReviews = new Map<string, Set<string>>()
   private feedbackDraftStore: FeedbackDraftStore | undefined
   private readonly designTasks = new Map<string, DesignTask>()
 
@@ -89,7 +106,13 @@ export class McpServiceWorkerBroker {
       new McpHubClient(
         {
           onSnapshot: (snapshot) => this.handleHubSnapshot(snapshot),
-          onToolCall: (message) => this.routeToolCall(message),
+          onToolCall: (message) => {
+            // Deliver the Hub's review membership before acknowledging its binding.
+            if (message.payload.name !== '__begin_design') return this.routeToolCall(message)
+            void this.serializeTaskState(async () => this.routeToolCall(message))
+          },
+          onToolCompletionAck: (message) => this.handleToolCompletionAck(message),
+          onKeepalive: () => this.flushToolCompletions(),
           onDesignTask: (message) => {
             void this.routeDesignTask(message).catch(() => {
               /* Retry on the next session update. */
@@ -110,6 +133,12 @@ export class McpServiceWorkerBroker {
   }
 
   start(): void {
+    browser.permissions?.onAdded?.addListener((permissions) => {
+      if (!permissions.origins?.includes(MCP_LOCAL_HOST_ORIGIN)) return
+      void this.restorePermission().catch(() => {
+        // A tab may navigate or close before the permission notification arrives.
+      })
+    })
     browser.permissions?.onRemoved?.addListener((permissions) => {
       if (!permissions.origins?.includes(MCP_LOCAL_HOST_ORIGIN)) return
       this.permissionRevision++
@@ -154,6 +183,7 @@ export class McpServiceWorkerBroker {
   }
 
   private handlePortMessage(port: McpBrokerPort, raw: unknown): void {
+    if (this.portSessions.get(port) === null) return
     const message = parsePageToBridgeMessage(raw)
     if (!message) return
 
@@ -185,16 +215,18 @@ export class McpServiceWorkerBroker {
         this.forwardToolResult(port, message)
         break
       case 'mcp.uploadAsset':
-        void this.uploadAsset(port, message)
-        break
       case 'mcp.downloadAsset':
-        void this.downloadAsset(port, message)
+        void this.transferAsset(port, message)
         break
     }
   }
 
   private reviews(): DesignReviews {
-    return (this.reviewStore ??= new DesignReviews(browser.storage.local))
+    return (this.reviewStore ??= new DesignReviews(browser.storage.local, (fileKey, taskId) =>
+      taskId
+        ? this.designTasks.get(taskId)
+        : [...this.designTasks.values()].find((task) => task.target.fileKey === fileKey)
+    ))
   }
 
   private drafts(): FeedbackDraftStore {
@@ -202,12 +234,12 @@ export class McpServiceWorkerBroker {
   }
 
   private assertFeedbackScope(sessionId: string, scope: FeedbackDraftScope): void {
-    const task = this.designTasks.get(scope.fileKey)
+    const task = this.designTasks.get(scope.taskId)
     if (
       this.sessions.get(sessionId)?.document?.fileKey !== scope.fileKey ||
-      task?.taskId !== scope.taskId ||
+      task?.target.fileKey !== scope.fileKey ||
       task.reviewClosed ||
-      this.reviews().get(scope.fileKey)?.reviewClosed ||
+      this.reviews().get(scope.fileKey, scope.taskId)?.reviewClosed ||
       task?.target.sessionId !== sessionId ||
       task.client?.kind !== scope.clientKind ||
       task.client.sessionId !== scope.conversationId
@@ -233,7 +265,7 @@ export class McpServiceWorkerBroker {
       // Drafts belong to the saved task/file/conversation, not a live page or agent connection.
       if (this.sessions.get(message.sessionId)?.document?.fileKey !== message.request.scope.fileKey)
         throw new Error('Comments are unavailable in this file.')
-      const review = this.reviews().get(message.request.scope.fileKey)
+      const review = this.reviews().get(message.request.scope.fileKey, message.request.scope.taskId)
       if (
         !['load', 'clear'].includes(message.request.operation) &&
         review?.taskId === message.request.scope.taskId &&
@@ -268,9 +300,10 @@ export class McpServiceWorkerBroker {
       if (message.action.action === 'done') {
         const fileKey = this.sessions.get(message.sessionId)?.document?.fileKey
         const task = fileKey
-          ? (this.designTasks.get(fileKey) ?? this.reviews().get(fileKey))
+          ? (this.designTasks.get(message.action.taskId) ??
+            this.reviews().get(fileKey, message.action.taskId))
           : undefined
-        if (!task || task.taskId !== message.action.taskId)
+        if (!task || task.target.fileKey !== fileKey)
           throw new Error('This design review is unavailable.')
         if (!['completed', 'cancelled'].includes(task.status))
           throw new Error('Stop this task before closing its review.')
@@ -279,7 +312,7 @@ export class McpServiceWorkerBroker {
           task,
           scope ? (values) => this.drafts().closeReview(scope, values) : undefined
         )
-        this.designTasks.set(closed.target.fileKey, closed)
+        this.designTasks.set(closed.taskId, closed)
         // Sessions synchronize durable Done first on every reconnect. A local receipt
         // allows dismissal while the Hub is offline, without losing the closure.
         this.publishSessions()
@@ -295,13 +328,19 @@ export class McpServiceWorkerBroker {
       if (message.action.action === 'stop') {
         const fileKey = this.sessions.get(message.sessionId)?.document?.fileKey
         const task = fileKey
-          ? (this.designTasks.get(fileKey) ?? this.reviews().get(fileKey))
+          ? (this.designTasks.get(message.action.taskId) ??
+            this.reviews().get(fileKey, message.action.taskId))
           : undefined
-        if (task?.taskId === message.action.taskId) {
+        if (task && task.target.fileKey === fileKey) {
           const stopped = { ...task, status: 'cancelled' as const, operation: null }
-          this.designTasks.set(task.target.fileKey, stopped)
+          this.designTasks.set(task.taskId, stopped)
           await this.reviews()
-            .save(stopped)
+            .save(
+              stopped,
+              this.reviews()
+                .list(task.target.fileKey)
+                .map((peer) => peer.taskId)
+            )
             .catch(() => {})
         }
         try {
@@ -317,7 +356,7 @@ export class McpServiceWorkerBroker {
           // The page has already stopped the task even if host delivery fails.
         } finally {
           // Stop must reach the Hub before a cancelled snapshot makes it an already-ended no-op.
-          if (task?.taskId === message.action.taskId) this.publishSessions()
+          if (task && task.target.fileKey === fileKey) this.publishSessions()
         }
         await this.handleDesignActionResult(message.sessionId, {
           requestId: message.action.requestId,
@@ -375,6 +414,21 @@ export class McpServiceWorkerBroker {
     }
   }
 
+  private async restorePermission(): Promise<void> {
+    const { granted } = await this.handlePermissionMessage('mcp.permissions.contains')
+    if (!granted) return
+    // Initially denied pages have no registered port. Wake only Figma content scripts;
+    // each enabled script rechecks permission before opening its own port.
+    const tabs = await browser.tabs.query({ url: `${TEMPAD_MCP_FIGMA_ORIGIN}/*` })
+    await Promise.allSettled(
+      tabs.flatMap((tab) =>
+        tab.id === undefined
+          ? []
+          : [browser.tabs.sendMessage(tab.id, MCP_PERMISSION_CHANGE_MESSAGE)]
+      )
+    )
+  }
+
   private async handlePermissionMessage(
     type: McpPermissionMessageType
   ): Promise<McpPermissionResponse> {
@@ -405,7 +459,7 @@ export class McpServiceWorkerBroker {
     if (granted)
       void this.identityReady.then(() => {
         if (acceptedRevision === this.permissionRevision && this.sessions.size > 0)
-          this.hubClient.start()
+          this.hubClient.start({ immediate: method === 'request' })
       })
     else this.hubClient.stop()
     if (wasMissing !== this.permissionMissing) this.broadcastState()
@@ -413,13 +467,6 @@ export class McpServiceWorkerBroker {
   }
 
   private enableSession(port: McpBrokerPort, message: PageEnableMessage): void {
-    const existingSessionId = this.portSessions.get(port)
-    if (existingSessionId && existingSessionId !== message.sessionId) {
-      this.unregisterSession(
-        existingSessionId,
-        'Figma session was replaced before providing a result.'
-      )
-    }
     const existingSession = this.sessions.get(message.sessionId)
     if (existingSession && existingSession.port !== port) {
       if (
@@ -427,18 +474,32 @@ export class McpServiceWorkerBroker {
         existingSession.port.sender?.documentId !== port.sender?.documentId
       )
         return
-      this.portSessions.delete(existingSession.port)
+      this.portSessions.set(existingSession.port, null)
+      this.abortAssetTransfers(existingSession.port)
+      this.notifySessionReplaced(existingSession.port, message.sessionId)
     }
 
-    if (message.reviewTask && message.reviewTask.target.fileKey === message.document?.fileKey) {
-      const saved = message.reviewTask
+    const existingSessionId = this.portSessions.get(port)
+    if (existingSessionId && existingSessionId !== message.sessionId) {
+      this.unregisterSession(
+        existingSessionId,
+        'Figma session was replaced before providing a result.'
+      )
+      this.notifySessionReplaced(port, existingSessionId)
+    }
+
+    const savedTasks = message.reviewTasks ?? (message.reviewTask ? [message.reviewTask] : [])
+    for (const saved of savedTasks) {
+      if (saved.target.fileKey !== message.document?.fileKey) continue
       void this.reviews()
         .restore(saved)
         .finally(() => {
           if (this.portSessions.get(port) !== message.sessionId) return
-          this.restoredReviews.set(message.sessionId, saved.taskId)
+          const ids = this.restoredReviews.get(message.sessionId) ?? new Set<string>()
+          ids.add(saved.taskId)
+          this.restoredReviews.set(message.sessionId, ids)
           this.publishSessions()
-          const review = this.reviews().get(saved.target.fileKey)
+          const review = this.reviews().get(saved.target.fileKey, saved.taskId)
           if (review?.reviewClosed) this.broadcastReviewClosed(review)
         })
         .catch(() => {
@@ -455,6 +516,25 @@ export class McpServiceWorkerBroker {
     this.restoreSelection()
     this.startHubWhenReady()
     this.broadcastState()
+  }
+
+  private notifySessionReplaced(port: McpBrokerPort, sessionId: string): void {
+    try {
+      port.postMessage({
+        payload: {
+          activeSessionId: null,
+          errorMessage: 'Agent disconnected.',
+          sessionCount: 0,
+          sessionId,
+          status: 'connecting'
+        },
+        source: TEMPAD_MCP_BROWSER_SOURCE,
+        type: 'mcp.state',
+        version: TEMPAD_MCP_BROWSER_PROTOCOL_VERSION
+      } satisfies BridgeToPageMessage)
+    } catch {
+      // This port no longer owns the old registration.
+    }
   }
 
   private startHubWhenReady(): void {
@@ -494,71 +574,121 @@ export class McpServiceWorkerBroker {
     message: Extract<PageToBridgeMessage, { type: 'mcp.toolResult' }>
   ): void {
     if (this.portSessions.get(port) !== message.sessionId) return
-    const pendingSessionId = this.pendingToolCalls.get(message.callId)
-    if (pendingSessionId !== message.sessionId) {
+    const pending = this.pendingToolCalls.get(message.callId)
+    if (
+      !pending ||
+      pending.sessionId !== message.sessionId ||
+      pending.port !== port ||
+      pending.completed
+    ) {
       return
     }
-    this.pendingToolCalls.delete(message.callId)
+    // Only a page's actual terminal response proves execution ended. A synthetic
+    // port-disconnection error must never become a completion receipt.
+    if (pending.receipt && message.error?.code !== TEMPAD_MCP_ERROR_CODES.EXTENSION_DISCONNECTED) {
+      pending.completed = true
+    } else {
+      this.pendingToolCalls.delete(message.callId)
+    }
     this.hubClient.sendToolResult(
       message.error !== undefined
         ? { error: message.error, id: message.callId, type: 'toolResult' }
         : { id: message.callId, payload: message.payload, type: 'toolResult' }
     )
+    this.flushToolCompletions()
   }
 
-  private async uploadAsset(port: McpBrokerPort, message: AssetUploadMessage): Promise<void> {
-    if (this.portSessions.get(port) !== message.sessionId) return
+  private handleToolCompletionAck(message: ToolCompletionAckMessage): void {
+    const pending = this.pendingToolCalls.get(message.id)
+    if (
+      pending?.completed &&
+      pending.receipt?.generation === message.generation &&
+      pending.receipt.receiptId === message.receiptId
+    )
+      this.pendingToolCalls.delete(message.id)
+  }
 
-    const { assetServerUrl } = this.hubClient.getSnapshot()
-    if (!assetServerUrl) {
-      this.sendAssetUploadResult(port, message, {
-        code: TEMPAD_MCP_ERROR_CODES.ASSET_SERVER_NOT_CONFIGURED,
-        message: 'Asset server URL is not configured.'
+  private flushToolCompletions(): void {
+    const snapshot = this.hubClient.getSnapshot()
+    if (snapshot.status !== 'connected') return
+    for (const [id, pending] of this.pendingToolCalls) {
+      if (
+        !pending.completed ||
+        !pending.receipt ||
+        (!snapshot.durableTerminalReceipts &&
+          pending.receipt.generation !== snapshot.terminalReceiptGeneration)
+      )
+        continue
+      if (this.sessions.get(pending.sessionId)?.port !== pending.port) {
+        this.pendingToolCalls.delete(id)
+        continue
+      }
+      this.hubClient.sendToolCompletion({ type: 'toolCompletion', id, ...pending.receipt })
+    }
+  }
+
+  private async transferAsset(port: McpBrokerPort, message: AssetRequest): Promise<void> {
+    if (this.portSessions.get(port) !== message.sessionId) return
+    const authority = this.assetAuthority
+    if (!authority) {
+      this.sendAssetResult(port, message, {
+        error: {
+          code: TEMPAD_MCP_ERROR_CODES.ASSET_SERVER_NOT_CONFIGURED,
+          message: 'Asset server URL is not configured.'
+        }
       })
       return
     }
 
+    const controller = new AbortController()
+    const { signal } = controller
+    this.assetTransfers.set(controller, port)
+    // The page drops its pending request at the same limit, even without a disconnect.
+    const timer = setTimeout(() => controller.abort(), MCP_TOOL_TIMEOUT_MS)
+    let outcome: AssetOutcome = {}
     try {
-      await uploadAssetToServer(assetServerUrl, message.payload)
-      this.sendAssetUploadResult(port, message)
-    } catch (error) {
-      this.sendAssetUploadResult(port, message, {
-        message: error instanceof Error ? error.message : 'Failed to upload asset.'
-      })
+      if (message.type === 'mcp.uploadAsset') {
+        await uploadAssetToServer(authority.url, message.payload, signal)
+      } else {
+        outcome.payload = await downloadAssetFromServer(authority.url, message.payload.hash, signal)
+      }
+    } catch (caught) {
+      if (signal.aborted) return
+      const error = coerceToolErrorPayload(caught)
+      if (message.type === 'mcp.downloadAsset')
+        error.code ??= TEMPAD_MCP_ERROR_CODES.ASSET_BRIDGE_UNAVAILABLE
+      outcome = { error }
+    } finally {
+      clearTimeout(timer)
+      this.assetTransfers.delete(controller)
     }
+    if (!signal.aborted) this.sendAssetResult(port, message, outcome)
   }
 
-  private async downloadAsset(port: McpBrokerPort, message: AssetDownloadMessage): Promise<void> {
-    if (this.portSessions.get(port) !== message.sessionId) return
-    const { assetServerUrl } = this.hubClient.getSnapshot()
-    if (!assetServerUrl) {
-      this.sendAssetDownloadResult(port, message, undefined, {
-        code: TEMPAD_MCP_ERROR_CODES.ASSET_SERVER_NOT_CONFIGURED,
-        message: 'Asset server URL is not configured.'
-      })
-      return
-    }
-    try {
-      const payload = await downloadAssetFromServer(assetServerUrl, message.payload.hash)
-      this.sendAssetDownloadResult(port, message, payload)
-    } catch (error) {
-      const payload = coerceToolErrorPayload(error)
-      this.sendAssetDownloadResult(port, message, undefined, {
-        code: payload.code ?? TEMPAD_MCP_ERROR_CODES.ASSET_BRIDGE_UNAVAILABLE,
-        message: payload.message
-      })
+  private abortAssetTransfers(port?: McpBrokerPort): void {
+    for (const [controller, owner] of this.assetTransfers) {
+      if (port && port !== owner) continue
+      this.assetTransfers.delete(controller)
+      controller.abort()
     }
   }
 
   private handlePortDisconnect(port: McpBrokerPort): void {
     const sessionId = this.portSessions.get(port)
-    if (!sessionId) return
-    this.disableSession(port, sessionId, false)
+    if (sessionId) this.disableSession(port, sessionId, false)
+    this.portSessions.set(port, null)
   }
 
   private handleHubSnapshot(snapshot: ReturnType<McpBrokerHubClient['getSnapshot']>): void {
     if (snapshot.registeredId !== this.connectedHubId) {
-      this.pendingToolCalls.clear()
+      for (const [id, pending] of this.pendingToolCalls) {
+        if (
+          !pending.receipt ||
+          (!snapshot.durableTerminalReceipts &&
+            pending.receipt.generation !== snapshot.terminalReceiptGeneration)
+        )
+          this.pendingToolCalls.delete(id)
+      }
       if (snapshot.status === 'connected') void this.refreshOpenTabs()
     }
     if (snapshot.registeredId && snapshot.registeredId !== this.connectedHubId) {
@@ -566,9 +696,25 @@ export class McpServiceWorkerBroker {
     }
     this.connectedHubId = snapshot.registeredId
     this.broadcastState()
+    // broadcastState publishes the current inventory first, on the same socket.
+    this.flushToolCompletions()
   }
 
   private routeToolCall(message: ToolCallMessage): void {
+    if (this.pendingToolCalls.has(message.id)) return
+    const rejectBeforeDelivery = (code: TempadMcpErrorCode, messageText: string): void => {
+      const error = createCodedError(code, messageText)
+      const failure = message.payload.name === 'apply_canvas' ? canvasAbortedError(error) : error
+      this.sendToolError(message.id, failure.code, failure.message)
+    }
+    if (this.pendingToolCalls.size >= 128) {
+      this.sendToolError(
+        message.id,
+        TEMPAD_MCP_ERROR_CODES.EXTENSION_DELIVERY_FAILED,
+        'Too many calls await completion acknowledgment. This call was not delivered to Figma.'
+      )
+      return
+    }
     const activeSession = message.route
       ? this.sessions.get(message.route.sessionId)
       : this.sessions.getActive()
@@ -577,20 +723,29 @@ export class McpServiceWorkerBroker {
       (message.route.gatewayId !== this.connectedHubId ||
         activeSession?.document?.fileKey !== message.route.fileKey)
     ) {
-      this.sendToolError(
-        message.id,
+      rejectBeforeDelivery(
         TEMPAD_MCP_ERROR_CODES.DESIGN_TARGET_CHANGED,
         'The requested Figma runtime is no longer connected. No other tab was selected.'
       )
       return
     }
     if (!activeSession) {
-      this.sendToolError(
-        message.id,
+      rejectBeforeDelivery(
         TEMPAD_MCP_ERROR_CODES.NO_ACTIVE_EXTENSION,
         'No active TemPad Dev Figma session available.'
       )
       return
+    }
+
+    if (message.payload.name === 'apply_canvas' && activeSession.document) {
+      const review = this.reviews().get(activeSession.document.fileKey, message.route?.taskId)
+      if (review?.status === 'cancelled') {
+        rejectBeforeDelivery(
+          TEMPAD_MCP_ERROR_CODES.DESIGN_TASK_INACTIVE,
+          'This task was stopped. Begin a new task before writing.'
+        )
+        return
+      }
     }
 
     const bridgeMessage: BridgeToPageMessage = {
@@ -604,15 +759,23 @@ export class McpServiceWorkerBroker {
 
     try {
       activeSession.port.postMessage(bridgeMessage)
-      this.pendingToolCalls.set(message.id, activeSession.sessionId)
+      this.pendingToolCalls.set(message.id, {
+        sessionId: activeSession.sessionId,
+        port: activeSession.port,
+        ...(message.terminalReceipt?.generation ===
+        this.hubClient.getSnapshot().terminalReceiptGeneration
+          ? { receipt: message.terminalReceipt }
+          : {})
+      })
     } catch {
       this.unregisterSession(
         activeSession.sessionId,
         'Figma session disconnected before receiving a tool call.'
       )
+      this.disconnectPort(activeSession.port)
       this.sendToolError(
         message.id,
-        TEMPAD_MCP_ERROR_CODES.EXTENSION_DISCONNECTED,
+        TEMPAD_MCP_ERROR_CODES.EXTENSION_DELIVERY_FAILED,
         'Figma session disconnected before receiving a tool call.'
       )
       this.stopHubIfIdle()
@@ -625,6 +788,7 @@ export class McpServiceWorkerBroker {
     const session = this.sessions.get(sessionId)
     if (session) {
       this.portSessions.delete(session.port)
+      this.abortAssetTransfers(session.port)
     }
     this.sessions.unregister(sessionId)
     this.restoreSelection()
@@ -635,9 +799,10 @@ export class McpServiceWorkerBroker {
   }
 
   private rejectPendingForSession(sessionId: string, message: string): void {
-    for (const [callId, pendingSessionId] of this.pendingToolCalls) {
-      if (pendingSessionId !== sessionId) continue
+    for (const [callId, pending] of this.pendingToolCalls) {
+      if (pending.sessionId !== sessionId) continue
       this.pendingToolCalls.delete(callId)
+      if (pending.completed) continue
       this.sendToolError(callId, TEMPAD_MCP_ERROR_CODES.EXTENSION_DISCONNECTED, message)
     }
   }
@@ -653,54 +818,32 @@ export class McpServiceWorkerBroker {
     })
   }
 
-  private sendAssetUploadResult(
-    port: McpBrokerPort,
-    request: AssetUploadMessage,
-    error?: { code?: TempadMcpErrorCode; message: string }
-  ): void {
+  private sendAssetResult(port: McpBrokerPort, request: AssetRequest, outcome: AssetOutcome): void {
+    if (this.portSessions.get(port) !== request.sessionId) return
     const message: BridgeToPageMessage = {
-      ...(error ? { error } : {}),
+      ...outcome,
       requestId: request.requestId,
       sessionId: request.sessionId,
       source: TEMPAD_MCP_BROWSER_SOURCE,
-      type: 'mcp.assetUploadResult',
+      type:
+        request.type === 'mcp.uploadAsset' ? 'mcp.assetUploadResult' : 'mcp.assetDownloadResult',
       version: TEMPAD_MCP_BROWSER_PROTOCOL_VERSION
     }
     try {
       port.postMessage(message)
     } catch {
-      this.unregisterSession(
-        request.sessionId,
-        'Figma session disconnected before receiving asset upload result.'
-      )
-      this.stopHubIfIdle()
-      this.broadcastState()
+      this.handlePortDisconnect(port)
+      this.disconnectPort(port)
     }
   }
 
-  private sendAssetDownloadResult(
-    port: McpBrokerPort,
-    request: AssetDownloadMessage,
-    payload?: AssetDownloadResultPayload,
-    error?: { code?: TempadMcpErrorCode; message: string }
-  ): void {
-    const message: BridgeToPageMessage = {
-      ...(error ? { error } : { payload: payload! }),
-      requestId: request.requestId,
-      sessionId: request.sessionId,
-      source: TEMPAD_MCP_BROWSER_SOURCE,
-      type: 'mcp.assetDownloadResult',
-      version: TEMPAD_MCP_BROWSER_PROTOCOL_VERSION
-    }
+  private disconnectPort(port: McpBrokerPort): void {
+    // A failed post may not have emitted onDisconnect yet. Notify the content bridge.
+    this.portSessions.set(port, null)
     try {
-      port.postMessage(message)
+      port.disconnect()
     } catch {
-      this.unregisterSession(
-        request.sessionId,
-        'Figma session disconnected before receiving asset download result.'
-      )
-      this.stopHubIfIdle()
-      this.broadcastState()
+      // The port may already be closed.
     }
   }
 
@@ -712,15 +855,27 @@ export class McpServiceWorkerBroker {
 
   private broadcastState(): void {
     const snapshot = this.hubClient.getSnapshot()
+    const assetUrl =
+      !this.permissionMissing && snapshot.status === 'connected' ? snapshot.assetServerUrl : null
+    if (
+      (this.assetAuthority?.url ?? null) !== assetUrl ||
+      (assetUrl && this.assetAuthority?.gatewayId !== snapshot.registeredId)
+    ) {
+      this.abortAssetTransfers()
+      this.assetAuthority = assetUrl ? { gatewayId: snapshot.registeredId, url: assetUrl } : null
+    }
     const brokerIsActive =
       snapshot.registeredId !== null && snapshot.activeId === snapshot.registeredId
+    const selectedTabUnavailable =
+      this.selection != null && !this.sessions.get(this.selection.sessionId)
     const commonState = {
       activeSessionId: brokerIsActive ? this.sessions.getActiveId() : null,
       gatewayId: snapshot.registeredId,
-      assetServerUrl: snapshot.assetServerUrl,
+      assetServerUrl: assetUrl,
       errorMessage: this.permissionMissing
         ? MCP_LOCAL_HOST_PERMISSION_ERROR
-        : snapshot.errorMessage,
+        : (snapshot.errorMessage ??
+          (selectedTabUnavailable ? 'The selected Figma tab is unavailable.' : null)),
       sessionCount: this.sessions.size,
       status: this.permissionMissing
         ? 'connecting'
@@ -751,6 +906,7 @@ export class McpServiceWorkerBroker {
           session.sessionId,
           'Figma session disconnected before receiving MCP state.'
         )
+        this.disconnectPort(session.port)
         removedSession = true
       }
     }
@@ -779,14 +935,21 @@ export class McpServiceWorkerBroker {
       ...(openTabIds ? { openTabIds } : {}),
       activeSessionId: this.sessions.getActiveId(),
       reviews: this.sessions.list().flatMap((session) => {
-        const task = session.document && this.reviews().get(session.document.fileKey)
-        return task &&
-          (task.reviewClosed ||
-            task.status === 'cancelled' ||
-            task.target.sessionId === session.sessionId ||
-            this.restoredReviews.get(session.sessionId) === task.taskId)
-          ? [{ sessionId: session.sessionId, task }]
-          : []
+        if (!session.document) return []
+        const { fileKey } = session.document
+        const live = [...this.designTasks.values()].some((task) => task.target.fileKey === fileKey)
+        return this.reviews()
+          .list(fileKey)
+          .flatMap((saved) => {
+            if (live && !this.designTasks.has(saved.taskId)) return []
+            const task = this.reviews().get(fileKey, saved.taskId)!
+            return task.reviewClosed ||
+              task.status === 'cancelled' ||
+              task.target.sessionId === session.sessionId ||
+              this.restoredReviews.get(session.sessionId)?.has(task.taskId)
+              ? [{ sessionId: session.sessionId, task }]
+              : []
+          })
       }),
       sessions: this.sessions
         .list()
@@ -889,7 +1052,8 @@ export class McpServiceWorkerBroker {
       else await browser.storage.local.set({ [key]: this.browserId })
       await this.reviews().ready()
     } catch {
-      // The current connection can still work; recovery will require live session evidence.
+      // Connection can still work, but without the saved browser ID the Hub cannot
+      // authenticate reviews bound to the previous identity.
     }
   }
 
@@ -941,13 +1105,16 @@ export class McpServiceWorkerBroker {
   ): Promise<void> {
     if (!gatewayId || gatewayId !== this.connectedHubId) return
     const fileKey = message.task.target.fileKey
-    const previous = this.designTasks.get(fileKey)
+    const previous = this.designTasks.get(message.task.taskId)
     if (previous && message.task.revision < previous.revision) return
     const task = await this.reviews()
-      .save(message.task)
-      .catch(() => message.task)
+      .save(message.task, message.peerIds)
+      .catch(() => this.reviews().preserveFences(message.task))
     if (gatewayId !== this.connectedHubId) return
-    this.designTasks.set(fileKey, task)
+    for (const [id, other] of this.designTasks)
+      if (other.target.fileKey === fileKey && id !== task.taskId && !message.peerIds?.includes(id))
+        this.designTasks.delete(id)
+    this.designTasks.set(task.taskId, task)
     for (const session of this.sessions.list()) {
       if (session.document?.fileKey !== fileKey) continue
       const state: BridgeToPageMessage = {
@@ -955,6 +1122,7 @@ export class McpServiceWorkerBroker {
         source: TEMPAD_MCP_BROWSER_SOURCE,
         version: TEMPAD_MCP_BROWSER_PROTOCOL_VERSION,
         gatewayId: this.connectedHubId,
+        ...(message.peerIds ? { peerIds: message.peerIds } : {}),
         task
       }
       try {
@@ -964,6 +1132,7 @@ export class McpServiceWorkerBroker {
           session.sessionId,
           'Figma session disconnected during task synchronization.'
         )
+        this.disconnectPort(session.port)
       }
     }
   }
@@ -979,18 +1148,24 @@ function extensionRuntimeIdentity(): RuntimeHelloMessage | null {
     type: 'runtimeHello',
     protocolVersion: TEMPAD_MCP_BRIDGE_PROTOCOL_VERSION,
     extensionVersion: manifest.version,
+    ...(typeof __TEMPAD_RUNTIME_PROFILE__ !== 'undefined' &&
+    __TEMPAD_RUNTIME_PROFILE__.kind === 'checkout'
+      ? { runtimeProfile: __TEMPAD_RUNTIME_PROFILE__ }
+      : {}),
     extensionRuntimeFingerprint: runtimeFingerprint
   }
 }
 
 async function uploadAssetToServer(
   assetServerUrl: string,
-  payload: AssetUploadMessage['payload']
+  payload: AssetUploadMessage['payload'],
+  signal: AbortSignal
 ): Promise<void> {
-  const response = await fetch(`${assetServerUrl}/assets/${payload.hash}`, {
-    body: new Blob([base64ToBytes(payload.base64)], { type: payload.mimeType }),
+  const response = await fetchAsset(`${assetServerUrl}/assets/${payload.hash}`, {
+    body: base64ToBytes(payload.base64),
     headers: buildAssetUploadHeaders(payload),
-    method: 'POST'
+    method: 'POST',
+    signal
   })
 
   try {
@@ -1004,10 +1179,12 @@ async function uploadAssetToServer(
 
 async function downloadAssetFromServer(
   assetServerUrl: string,
-  hash: string
-): Promise<AssetDownloadResultPayload> {
-  const response = await fetch(`${assetServerUrl}/assets/${hash}`, { method: 'GET' })
+  hash: string,
+  signal: AbortSignal
+): Promise<NonNullable<AssetOutcome['payload']>> {
+  const response = await fetchAsset(`${assetServerUrl}/assets/${hash}`, { method: 'GET', signal })
   try {
+    signal.throwIfAborted()
     if (response.status === 404) {
       throw createCodedError(
         TEMPAD_MCP_ERROR_CODES.ASSET_NOT_FOUND,
@@ -1026,7 +1203,9 @@ async function downloadAssetFromServer(
         `Asset "${hash}" exceeds the ${MCP_MAX_ASSET_BYTES}-byte bridge limit.`
       )
     const bytes = await readBoundedResponseBytes(response, MCP_MAX_ASSET_BYTES, tooLarge)
+    signal.throwIfAborted()
     const actual = await sha256Hex(bytes)
+    signal.throwIfAborted()
     if (!digestMatchesAssetHash(actual, hash)) {
       throw createCodedError(
         TEMPAD_MCP_ERROR_CODES.ASSET_HASH_MISMATCH,
@@ -1042,6 +1221,17 @@ async function downloadAssetFromServer(
     }
   } finally {
     if (response.body && !response.bodyUsed) await response.body.cancel().catch(() => {})
+  }
+}
+
+async function fetchAsset(url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init)
+  } catch {
+    throw createCodedError(
+      TEMPAD_MCP_ERROR_CODES.ASSET_BRIDGE_UNAVAILABLE,
+      'MCP asset server is unavailable.'
+    )
   }
 }
 

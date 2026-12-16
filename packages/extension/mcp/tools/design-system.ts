@@ -17,9 +17,11 @@ import type {
 } from '@tempad-dev/shared'
 
 import {
+  MCP_GET_DESIGN_SYSTEM_TIMEOUT_MS,
   MCP_TOOL_INLINE_BUDGET_BYTES,
+  MCP_TOOL_TIMEOUT_MS,
   buildGetDesignSystemToolResult,
-  measureCallToolResultBytes,
+  measureToolResultBudgetBytes,
   utf8Bytes
 } from '@tempad-dev/shared'
 
@@ -34,6 +36,7 @@ import {
   getVariableById,
   getVariableCollectionById
 } from '../local-resources'
+import { withNativeReadDeadline } from '../read-deadline'
 import { collectVariableAliasIds } from '../variable-references'
 import {
   CANVAS_KEY_NAMESPACE,
@@ -45,12 +48,14 @@ import {
   readAuthoringKey
 } from './canvas/identity'
 import {
+  readCatalogScope,
   registerDesignSystemCatalog,
   requireDesignSystemCatalog,
   type CatalogCollection,
   type CatalogComponent,
   type CatalogComponentProperty,
-  type CatalogEntry
+  type CatalogEntry,
+  type DesignSystemCatalog
 } from './design-system-catalog'
 import { queryAvailableFonts } from './fonts'
 
@@ -208,13 +213,14 @@ function describeComponent(component: ComponentNode, page: Pick<PageNode, 'id' |
   }
 }
 
-async function collectComponents(warnings: string[], pageId?: string) {
+async function collectComponents(warnings: string[], checkpoint: () => void, pageId?: string) {
   const components: ReturnType<typeof describeComponent>[] = []
   let unreadablePages = 0
   let unreadableComponents = 0
   const readComponents = (page: PageNode) => {
     const nodes = page.findAllWithCriteria({ types: ['COMPONENT'] })
     for (const component of nodes) {
+      checkpoint()
       try {
         components.push(describeComponent(component, page))
       } catch {
@@ -246,14 +252,17 @@ async function collectComponents(warnings: string[], pageId?: string) {
     const page = pages.find((candidate) => candidate.id === pageId)
     if (!page) throw new Error(`Page "${pageId}" does not exist in this file.`)
     if (page.id !== figma.currentPage.id) await page.loadAsync()
+    checkpoint()
     readComponents(page)
     reportUnreadableComponents()
     return components
   }
   for (const page of pages) {
+    checkpoint()
     try {
       readComponents(page)
     } catch {
+      checkpoint()
       unreadablePages += 1
     }
   }
@@ -293,12 +302,17 @@ function queryPages(cursor = 0): DesignSystemPagesResult {
   }
 }
 
-async function collectVariables(referencedDefinitionIds: Set<string>, warnings: string[]) {
+async function collectVariables(
+  referencedDefinitionIds: Set<string>,
+  warnings: string[],
+  checkpoint: () => void
+) {
   try {
     const [localVariables, localCollections] = await Promise.all([
       getLocalVariables(),
       getLocalVariableCollections()
     ])
+    checkpoint()
     const variablesById = new Map(localVariables.map((variable) => [variable.id, variable]))
     const referencedVariableIds = new Set([
       ...referencedDefinitionIds,
@@ -322,10 +336,12 @@ async function collectVariables(referencedDefinitionIds: Set<string>, warnings: 
     )
     let unreadableVariable = false
     while (pendingVariableIds.length) {
+      checkpoint()
       pendingVariableIds.forEach((id) => attemptedVariableIds.add(id))
       const remoteVariables = await Promise.all(
         pendingVariableIds.map((id) => readOrNull(() => getVariableById(id)))
       )
+      checkpoint()
       const aliasIds = new Set<string>()
       for (const variable of remoteVariables) {
         if (!variable) {
@@ -358,9 +374,11 @@ async function collectVariables(referencedDefinitionIds: Set<string>, warnings: 
           .filter((id) => !collectionsById.has(id))
       )
     ]
+    checkpoint()
     const remoteCollections = await Promise.all(
       remoteCollectionIds.map((id) => readOrNull(() => getVariableCollectionById(id)))
     )
+    checkpoint()
     for (const collection of remoteCollections) {
       if (collection) collectionsById.set(collection.id, collection)
     }
@@ -440,6 +458,7 @@ async function collectVariables(referencedDefinitionIds: Set<string>, warnings: 
       })
     }
   } catch {
+    checkpoint()
     warnings.push('Variables could not be read in the current Figma context.')
     return { variables: [], collections: [] }
   }
@@ -733,12 +752,19 @@ function toIdentifier(value: string, fallback: string, upper: boolean): string {
   return identifier || fallback
 }
 
-function uniqueName(base: string, used: Set<string>): string {
-  let value = base
-  let suffix = 2
-  while (used.has(value)) value = `${base}${suffix++}`
-  used.add(value)
-  return value
+function uniqueName(base: string, nextSuffix: Map<string, number>): string {
+  let suffix = nextSuffix.get(base)
+  if (suffix === undefined) {
+    nextSuffix.set(base, 2)
+    return base
+  }
+  // Native names can themselves end in digits, so reserve generated names too.
+  let name: string
+  do name = `${base}${suffix++}`
+  while (nextSuffix.has(name))
+  nextSuffix.set(base, suffix)
+  nextSuffix.set(name, 2)
+  return name
 }
 
 function groupComponents(components: DescribedComponent[]): Array<{
@@ -774,7 +800,7 @@ function catalogComponentProperties(
   component: DescribedComponent
 ): Record<string, CatalogComponentProperty> {
   const properties: Record<string, CatalogComponentProperty> = {}
-  const used = new Set<string>(['class'])
+  const used = new Map([['class', 2]])
   let index = 1
   for (const [nativeName, definition] of Object.entries(component.properties ?? {})) {
     if (definition.type === 'SLOT') continue
@@ -821,14 +847,13 @@ function styleSignature(style: DescribedStyle): string {
 }
 
 function compactEntry(
-  entry: CatalogEntry
+  entry: Exclude<CatalogEntry, { kind: 'mode' }>
 ):
   | DesignSystemCatalogCollection
   | DesignSystemCatalogComponent
   | DesignSystemCatalogShader
   | DesignSystemCatalogStyle
-  | DesignSystemCatalogVariable
-  | undefined {
+  | DesignSystemCatalogVariable {
   switch (entry.kind) {
     case 'component': {
       const definition = entry.definition as DescribedComponent
@@ -935,8 +960,6 @@ function compactEntry(
         name: entry.name,
         type: entry.shaderType
       }
-    case 'mode':
-      return undefined
   }
 }
 
@@ -1041,20 +1064,23 @@ async function describeComponentAnatomy(component: ComponentNode) {
   }
 }
 
-async function describeComponentDetail(entry: CatalogComponent) {
+async function describeComponentDetail(entry: CatalogComponent, checkpoint: () => void) {
   const component = await resolveCatalogComponent(entry)
+  checkpoint()
   const page = getContainingPage(component) ?? {
     id: (entry.definition as DescribedComponent).pageId,
     name: entry.pageName
   }
   const definition = describeComponent(component, page)
-  const componentSet = component.parent?.type === 'COMPONENT_SET' ? component.parent : null
+  const parent = component.parent
+  const componentSet = parent?.type === 'COMPONENT_SET' ? parent : null
+  const defaultId = componentSet?.defaultVariant.id
   const allVariants = componentSet
     ? componentSet.children
         .filter((node): node is ComponentNode => node.type === 'COMPONENT')
-        .toSorted((left, right) => {
-          if (left.id === componentSet.defaultVariant.id) return -1
-          if (right.id === componentSet.defaultVariant.id) return 1
+        .sort((left, right) => {
+          if (left.id === defaultId) return -1
+          if (right.id === defaultId) return 1
           return compareText(left.name, right.name)
         })
     : [component]
@@ -1065,9 +1091,11 @@ async function describeComponentDetail(entry: CatalogComponent) {
     width: variant.width,
     height: variant.height,
     ...(variant.variantProperties ? { properties: variant.variantProperties } : {}),
-    ...(variant.id === componentSet?.defaultVariant.id ? { default: true } : {})
+    ...(variant.id === defaultId ? { default: true } : {})
   }))
+  checkpoint()
   const anatomy = await describeComponentAnatomy(component)
+  checkpoint()
   const layout = describeComponentLayout(component)
   return {
     ...definition,
@@ -1117,15 +1145,28 @@ function exactCatalogPayload(
   }
 }
 
-function exactResultFits(result: DesignSystemResourcesResult): boolean {
+function resultFits(result: DesignSystemResourcesResult): boolean {
   return (
-    measureCallToolResultBytes(buildGetDesignSystemToolResult(result)) <=
+    measureToolResultBudgetBytes(buildGetDesignSystemToolResult(result)) <=
     MCP_TOOL_INLINE_BUDGET_BYTES
   )
 }
 
 function removeTailHalf<T>(items: T[]): T[] {
   return items.splice(Math.floor(items.length / 2))
+}
+
+function reducePropertyOptions(
+  properties: Record<string, { options?: string[]; omittedOptions?: number }> | undefined
+): number {
+  let removed = 0
+  for (const property of Object.values(properties ?? {})) {
+    if (!property.options?.length) continue
+    const count = removeTailHalf(property.options).length
+    property.omittedOptions = (property.omittedOptions ?? 0) + count
+    removed += count
+  }
+  return removed
 }
 
 function compactComponentDetailResult(
@@ -1156,7 +1197,7 @@ function compactComponentDetailResult(
   }
   const originalAnatomyCount = source.anatomy.nodes.length + (source.anatomy.omitted ?? 0)
   const result = () => exactCatalogPayload(catalogId, entry, detail)
-  const fits = () => exactResultFits(result())
+  const fits = () => resultFits(result())
 
   while (!fits() && detail.anatomy.nodes.length) {
     removeTailHalf(detail.anatomy.nodes)
@@ -1192,14 +1233,7 @@ function compactComponentDetailResult(
     detail.detailTruncated = true
   }
   while (!fits()) {
-    let removed = 0
-    for (const property of Object.values(mutableProperties ?? {})) {
-      if (!property.options?.length) continue
-      const removeCount = removeTailHalf(property.options).length
-      property.omittedOptions = (property.omittedOptions ?? 0) + removeCount
-      removed += removeCount
-    }
-    if (!removed) break
+    if (!reducePropertyOptions(mutableProperties)) break
     detail.detailTruncated = true
   }
   const propertyNames = Object.keys(mutableProperties ?? {})
@@ -1243,23 +1277,30 @@ function compactComponentDetailResult(
     ...(source.properties ? { omittedProperties: Object.keys(source.properties).length } : {})
   }
   const minimalResult = exactCatalogPayload(catalogId, entry, minimalDefinition)
-  if (!exactResultFits(minimalResult)) {
+  if (!resultFits(minimalResult)) {
     throw new Error(`Design-system component identity "${entry.ref}" exceeds the inline budget.`)
   }
   return minimalResult
 }
 
 async function exactCatalogResult(
-  catalogId: string,
+  catalog: DesignSystemCatalog,
   ref: string
 ): Promise<DesignSystemResourcesResult> {
-  const catalog = requireDesignSystemCatalog(catalogId, figma.fileKey)
+  const { id: catalogId } = catalog
   const entry = catalog.entries.get(ref)
   if (!entry) throw new Error(`Unknown design-system ref ${ref} in catalog ${catalogId}`)
   const definition =
-    entry.kind === 'component' ? await describeComponentDetail(entry) : entry.definition
+    entry.kind === 'component'
+      ? await withNativeReadDeadline(MCP_TOOL_TIMEOUT_MS, 'Component lookup', (checkpoint) =>
+          describeComponentDetail(entry, checkpoint)
+        )
+      : entry.definition
+  if (catalog.scope !== readCatalogScope()) {
+    throw new Error('Figma file changed while reading the design-system catalog.')
+  }
   const result = exactCatalogPayload(catalogId, entry, definition)
-  if (exactResultFits(result)) return result
+  if (resultFits(result)) return result
   if (entry.kind === 'component') {
     return compactComponentDetailResult(catalogId, entry, definition as ComponentDetail)
   }
@@ -1267,6 +1308,25 @@ async function exactCatalogResult(
 }
 
 type CatalogDisplayKind = Exclude<CatalogEntry['kind'], 'mode'>
+
+function boundCompactResult(result: DesignSystemResourcesResult): DesignSystemResourcesResult {
+  if (resultFits(result)) return result
+  for (const component of result.components) {
+    while (!resultFits(result)) {
+      if (!reducePropertyOptions(component.props)) break
+    }
+    const propertyNames = Object.keys(component.props)
+    while (!resultFits(result) && propertyNames.length) {
+      const removed = removeTailHalf(propertyNames)
+      for (const name of removed) delete component.props[name]
+      component.omittedProps = (component.omittedProps ?? 0) + removed.length
+    }
+  }
+  if (!resultFits(result)) {
+    throw new Error('Design-system catalog entry exceeds the 64 KiB inline result budget.')
+  }
+  return result
+}
 
 function orderEntries(entries: CatalogEntry[]): CatalogEntry[] {
   const interleave = (kinds: ReadonlyArray<CatalogDisplayKind>): CatalogEntry[] => {
@@ -1289,86 +1349,107 @@ function orderEntries(entries: CatalogEntry[]): CatalogEntry[] {
   ]
 }
 
-function buildCompactResult(
-  catalogId: string,
-  entries: CatalogEntry[],
-  warnings: string[],
-  cursor = 0
-): DesignSystemResourcesResult {
-  const selected: Array<{ kind: CatalogEntry['kind']; compact: ReturnType<typeof compactEntry> }> =
-    []
-  const remainingCounts = new Map<CatalogEntry['kind'], number>()
-  for (let index = cursor; index < entries.length; index += 1) {
-    const kind = entries[index]!.kind
-    remainingCounts.set(kind, (remainingCounts.get(kind) ?? 0) + 1)
+const catalogFields = {
+  component: 'components',
+  variable: 'variables',
+  collection: 'collections',
+  style: 'styles',
+  shader: 'shaders'
+} as const
+
+function countRemaining(positions: number[], cursor: number): number {
+  if (!cursor) return positions.length
+  let low = 0
+  let high = positions.length
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2)
+    if (positions[mid]! < cursor) low = mid + 1
+    else high = mid
   }
-  const build = (): DesignSystemResourcesResult => {
-    const result: DesignSystemResourcesResult = {
-      catalogId,
-      components: [],
-      variables: [],
-      collections: [],
-      styles: []
+  return positions.length - low
+}
+
+function buildCompactResult(catalog: DesignSystemCatalog, cursor = 0): DesignSystemResourcesResult {
+  const { id: catalogId, orderedEntries: entries, warnings } = catalog
+  const emptyPage = (): DesignSystemResourcesResult => ({
+    catalogId,
+    components: [],
+    variables: [],
+    collections: [],
+    styles: []
+  })
+  const result = emptyPage()
+  const shaders: DesignSystemCatalogShader[] = []
+  const groups = { ...result, shaders }
+
+  function omittedAt(index: number) {
+    const omitted: Record<string, number> = {}
+    for (const kind of Object.keys(catalogFields) as CatalogDisplayKind[]) {
+      const count = countRemaining(catalog.positions.get(kind) ?? [], index)
+      if (count) omitted[catalogFields[kind]] = count
     }
-    const shaders: DesignSystemCatalogShader[] = []
-    for (const { kind, compact } of selected) {
-      if (!compact) continue
-      if (kind === 'component') {
-        result.components.push(compact as DesignSystemCatalogComponent)
-      } else if (kind === 'variable') {
-        result.variables.push(compact as DesignSystemCatalogVariable)
-      } else if (kind === 'collection') {
-        result.collections.push(compact as DesignSystemCatalogCollection)
-      } else if (kind === 'style') {
-        result.styles.push(compact as DesignSystemCatalogStyle)
-      } else if (kind === 'shader') {
-        shaders.push(compact as DesignSystemCatalogShader)
+    return omitted
+  }
+  const metadata = (next: number) => ({
+    ...(next < entries.length ? { nextCursor: next, omitted: omittedAt(next) } : {}),
+    ...(warnings.length ? { warnings } : {})
+  })
+
+  // Reserve the largest possible envelope. Counts only shrink and the cursor
+  // never exceeds the catalog length. Measure the exact envelope near the limit.
+  const reserved = utf8Bytes({
+    ...emptyPage(),
+    shaders: [],
+    nextCursor: entries.length,
+    omitted: omittedAt(cursor),
+    warnings
+  })
+  let itemBytes = 0
+  let next = cursor
+  for (; next < entries.length; next++) {
+    const entry = entries[next]!
+    if (entry.kind === 'mode') continue
+    const field = catalogFields[entry.kind]
+    const group: ReturnType<typeof compactEntry>[] = groups[field]
+    const item = compactEntry(entry)
+    // Each non-first element contributes one comma inside its own JSON array.
+    itemBytes += utf8Bytes(item) + (group.length ? 1 : 0)
+    if (itemBytes + reserved > TARGET_BYTES) {
+      const envelope = {
+        ...emptyPage(),
+        ...(shaders.length || field === 'shaders' ? { shaders: [] } : {}),
+        ...metadata(next + 1)
+      }
+      if (itemBytes + utf8Bytes(envelope) > TARGET_BYTES) {
+        // A single verbose entry still gets the full delivery budget below.
+        if (next === cursor) {
+          group.push(item)
+          next++
+        }
+        break
       }
     }
-    if (shaders.length) result.shaders = shaders
-    const nextCursor = cursor + selected.length
-    const counts: Record<string, number> = Object.fromEntries(
-      (
-        [
-          ['components', 'component'],
-          ['variables', 'variable'],
-          ['collections', 'collection'],
-          ['styles', 'style'],
-          ['shaders', 'shader']
-        ] as const
-      )
-        .map(([label, kind]) => [label, remainingCounts.get(kind) ?? 0])
-        .filter(([, count]) => count)
-    )
-    if (nextCursor < entries.length) result.nextCursor = nextCursor
-    if (Object.keys(counts).length) result.omitted = counts
-    if (warnings.length) result.warnings = warnings
-    return result
+    group.push(item)
   }
-
-  for (let index = cursor; index < entries.length; index += 1) {
-    const candidate = entries[index]!
-    selected.push({ kind: candidate.kind, compact: compactEntry(candidate) })
-    remainingCounts.set(candidate.kind, remainingCounts.get(candidate.kind)! - 1)
-    if (utf8Bytes(build()) <= TARGET_BYTES) continue
-    if (selected.length > 1) {
-      selected.pop()
-      remainingCounts.set(candidate.kind, remainingCounts.get(candidate.kind)! + 1)
-    }
-    break
-  }
-  return build()
+  if (shaders.length) result.shaders = shaders
+  return boundCompactResult(Object.assign(result, metadata(next)))
 }
 
-function continueCatalog(catalogId: string, cursor: number): DesignSystemResourcesResult {
-  const catalog = requireDesignSystemCatalog(catalogId, figma.fileKey)
+function continueCatalog(
+  catalog: DesignSystemCatalog,
+  cursor: number
+): DesignSystemResourcesResult {
   if (cursor >= catalog.orderedEntries.length) {
-    throw new Error(`Unknown design-system cursor ${cursor} in catalog ${catalogId}`)
+    throw new Error(`Unknown design-system cursor ${cursor} in catalog ${catalog.id}`)
   }
-  return buildCompactResult(catalogId, catalog.orderedEntries, catalog.warnings, cursor)
+  return buildCompactResult(catalog, cursor)
 }
 
-async function createCatalog(pageId?: string): Promise<DesignSystemResourcesResult> {
+async function createCatalog(
+  scope: DesignSystemCatalog['scope'],
+  checkpoint: () => void,
+  pageId?: string
+): Promise<DesignSystemResourcesResult> {
   const componentWarnings: string[] = pageId
     ? [`Component discovery was limited to page "${pageId}"; other pages were not scanned.`]
     : []
@@ -1376,10 +1457,11 @@ async function createCatalog(pageId?: string): Promise<DesignSystemResourcesResu
   const styleWarnings: string[] = []
   const shaderWarnings: string[] = []
   const [components, styles, availableShaders] = await Promise.all([
-    collectComponents(componentWarnings, pageId),
+    collectComponents(componentWarnings, checkpoint, pageId),
     collectStyles(styleWarnings),
     collectShaders(shaderWarnings)
   ])
+  checkpoint()
   const referencedVariableIds = new Set<string>()
   for (const component of components) {
     for (const property of Object.values(component.properties ?? {})) {
@@ -1390,7 +1472,9 @@ async function createCatalog(pageId?: string): Promise<DesignSystemResourcesResu
   for (const shader of availableShaders) {
     collectVariableAliasIds(shader.propertyDefinitions, referencedVariableIds)
   }
-  const variableData = await collectVariables(referencedVariableIds, variableWarnings)
+  checkpoint()
+  const variableData = await collectVariables(referencedVariableIds, variableWarnings, checkpoint)
+  checkpoint()
   const variables = variableData.variables
   const shaders = availableShaders.map(describeShader)
   const warnings = [...componentWarnings, ...variableWarnings, ...styleWarnings, ...shaderWarnings]
@@ -1400,13 +1484,17 @@ async function createCatalog(pageId?: string): Promise<DesignSystemResourcesResu
   const orderedStyles = sortByName(styles.map(describeStyle))
   const orderedShaders = sortByName(shaders)
   const entries: CatalogEntry[] = []
-  const componentTags = new Set<string>(['Div', 'Span', 'Br'])
+  const componentTags = new Map<string, number>()
   for (const [index, family] of orderedComponents.entries()) {
     const component = family.item
-    const tag = uniqueName(
-      toIdentifier(component.componentSetName ?? component.name, `Component${index + 1}`, true),
-      componentTags
+    const baseTag = toIdentifier(
+      component.componentSetName ?? component.name,
+      `Component${index + 1}`,
+      true
     )
+    if (/^(div|span|br)$/i.test(baseTag) && !componentTags.has(baseTag))
+      componentTags.set(baseTag, 2)
+    const tag = uniqueName(baseTag, componentTags)
     entries.push({
       kind: 'component',
       ref: `c${index + 1}`,
@@ -1490,17 +1578,21 @@ async function createCatalog(pageId?: string): Promise<DesignSystemResourcesResu
     })
   }
 
-  const orderedEntries = orderEntries(entries)
-  const catalog = registerDesignSystemCatalog(
-    entries,
-    figma.fileKey ?? undefined,
-    orderedEntries.map((entry) => entry.ref),
+  checkpoint()
+  if (scope !== readCatalogScope()) {
+    throw new Error('Figma file changed while creating the design-system catalog.')
+  }
+  const catalog = registerDesignSystemCatalog(entries, {
+    orderedRefs: orderEntries(entries).map((entry) => entry.ref),
     warnings
-  )
-  return buildCompactResult(catalog.id, catalog.orderedEntries, warnings)
+  })
+  return buildCompactResult(catalog)
 }
 
-const pendingCatalogs = new Map<string, Promise<DesignSystemResourcesResult>>()
+const pendingCatalogs = new Map<
+  string | undefined,
+  { scope: DesignSystemCatalog['scope']; result: Promise<DesignSystemResourcesResult> }
+>()
 
 export function handleGetDesignSystem(
   args: GetDesignSystemParametersInput & { scope: 'fonts' }
@@ -1517,20 +1609,28 @@ export function handleGetDesignSystem(
 export async function handleGetDesignSystem(
   args: GetDesignSystemParametersInput = {}
 ): Promise<GetDesignSystemResult> {
-  if (args.scope === 'fonts') return queryAvailableFonts(args)
+  if (args.scope === 'fonts') {
+    return withNativeReadDeadline(MCP_TOOL_TIMEOUT_MS, 'Font lookup', (checkpoint) =>
+      queryAvailableFonts(args, checkpoint)
+    )
+  }
   if (args.scope === 'pages') return queryPages(args.cursor)
   if (args.catalogId) {
-    return args.ref
-      ? exactCatalogResult(args.catalogId, args.ref)
-      : continueCatalog(args.catalogId, args.cursor!)
+    const catalog = requireDesignSystemCatalog(args.catalogId)
+    return args.ref ? exactCatalogResult(catalog, args.ref) : continueCatalog(catalog, args.cursor!)
   }
-  const key = args.pageId ?? ''
-  let pendingCatalog = pendingCatalogs.get(key)
-  if (!pendingCatalog) {
-    pendingCatalog = createCatalog(args.pageId).finally(() => {
-      pendingCatalogs.delete(key)
-    })
-    pendingCatalogs.set(key, pendingCatalog)
-  }
-  return pendingCatalog
+  const { pageId } = args
+  const scope = readCatalogScope()
+  const pending = pendingCatalogs.get(pageId)
+  if (pending && pending.scope === scope) return pending.result
+  // Share the bounded operation so a stalled native call cannot poison future discovery.
+  const result = withNativeReadDeadline(
+    MCP_GET_DESIGN_SYSTEM_TIMEOUT_MS,
+    'Design system discovery',
+    (checkpoint) => createCatalog(scope, checkpoint, pageId)
+  ).finally(() => {
+    if (pendingCatalogs.get(pageId)?.result === result) pendingCatalogs.delete(pageId)
+  })
+  pendingCatalogs.set(pageId, { scope, result })
+  return result
 }

@@ -9,7 +9,7 @@ import type { ServerQueuedMessage } from '../src/agent-clients/codex-queue-rpc'
 import type { CodexServerQueueState } from '../src/agent-clients/codex-server-queue'
 
 import { CodexAppFeedback } from '../src/agent-clients/codex-feedback'
-import { CodexIpcError } from '../src/agent-clients/codex-ipc'
+import { CodexIpcError, CodexIpcUnavailable } from '../src/agent-clients/codex-ipc'
 import {
   CodexNativeQueue,
   CodexQueueUnavailable,
@@ -90,13 +90,15 @@ async function fixture(existing?: string) {
     },
     onDisconnect: () => () => {}
   }
-  const native = new CodexAppFeedback(
-    directory,
-    async () => connection,
-    1,
-    vi.fn(),
-    new CodexNativeQueue(read, readServer, server)
-  )
+  const desktopThread = vi.fn<(id: string) => Promise<boolean>>().mockResolvedValue(false)
+  const load = vi.fn()
+  const open = vi.fn(async () => connection)
+  const native = new CodexAppFeedback(directory, {
+    open,
+    retryMs: 1,
+    load,
+    nativeQueue: new CodexNativeQueue(read, readServer, server, desktopThread)
+  })
   cleanups.push(() => native.close())
   const controller = new AbortController()
   const dispatched = vi.fn()
@@ -105,6 +107,9 @@ async function fixture(existing?: string) {
     native.enqueue(binding, 'task-a', value, controller.signal, validate, dispatched)
   return {
     directory,
+    desktopThread,
+    load,
+    open,
     messages: () => messages,
     setMessages: (value: CodexQueuedMessage[]) => {
       messages = value
@@ -126,7 +131,90 @@ async function fixture(existing?: string) {
   }
 }
 
+async function seedReceipts(f: Awaited<ReturnType<typeof fixture>>, count: number) {
+  // Use the current admission format, without repeating IPC and receipt rewrites for each item.
+  await f.send()
+  const [file] = await readdir(f.directory)
+  const template = JSON.parse(await readFile(join(f.directory, file!), 'utf8'))
+  expect(template).toMatchObject({ status: 'delivered', acceptedAt: expect.any(Number) })
+  await rm(join(f.directory, file!))
+  f.setMessages([])
+  f.request.mockClear()
+  const entries = Array.from({ length: count }, (_, index) => ({
+    path: join(f.directory, `${index.toString(16).padStart(64, '0')}.json`),
+    receipt: { ...template, taskId: `task-${index}`, messageId: `message-${index}` }
+  }))
+  for (let index = 0; index < entries.length; index += 32)
+    await Promise.all(
+      entries
+        .slice(index, index + 32)
+        .map(({ path, receipt }) => writeFile(path, JSON.stringify(receipt)))
+    )
+  return entries
+}
+
 describe('native Codex queue admission', () => {
+  it('also accepts a verified server queue on a desktop without any legacy socket', async () => {
+    const f = await fixture()
+    f.desktopThread.mockResolvedValue(true)
+    f.readServer.mockResolvedValue({ hasMessages: false })
+    f.open.mockRejectedValue(new CodexIpcUnavailable())
+    await f.send()
+    expect(f.serverMessages().map((message) => message.clientUserMessageId)).toEqual([feedback.id])
+    expect(f.load).not.toHaveBeenCalled()
+  })
+
+  it('uses the exact persisted desktop queue without opening a conversation or claiming Steer', async () => {
+    const f = await fixture()
+    f.connection.owner.mockRejectedValue(new CodexIpcError('no-client-found'))
+    f.desktopThread.mockResolvedValue(true)
+    f.readServer.mockResolvedValue({ hasMessages: false })
+    expect(await f.native.route(binding)).toBe('queue')
+    await f.send()
+    await f.send()
+    expect(f.desktopThread).toHaveBeenCalledWith('thread-a')
+    expect(f.server.add).toHaveBeenCalledExactlyOnceWith(
+      'thread-a',
+      feedback.id,
+      expect.stringContaining('Markdown'),
+      expect.any(AbortSignal)
+    )
+    expect(f.load).not.toHaveBeenCalled()
+    expect(f.connection.broadcast).not.toHaveBeenCalled()
+    expect(f.request).not.toHaveBeenCalled()
+    await expect(f.send({ ...feedback, mode: 'steer', id: 'steer' })).rejects.toThrow(/Steer/)
+    expect(f.server.add).toHaveBeenCalledOnce()
+    await f.native.cancelQueued('task-a')
+    expect(f.serverMessages()).toHaveLength(0)
+  })
+
+  it('rechecks desktop membership and never bypasses a populated legacy queue', async () => {
+    const f = await fixture()
+    f.connection.owner.mockRejectedValue(new CodexIpcError('no-client-found'))
+    f.desktopThread.mockResolvedValue(true)
+    f.readServer.mockResolvedValue({ hasMessages: false })
+    expect(await f.native.route(binding)).toBe('queue')
+    f.setMessages([{ id: 'native' }])
+    f.load.mockRejectedValue(new Error('unloaded'))
+    await expect(f.send()).rejects.toThrow('unloaded')
+    expect(f.server.add).not.toHaveBeenCalled()
+    expect(f.messages()).toEqual([{ id: 'native' }])
+  })
+
+  it('does not bypass an incompatible owner or an uncertain discovery', async () => {
+    const f = await fixture()
+    f.desktopThread.mockResolvedValue(true)
+    f.readServer.mockResolvedValue({ hasMessages: false })
+    for (const error of [
+      new CodexIpcError('unsupported'),
+      new CodexIpcError('no-client-found', true)
+    ]) {
+      f.connection.owner.mockRejectedValue(error)
+      await expect(f.send()).rejects.toBe(error)
+    }
+    expect(f.server.add).not.toHaveBeenCalled()
+  })
+
   it('appends to the server queue without replacing existing native messages', async () => {
     const f = await fixture()
     f.readServer.mockResolvedValue({ hasMessages: true })
@@ -288,19 +376,7 @@ describe('native Codex queue admission', () => {
 
   it('bounds background receipt reads while eventually revisiting every retained identity', async () => {
     const f = await fixture()
-    for (let index = 0; index < 260; index++) {
-      await writeFile(
-        join(f.directory, `${index.toString(16).padStart(64, '0')}.json`),
-        JSON.stringify({
-          delivery: 'queue',
-          signature: 'signature',
-          status: 'delivered',
-          conversationId: 'thread-a',
-          taskId: `task-${index}`,
-          messageId: `message-${index}`
-        })
-      )
-    }
+    await seedReceipts(f, 260)
     const isCancelled = vi.fn<(taskId: string) => boolean>(() => false)
     await Promise.all([
       f.native.reconcileQueued(isCancelled),
@@ -349,25 +425,21 @@ describe('native Codex queue admission', () => {
 
   it('scans every receipt on explicit Stop even when background reconciliation is batched', async () => {
     const f = await fixture()
-    for (let index = 0; index < 129; index++) {
-      await writeFile(
-        join(f.directory, `${index.toString(16).padStart(64, '0')}.json`),
-        JSON.stringify({
-          delivery: 'queue',
-          signature: 'signature',
-          status: 'pending',
-          conversationId: 'thread-a',
-          taskId: 'task-a',
-          messageId: `message-${index}`
-        })
-      )
-    }
-    f.setMessages([{ id: 'message-128' }, { id: 'user-message' }])
-    await f.native.cancelQueued('task-a')
+    const entries = await seedReceipts(f, 129)
+    const isCancelled = vi.fn<(taskId: string) => boolean>(() => false)
+    await f.native.reconcileQueued(isCancelled)
+    expect(isCancelled).toHaveBeenCalledTimes(128)
+    const scanned = new Set(isCancelled.mock.calls.map(([taskId]) => taskId))
+    const target = entries.find(({ receipt }) => !scanned.has(receipt.taskId))!
+    f.setMessages([{ id: target.receipt.messageId }, { id: 'user-message' }])
+    await f.native.cancelQueued(target.receipt.taskId)
     expect(f.messages()).toEqual([{ id: 'user-message' }])
-    for (const file of await readdir(f.directory)) {
-      expect(JSON.parse(await readFile(join(f.directory, file), 'utf8')).status).toBe('removed')
-    }
+    await Promise.all(
+      entries.map(async ({ path, receipt }) => {
+        const saved = JSON.parse(await readFile(path, 'utf8'))
+        expect(saved).toEqual(path === target.path ? { ...receipt, status: 'removed' } : receipt)
+      })
+    )
     expect(await readdir(f.directory)).toHaveLength(129)
   })
 
@@ -738,25 +810,25 @@ describe('native Codex queue admission', () => {
 
   it('reads current persisted queue state without modifying the host file', async () => {
     const f = await fixture()
-    vi.stubEnv('CODEX_HOME', f.directory)
+    vi.stubEnv('CODEX_HOME', join(f.directory, 'wrong-host'))
     const path = join(f.directory, '.codex-global-state.json')
     const original = JSON.stringify({
       'queued-follow-ups': { 'thread-a': [{ id: 'one', extra: 42 }] },
       unrelated: 'keep'
     })
     await writeFile(path, original)
-    expect(await readCodexQueue('thread-a')).toEqual([{ id: 'one', extra: 42 }])
-    expect(await readCodexQueue('other')).toEqual([])
+    expect(await readCodexQueue('thread-a', f.directory)).toEqual([{ id: 'one', extra: 42 }])
+    expect(await readCodexQueue('other', f.directory)).toEqual([])
     expect(await readFile(path, 'utf8')).toBe(original)
     await writeFile(path, JSON.stringify({ 'queued-follow-ups': { 'thread-a': [{ id: 'two' }] } }))
-    expect(await readCodexQueue('thread-a')).toEqual([{ id: 'two' }])
+    expect(await readCodexQueue('thread-a', f.directory)).toEqual([{ id: 'two' }])
     await writeFile(path, JSON.stringify({ 'queued-follow-ups': { 'thread-a': null } }))
     // A null entry is the native representation of no stored queue.
-    expect(await readCodexQueue('thread-a')).toEqual([])
+    expect(await readCodexQueue('thread-a', f.directory)).toEqual([])
     await writeFile(
       path,
       JSON.stringify({ 'queued-follow-ups': { 'thread-a': [{ id: 'x' }, { id: 'x' }] } })
     )
-    await expect(readCodexQueue('thread-a')).rejects.toThrow('duplicate')
+    await expect(readCodexQueue('thread-a', f.directory)).rejects.toThrow('duplicate')
   })
 })

@@ -1,6 +1,6 @@
 import type { FigmaLookupReaders } from './figma-style/types'
 
-import { normalizeFigmaVarName, toFigmaVarExpr } from './css'
+import { canonicalizeVarName, normalizeFigmaVarName } from './css'
 
 const DEFAULT_READERS: FigmaLookupReaders = {
   getStyleById: (id) => figma.getStyleById(id),
@@ -61,12 +61,70 @@ export function getVariableRawName(variable: Variable): string {
   return raw.startsWith('--') ? raw.slice(2) : raw
 }
 
-export function getVariableCssName(variable: Variable): string {
-  return normalizeFigmaVarName(getVariableRawName(variable))
+export function getVariableCssName(
+  variable: Variable,
+  names?: ReadonlyMap<string, string>
+): string {
+  return names?.get(variable.id) ?? normalizeFigmaVarName(getVariableRawName(variable))
 }
 
-export function getVariableCssExpr(variable: Variable): string {
-  return toFigmaVarExpr(getVariableRawName(variable))
+export function variableSyntaxNames(syntax: string): string[] {
+  const names = [normalizeFigmaVarName(syntax)]
+  let canonical = canonicalizeVarName(syntax)
+  if (!canonical) {
+    const trimmed = syntax.replace(/^[$@]/, '').trim()
+    if (/^[A-Za-z0-9 _-]+$/.test(trimmed)) canonical = normalizeFigmaVarName(trimmed)
+  }
+  if (canonical && canonical !== names[0]) names.push(canonical)
+  return names
+}
+
+const NO_NAME_CONFLICTS: ReadonlyMap<string, string> = new Map()
+
+// Reserve existing CSS names before assigning suffixes. Sort only colliding
+// IDs so the result is independent of traversal order.
+export function disambiguateVariableNames(
+  ids: ReadonlySet<string> | ReadonlyMap<string, Variable>,
+  lookup: (id: string) => Variable | null | undefined,
+  checkpoint?: () => void
+): ReadonlyMap<string, string> {
+  if (ids.size < 2) return NO_NAME_CONFLICTS
+  const groups = new Map<string, string[]>()
+  const names = new Map<string, string>()
+  const syntax = new Set<string>()
+  for (const id of ids.keys()) {
+    checkpoint?.()
+    const variable = lookup(id)
+    if (!variable) continue
+    const name = getVariableCssName(variable)
+    const web = getVariableCodeSyntax(variable)?.trim()
+    if (web) syntax.add(web)
+    const group = groups.get(name)
+    if (group) group.push(id)
+    else groups.set(name, [id])
+  }
+  let aliases: Set<string> | undefined
+  for (const [name, group] of groups) {
+    if (group.length < 2) continue
+    aliases ??= new Set([...syntax].flatMap(variableSyntaxNames))
+    let suffix = 0
+    for (const id of group.sort()) {
+      checkpoint?.()
+      let candidate: string
+      do {
+        candidate = `${name}-${++suffix}`
+      } while (groups.has(candidate) || aliases.has(candidate))
+      names.set(id, candidate)
+    }
+  }
+  return names
+}
+
+export function getVariableCssExpr(
+  variable: Variable,
+  names?: ReadonlyMap<string, string>
+): string {
+  return `var(${getVariableCssName(variable, names)})`
 }
 
 export function getVariableCodeSyntax(variable: Variable): string | null {
@@ -102,6 +160,10 @@ export function collectNodeVariableIds(
   return ids
 }
 
+export function getNodeBindings(node: SceneNode, readers: FigmaLookupReaders) {
+  return readers.getBoundVariables ? readers.getBoundVariables(node) : node.boundVariables
+}
+
 export function collectNodeVariableIdsInto(
   node: SceneNode,
   ids: Set<string>,
@@ -109,11 +171,7 @@ export function collectNodeVariableIdsInto(
   checkpoint?: () => void
 ): void {
   checkpoint?.()
-  collectVariableIdsFromValue(
-    (node as { boundVariables?: unknown }).boundVariables,
-    ids,
-    checkpoint
-  )
+  collectVariableIdsFromValue(getNodeBindings(node, readers), ids, checkpoint)
   checkpoint?.()
   collectPaintOrEffectVariableIds((node as { fills?: unknown }).fills, ids, checkpoint)
   checkpoint?.()
@@ -209,12 +267,7 @@ export function resolveTextNodeVariableId(
     readers
   )
   checkpoint?.()
-  return (
-    styleId ??
-    getSingleVariableId(
-      (node as { boundVariables?: Record<string, unknown> }).boundVariables?.[field]
-    )
-  )
+  return styleId ?? getSingleVariableId(getNodeBindings(node, readers)?.[field])
 }
 
 export function resolveTextSegmentVariable(
@@ -288,6 +341,11 @@ function collectPaintOrEffectVariableIds(
       ids,
       checkpoint
     )
+    collectPaintOrEffectVariableIds(
+      (entry as { gradientStops?: unknown }).gradientStops,
+      ids,
+      checkpoint
+    )
   })
 }
 
@@ -313,14 +371,9 @@ function collectPaintStyleVariableIds(
   // Keep cancellation outside native lookup recovery so the deadline propagates.
   checkpoint?.()
   collectVariableIdsFromValue(boundVariables, ids, checkpoint)
-  paints.forEach((paint) => {
-    checkpoint?.()
-    if (!paint || paint.visible === false) return
-    collectVariableIdsFromValue(paint.boundVariables, ids, checkpoint)
-    collectVariableIdsFromValue(
-      (paint as { variableReferences?: unknown }).variableReferences,
-      ids,
-      checkpoint
-    )
-  })
+  collectPaintOrEffectVariableIds(
+    paints.filter((paint) => paint && paint.visible !== false),
+    ids,
+    checkpoint
+  )
 }

@@ -1,5 +1,5 @@
 import { formatHexAlpha } from '@/utils/css'
-import { isRenderablePaint } from '@/utils/figma-paint'
+import { getStylePaints, isRenderablePaint } from '@/utils/figma-paint'
 import { getVariableCssExpr } from '@/utils/figma-variables'
 
 import type { GetCodeCacheContext } from '../cache'
@@ -7,7 +7,7 @@ import type { GetCodeCacheContext } from '../cache'
 import { getNodeSemanticsCached, getPaintStyleCached, getVariableByIdFromContext } from '../cache'
 
 export type PaintChannel = {
-  key: string
+  variableId?: string
   color: string
 }
 
@@ -21,19 +21,8 @@ export function resolveSolidPaintChannel(
   ctx?: GetCodeCacheContext
 ): PaintChannel | null {
   const token = resolveVariableColor(paint.boundVariables?.color, ctx)
-  if (token) {
-    return {
-      key: `var:${paint.boundVariables?.color?.id}`,
-      color: token
-    }
-  }
-
-  if (!paint.color) return null
-  const color = formatHexAlpha(paint.color, 1)
-  return {
-    key: `literal:${color.toLowerCase()}`,
-    color
-  }
+  if (token) return token
+  return paint.color ? { color: formatHexAlpha(paint.color, 1) } : null
 }
 
 export function resolveStylePaintChannel(
@@ -44,18 +33,15 @@ export function resolveStylePaintChannel(
   const styleId = ctx ? getStyleIdFromSemantics(node, kind, ctx) : getPaintStyleId(node, kind)
   if (!styleId) return null
 
-  if (ctx) {
-    const summary = getPaintStyleCached(styleId, ctx)
-    if (!summary?.singleVisibleSolidPaint) return null
-    return resolveSolidPaintChannel(summary.singleVisibleSolidPaint, ctx)
-  }
-
   try {
-    const style = figma.getStyleById(styleId)
-    if (!style || !('paints' in style) || !Array.isArray(style.paints)) return null
+    if (ctx) {
+      const summary = getPaintStyleCached(styleId, ctx)
+      if (!summary?.singleVisibleSolidPaint) return null
+      return resolveSolidPaintChannel(summary.singleVisibleSolidPaint, ctx)
+    }
 
-    const visible = style.paints.filter(isRenderablePaint)
-    if (visible.length !== 1) return null
+    const visible = getStylePaints(figma.getStyleById(styleId))?.filter(isRenderablePaint)
+    if (visible?.length !== 1) return null
     const [paint] = visible
     if (paint?.type !== 'SOLID') return null
 
@@ -84,14 +70,13 @@ function getStyleIdFromSemantics(
 function resolveVariableColor(
   alias?: { id?: string } | null,
   ctx?: GetCodeCacheContext
-): string | null {
+): PaintChannel | null {
   if (!alias?.id) return null
   try {
     const variable = ctx
       ? getVariableByIdFromContext(alias.id, ctx)
       : figma.variables.getVariableById(alias.id)
-    if (!variable) return null
-    return getVariableCssExpr(variable)
+    return variable ? { variableId: alias.id, color: getVariableCssExpr(variable) } : null
   } catch {
     return null
   }

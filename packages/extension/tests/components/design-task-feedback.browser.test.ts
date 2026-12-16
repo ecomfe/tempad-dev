@@ -7,7 +7,7 @@ import type {
 } from '@tempad-dev/shared'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { page, userEvent } from 'vitest/browser'
+import { cdp, page, userEvent } from 'vitest/browser'
 import { defineComponent, h, nextTick, shallowRef } from 'vue'
 
 import DesignTaskStatus from '@/components/DesignTaskStatus.vue'
@@ -67,6 +67,15 @@ function fixture(storage = storageFixture(), sessionId = 'tab-a') {
     parent: null,
     selection: [] as unknown[]
   }
+  const region = {
+    id: 'frame-1',
+    type: 'FRAME',
+    name: 'Desktop settings',
+    visible: true,
+    removed: false,
+    absoluteBoundingBox: { x: 40, y: 80, width: 480, height: 240 },
+    parent: pageA
+  }
   const nodes = ['Heading', 'Button', 'Footer'].map((name, index) => ({
     id: `node-${index}`,
     type: 'FRAME',
@@ -74,7 +83,7 @@ function fixture(storage = storageFixture(), sessionId = 'tab-a') {
     visible: true,
     removed: false,
     absoluteBoundingBox: { x: 40 + index * 180, y: 80 + index * 80, width: 120, height: 60 },
-    parent: pageA
+    parent: region as unknown as typeof pageA
   }))
   const api = {
     notify: vi.fn(() => ({ cancel: vi.fn() })),
@@ -113,7 +122,8 @@ function fixture(storage = storageFixture(), sessionId = 'tab-a') {
     client: { kind: 'codex-app', name: 'Codex App', sessionId: 'thread-a' },
     capabilities: { interrupt: true, queue: true, continue: false, steer: true }
   })
-  const anchor = shallowRef<SceneNode | null>(nodes[0] as unknown as SceneNode)
+  const anchor = shallowRef<SceneNode | null>(region as unknown as SceneNode)
+  const reviewAnchors = shallowRef<ReadonlyMap<string, string | null>>()
   const host = mount(
     defineComponent(
       () => () =>
@@ -121,6 +131,7 @@ function fixture(storage = storageFixture(), sessionId = 'tab-a') {
           task: task.value,
           sessionId,
           anchor: anchor.value,
+          reviewAnchors: reviewAnchors.value,
           restored: restored.value,
           sendFeedback: send,
           requestDrafts,
@@ -151,6 +162,7 @@ function fixture(storage = storageFixture(), sessionId = 'tab-a') {
     task,
     host,
     panel: host.firstElementChild as HTMLElement,
+    region,
     nodes,
     pageA,
     pageB,
@@ -161,7 +173,8 @@ function fixture(storage = storageFixture(), sessionId = 'tab-a') {
     canvas,
     actionResult,
     restored,
-    anchor
+    anchor,
+    reviewAnchors
   }
 }
 
@@ -215,6 +228,73 @@ afterEach(() => {
 })
 
 describe('element feedback drafts', () => {
+  it('restricts even a single review to its anchor and descendants', async () => {
+    const f = fixture()
+    const entry = () =>
+      document.querySelector('.tp-feedback-marker-add')?.getAttribute('aria-label')
+    f.pageA.selection = [f.region]
+    await expect.poll(entry).toBe('Add comment to Desktop settings')
+    f.pageA.selection = [f.nodes[0]]
+    await expect.poll(entry).toBe('Add comment to Heading')
+    f.pageA.selection = [{ ...f.nodes[1], parent: f.pageA }]
+    await expect.poll(entry).toBeUndefined()
+    await openBatch()
+    await expect.element(page.getByRole('textbox', { name: 'General comment' })).toBeEnabled()
+  })
+
+  it('adds a comment only to the review containing the selection and keeps its saved draft', async () => {
+    const f = fixture()
+    const peer = {
+      ...f.task.value,
+      taskId: 'task-b',
+      client: { ...f.task.value.client!, sessionId: 'thread-b' }
+    }
+    const [first, second, outside] = f.nodes
+    const anchors = new Map([
+      [first!.id, 'task-a'],
+      [second!.id, 'task-b']
+    ])
+    f.reviewAnchors.value = anchors
+    mount(
+      defineComponent(
+        () => () =>
+          h(DesignTaskStatus, {
+            task: peer,
+            sessionId: 'tab-a',
+            anchor: second as unknown as SceneNode,
+            reviewAnchors: f.reviewAnchors.value,
+            requestDrafts: f.requestDrafts
+          })
+      )
+    )
+    const addButtons = () => document.querySelectorAll('.tp-feedback-marker-add').length
+    f.pageA.selection = [first]
+    await expect.poll(addButtons).toBe(1)
+    f.pageA.selection = [outside]
+    await expect.poll(addButtons).toBe(0)
+    const child = { ...first, id: 'child', name: 'Title', parent: first }
+    f.pageA.selection = [child]
+    await expect.poll(addButtons).toBe(1)
+    click('[aria-label="Add comment to Title"]')
+    await page.getByRole('textbox', { name: 'Element comment', exact: true }).fill('East only')
+    click('.tp-feedback-editor [type="submit"]')
+    await expect
+      .poll(async () => (await f.store.request({ operation: 'load', scope })).items)
+      .toMatchObject([{ nodeId: 'child', text: 'East only' }])
+    f.pageA.selection = [second]
+    await expect
+      .poll(() => document.querySelectorAll('[aria-label="Add comment to Button"]').length)
+      .toBe(1)
+    expect(markers()).toHaveLength(1)
+    f.reviewAnchors.value = new Map([[second!.id, null]])
+    await expect.poll(addButtons).toBe(0)
+    f.reviewAnchors.value = anchors
+    await expect.poll(addButtons).toBe(1)
+    f.pageA.selection = [{ ...second, parent: first }]
+    await expect.poll(addButtons).toBe(0)
+    expect(markers()).toHaveLength(1)
+  })
+
   it.each(
     ['Meta', 'Control'].flatMap((modifier) =>
       ['Enter', 'click'].map((action) => ({ modifier, action }))
@@ -457,75 +537,118 @@ describe('element feedback drafts', () => {
     expect(await f.store.request({ operation: 'load', scope })).toEqual({ items: [] })
   })
 
-  it('reveals a flat brand add button near the selected frame and leaves the native agent entry clickable', async () => {
+  it('keeps the outline entry immediately left of Agent with and without Ready for dev', async () => {
     const f = fixture()
     f.api.currentPage.selection = [f.nodes[0]!]
-    await expect.poll(() => document.querySelector('.tp-feedback-marker-add')).not.toBeNull()
-    const add = document.querySelector<HTMLButtonElement>('.tp-feedback-marker-add')!
-    expect(getComputedStyle(add).opacity).toBe('0')
-    expect(getComputedStyle(add).pointerEvents).toBe('none')
-
-    // The 2× reference shows a 32px button, 8px below the top, and a 16px gap
-    // beyond the selection outline: 16px size, 4px top, 9px from the node edge in CSS.
-    const native = document.createElement('button')
-    native.textContent = 'Figma agent'
-    Object.assign(native.style, {
-      position: 'fixed',
-      left: '249px',
-      top: '104px',
-      width: '16px',
-      height: '16px'
-    })
-    f.canvas.parentElement!.append(native)
-    const nativeClick = vi.fn()
-    native.addEventListener('click', nativeClick)
-    f.canvas.dispatchEvent(
-      new PointerEvent('pointermove', { bubbles: true, clientX: 200, clientY: 120 })
-    )
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('1')
+    const entry = page.getByRole('button', { name: 'Add comment to Heading' })
+    await expect.element(entry).toBeVisible()
+    const add = entry.element()
+    const icon = add.querySelector('svg')!
+    expect(getComputedStyle(add).opacity).toBe('1')
+    expect(getComputedStyle(add).pointerEvents).toBe('auto')
     expect(getComputedStyle(add).backgroundColor).toBe('rgba(0, 0, 0, 0)')
     expect(getComputedStyle(add).boxShadow).toBe('none')
-    expect(getComputedStyle(add).color).toBe('rgb(13, 153, 255)')
-    expect(add.getBoundingClientRect()).toMatchObject({ width: 16, height: 16 })
-    expect(add.querySelector('svg')!.getBoundingClientRect()).toMatchObject({
-      width: 12,
-      height: 12
-    })
-    const commentBounds = add.getBoundingClientRect()
-    const nativeBounds = native.getBoundingClientRect()
-    expect(commentBounds).toMatchObject({ left: 249, top: 128 })
-    expect(commentBounds.left).toBe(nativeBounds.left)
-    expect(commentBounds.top - nativeBounds.bottom).toBe(8)
-    // Leave the frame's dimension row clear, including its bottom-right resize handle.
-    expect(document.elementFromPoint(180, 176)).toBe(f.canvas)
-    expect(document.elementFromPoint(240, 160)).toBe(f.canvas)
-    expect(getComputedStyle(add.querySelector('svg')!).fill).toBe('none')
-    expect(getComputedStyle(add.querySelector('path')!).strokeWidth).toBe('1.6px')
-    expect(getComputedStyle(add).borderTopLeftRadius).toBe('8px')
-    expect(document.elementFromPoint(256, 116)).toBe(native)
-    await page.getByRole('button', { name: 'Figma agent', exact: true }).click()
-    expect(nativeClick).toHaveBeenCalledOnce()
-    await page.elementLocator(f.canvas).hover({ position: { x: 120, y: 100 } })
-    const nativeLeave = vi.fn()
+    expect(getComputedStyle(add).color).toBe('rgb(0, 123, 229)')
+    expect(icon.querySelectorAll('path')).toHaveLength(2)
+    expect(icon.getBoundingClientRect()).toMatchObject({ width: 14, height: 14 })
+    for (const path of icon.querySelectorAll('path')) {
+      const style = getComputedStyle(path)
+      expect(style.fill).toBe('none')
+      expect(style.stroke).toBe('rgb(0, 123, 229)')
+      expect(style.strokeWidth).toBe('1px')
+      expect(style.strokeLinejoin).toBe('round')
+      expect(path.getAnimations()).toHaveLength(0)
+      const { a, b, c, d } = path.getScreenCTM()!
+      expect(Math.hypot(a, b)).toBeCloseTo(Math.hypot(c, d), 8)
+    }
+    // Figma paints the row on the canvas. The native action centers are 18px apart.
+    const bounds = () => add.getBoundingClientRect()
+    expect(bounds()).toMatchObject({ left: 208, top: 78, width: 16, height: 16 })
+    const nativeClick = vi.fn()
     const nativeDown = vi.fn()
-    f.canvas.addEventListener('pointerleave', nativeLeave)
+    f.canvas.addEventListener('click', nativeClick)
     f.canvas.addEventListener('pointerdown', nativeDown)
-    await page.getByRole('button', { name: 'Add comment to Heading', exact: true }).hover()
+    const hit = (x: number) => document.elementFromPoint(x, 86)
+    expect(hit(234)).toBe(f.canvas)
+    const toggle = document.createElement('input')
+    toggle.type = 'checkbox'
+    toggle.dataset.tooltip = 'toggle-ready-for-dev-status'
+    f.canvas.parentElement!.append(toggle)
+    await expect.poll(() => bounds().left).toBe(190)
+    expect(bounds().top).toBe(78)
+    expect(hit(216)).toBe(f.canvas)
+    expect(hit(234)).toBe(f.canvas)
+    expect(document.elementFromPoint(240, 100)).toBe(f.canvas)
+    expect(document.elementFromPoint(240, 160)).toBe(f.canvas)
+    await page.elementLocator(f.canvas).click({ position: { x: 136, y: 66 } })
+    await page.elementLocator(f.canvas).click({ position: { x: 154, y: 66 } })
+    expect(nativeClick).toHaveBeenCalledTimes(2)
+    toggle.remove()
+    await expect.poll(() => bounds().left).toBe(208)
+    await entry.hover()
     await expect.poll(() => getComputedStyle(add).backgroundColor).toBe('rgb(13, 153, 255)')
-    expect(getComputedStyle(add).pointerEvents).toBe('auto')
-    expect(add.contains(document.elementFromPoint(257, 136))).toBe(true)
-    expect(nativeLeave).toHaveBeenCalledOnce()
-    expect(getComputedStyle(add).color).toBe('rgb(13, 153, 255)')
-    expect(getComputedStyle(add.querySelector('path')!).stroke).toBe('rgb(13, 153, 255)')
-    expect(getComputedStyle(add.querySelector('path')!).fill).toBe('rgb(255, 255, 255)')
-    const innerStroke = add.querySelectorAll('path')[1]!
-    expect(getComputedStyle(innerStroke).stroke).toBe('rgb(255, 255, 255)')
-    expect(innerStroke.getAttribute('clip-path')).toBe(`url(#${add.querySelector('clipPath')!.id})`)
-    expect(getComputedStyle(add).getPropertyValue('corner-shape')).toBe('superellipse(2)')
-    await page.getByRole('button', { name: 'Add comment to Heading', exact: true }).click()
+    expect(getComputedStyle(icon.querySelector('path')!).stroke).toBe('rgb(255, 255, 255)')
+    expect(add.contains(hit(216))).toBe(true)
+    await entry.click()
     const editor = document.querySelector<HTMLElement>('.tp-feedback-editor')!
     expect(getComputedStyle(editor).boxShadow).toBe('rgba(0, 0, 0, 0.2) 0px 2px 6px 0px')
-    expect(nativeDown).not.toHaveBeenCalled()
+    expect(nativeDown).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the two outlined parallelograms and their overlap open at icon size', async () => {
+    const f = fixture()
+    f.pageA.selection = [f.nodes[0]]
+    const entry = page.getByRole('button', { name: 'Add comment to Heading' })
+    await expect.element(entry).toBeVisible()
+    const icon = entry.element().querySelector('svg')!
+    await page.elementLocator(f.canvas).hover({ position: { x: 32, y: 32 } })
+    const { x, y, width, height } = icon.getBoundingClientRect()
+    const { data } = await cdp().send('Page.captureScreenshot', {
+      format: 'png',
+      clip: { x, y, width, height, scale: 10 }
+    })
+    const image = new Image()
+    image.src = 'data:image/png;base64,' + data
+    await image.decode()
+    const pixels = document.createElement('canvas')
+    pixels.width = image.width
+    pixels.height = image.height
+    const ctx = pixels.getContext('2d')!
+    ctx.drawImage(image, 0, 0)
+    const scaleX = pixels.width / width
+    const scaleY = pixels.height / height
+    const ink = (x: number, y: number) =>
+      ctx.getImageData(x * scaleX, y * scaleY, 1, 1).data[0]! < 128
+    // Four upright strokes across the middle, with a hollow intersection.
+    const across = [1, 2, 4, 5.5, 7, 8.5, 10, 12, 13]
+    expect(across.filter((x) => ink(x, 7))).toEqual([2, 5.5, 8.5, 12])
+    expect([5.5, 7, 8.5].map((y) => ink(7, y))).toEqual([true, false, true])
+  })
+
+  it('matches Agent contrast at the action row, including changes behind the same selection', async () => {
+    const f = fixture()
+    const fill = (value: number, opacity = 1) => ({
+      type: 'SOLID',
+      color: { r: value, g: value, b: value },
+      opacity
+    })
+    const surface = Object.assign(f.region, { fills: [fill(0.1)] })
+    const selected = f.nodes[1]!
+    f.pageA.selection = [selected]
+    const entry = page.getByRole('button', { name: 'Add comment to Button', exact: true })
+    await expect.element(entry).toBeVisible()
+    const stroke = () => getComputedStyle(entry.element().querySelector('path')!).stroke
+    await expect.poll(stroke).toBe('rgb(128, 202, 255)')
+    // Group opacity applies once, even with multiple opaque paints.
+    Object.assign(surface, { fills: [fill(0), fill(0)], opacity: 0.25 })
+    await expect.poll(stroke).toBe('rgb(0, 123, 229)')
+    Object.assign(f.pageA, { backgrounds: [fill(0.1)] })
+    await expect.poll(stroke).toBe('rgb(128, 202, 255)')
+    // The row can sit above its dark parent, over the page itself.
+    Object.assign(surface, { opacity: 1 })
+    Object.assign(f.pageA, { backgrounds: [fill(1)] })
+    selected.absoluteBoundingBox.y = surface.absoluteBoundingBox.y
+    await expect.poll(stroke).toBe('rgb(0, 123, 229)')
   })
 
   it('keeps markers below native tooltips and does not capture clicks through them', async () => {
@@ -540,8 +663,8 @@ describe('element feedback drafts', () => {
     tooltip.textContent = 'Figma agent tooltip'
     Object.assign(tooltip.style, {
       position: 'fixed',
-      left: '249px',
-      top: '128px',
+      left: '208px',
+      top: '78px',
       width: '110px',
       height: '28px',
       background: '#222',
@@ -553,7 +676,7 @@ describe('element feedback drafts', () => {
     expect(getComputedStyle(document.querySelector('.tp-feedback-markers')!).zIndex).toBe('0')
     const nativeClick = vi.fn()
     f.canvas.addEventListener('click', nativeClick)
-    await page.elementLocator(f.canvas).click({ position: { x: 177, y: 116 } })
+    await page.elementLocator(f.canvas).click({ position: { x: 136, y: 66 } })
     expect(nativeClick).toHaveBeenCalledOnce()
     expect(document.querySelector('.tp-feedback-editor')).toBeNull()
     tooltip.style.opacity = '0'
@@ -581,8 +704,8 @@ describe('element feedback drafts', () => {
       isPrimary: true,
       pointerId: 1,
       button: 0,
-      clientX: 257,
-      clientY: 136
+      clientX: 216,
+      clientY: 86
     }
     const nativeDown = vi.fn()
     f.canvas.addEventListener('pointerdown', nativeDown)
@@ -683,138 +806,14 @@ describe('element feedback drafts', () => {
     }
   )
 
-  it('reveals only inside the frame, then retains the entry through its expanded hover area', async () => {
-    await page.viewport(900, 700)
+  it('keeps the entry visible after pointer exit and reachable by keyboard', async () => {
     const f = fixture()
     f.api.currentPage.selection = [f.nodes[0]!]
-    await expect.poll(() => document.querySelector('.tp-feedback-marker-add')).not.toBeNull()
-    const add = document.querySelector<HTMLButtonElement>('.tp-feedback-marker-add')!
-    const move = async (clientX: number, clientY: number) => {
-      await page.elementLocator(f.canvas).hover({
-        position: { x: clientX - 80, y: clientY - 20 },
-        force: true
-      })
-      await new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-      )
-    }
-    const entry = add.getBoundingClientRect()
-    await move(entry.x + 10, entry.y + 10)
-    expect(add.classList.contains('tp-feedback-marker-revealed')).toBe(false)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('0')
-    await move(116, 120)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('0')
-    await move(200, 120)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('1')
-    await move(244, 140)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('1')
-    await move(entry.x + 10, entry.y + 10)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('1')
-    await move(entry.right + 12, entry.bottom + 12)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('0')
-    await move(entry.x + 10, entry.y + 10)
-    expect(add.classList.contains('tp-feedback-marker-revealed')).toBe(false)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('0')
-    await move(200, 120)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('1')
-    f.api.currentPage.selection = [f.nodes[1]!]
-    await expect
-      .element(page.getByRole('button', { name: 'Add comment to Button', exact: true }))
-      .toBeInTheDocument()
-    await expect
-      .poll(() => getComputedStyle(document.querySelector('.tp-feedback-marker-add')!).opacity)
-      .toBe('0')
-  })
-
-  it('does not reveal a partly offscreen selection while the pointer is over the side panel', async () => {
-    const f = fixture()
-    f.nodes[0]!.absoluteBoundingBox.x = -60
-    f.api.currentPage.selection = [f.nodes[0]!]
-    await expect.poll(() => document.querySelector('.tp-feedback-marker-add')).not.toBeNull()
-    window.dispatchEvent(new PointerEvent('pointermove', { clientX: 40, clientY: 120 }))
-    await new Promise<void>((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-    )
-    expect(getComputedStyle(document.querySelector('.tp-feedback-marker-add')!).opacity).toBe('0')
-  })
-
-  it('waits 100ms before hiding and cancels the exit when the pointer returns', async () => {
-    let now = 1000
-    vi.spyOn(performance, 'now').mockImplementation(() => now)
-    const f = fixture()
-    f.api.currentPage.selection = [f.nodes[0]!]
-    await expect.poll(() => document.querySelector('.tp-feedback-marker-add')).not.toBeNull()
-    const add = document.querySelector<HTMLButtonElement>('.tp-feedback-marker-add')!
-    const move = async (clientX: number, clientY: number) => {
-      await page.elementLocator(f.canvas).hover({
-        position: { x: clientX - 80, y: clientY - 20 },
-        force: true
-      })
-      await new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-      )
-    }
-    await move(200, 120)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('1')
-    await move(400, 400)
-    now = 1099
-    await move(400, 400)
-    expect(add.classList.contains('tp-feedback-marker-revealed')).toBe(true)
-    expect(getComputedStyle(add).pointerEvents).toBe('auto')
-    // Reentry through the travel corridor cancels the pending exit.
-    await move(244, 140)
-    now = 1200
-    await move(244, 140)
-    expect(add.classList.contains('tp-feedback-marker-revealed')).toBe(true)
-    await move(400, 400)
-    now = 1299
-    await move(400, 400)
-    expect(add.classList.contains('tp-feedback-marker-revealed')).toBe(true)
-    now = 1300
-    await move(400, 400)
-    expect(add.classList.contains('tp-feedback-marker-revealed')).toBe(false)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('0')
-  })
-
-  it('retains a tall selection through the triangular corridor and hides outside its sloping edge', async () => {
-    const f = fixture()
-    f.nodes[0]!.absoluteBoundingBox.height = 360
-    f.api.currentPage.selection = [f.nodes[0]!]
-    await expect.poll(() => document.querySelector('.tp-feedback-marker-add')).not.toBeNull()
-    const add = document.querySelector<HTMLButtonElement>('.tp-feedback-marker-add')!
-    const move = (clientX: number, clientY: number) =>
-      page.elementLocator(f.canvas).hover({
-        position: { x: clientX - 80, y: clientY - 20 },
-        force: true
-      })
-    await move(200, 200)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('1')
-    // Passive travel retention leaves both the selection and gap on the native canvas.
-    expect(document.elementFromPoint(121, 260)).toBe(f.canvas)
-    await move(244, 300)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('1')
-    expect(document.elementFromPoint(244, 300)).toBe(f.canvas)
-    await move(256, 400)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('0')
-    await move(244, 300)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('0')
-    await move(200, 200)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('1')
-    await move(276, 116)
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('0')
-  })
-
-  it('keeps the add button reachable by keyboard and hides it when the pointer leaves the frame', async () => {
-    const f = fixture()
-    f.api.currentPage.selection = [f.nodes[0]!]
-    await expect.poll(() => document.querySelector('.tp-feedback-marker-add')).not.toBeNull()
-    const add = document.querySelector<HTMLButtonElement>('.tp-feedback-marker-add')!
-    f.canvas.dispatchEvent(
-      new PointerEvent('pointermove', { bubbles: true, clientX: 200, clientY: 120 })
-    )
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('1')
+    const entry = page.getByRole('button', { name: 'Add comment to Heading' })
+    await expect.element(entry).toBeVisible()
+    const add = entry.element() as HTMLButtonElement
     window.dispatchEvent(new PointerEvent('pointerout', { relatedTarget: null }))
-    await expect.poll(() => getComputedStyle(add).opacity).toBe('0')
+    await expect.poll(() => getComputedStyle(add).opacity).toBe('1')
     await userEvent.keyboard('{Tab}')
     add.focus()
     await expect.poll(() => getComputedStyle(add).opacity).toBe('1')
@@ -829,7 +828,7 @@ describe('element feedback drafts', () => {
     f.api.currentPage.selection = [selected]
     await expect.poll(() => document.querySelector('.tp-feedback-marker-add')).not.toBeNull()
     const rect = document.querySelector('.tp-feedback-marker-add')!.getBoundingClientRect()
-    expect(rect.right).toBe(f.canvas.getBoundingClientRect().right - 8)
+    expect(rect.right).toBe(f.canvas.getBoundingClientRect().right - 16)
     expect(rect.left).toBeGreaterThanOrEqual(f.canvas.getBoundingClientRect().left)
   })
 
@@ -1470,6 +1469,64 @@ describe('element feedback drafts', () => {
     ).toEqual(['Keep the button', 'Keep this heading'])
   })
 
+  it('uses a static nontext warning for unsaved comments with reduced motion', async () => {
+    await cdp().send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value: 'reduce' }]
+    })
+    try {
+      await page.viewport(900, 700)
+      expect(window.matchMedia('(prefers-reduced-motion: reduce)').matches).toBe(true)
+      const f = fixture()
+      f.api.currentPage.selection = [f.nodes[0]!]
+      await expect.poll(() => document.querySelector('.tp-feedback-marker-add')).not.toBeNull()
+      click('.tp-feedback-marker-add')
+      const input = page.getByRole('textbox', { name: 'Element comment', exact: true })
+      await input.fill('Unsaved thought')
+      const outside = document.createElement('button')
+      outside.textContent = 'Outside editor'
+      Object.assign(outside.style, { position: 'fixed', left: '0', top: '0' })
+      f.host.append(outside)
+      await page.getByRole('button', { name: 'Outside editor', exact: true }).click()
+      await expect.poll(() => document.querySelector('.tp-feedback-editor-warned')).not.toBeNull()
+      const editor = document.querySelector<HTMLElement>('.tp-feedback-editor')!
+      expect(getComputedStyle(editor).animationName).toBe('none')
+      expect(getComputedStyle(editor).outlineStyle).toBe('solid')
+      expect(getComputedStyle(editor).outlineWidth).toBe('2px')
+      const luminance = (color: string) => {
+        const [r, g, b] = color
+          .match(/\d+/g)!
+          .slice(0, 3)
+          .map((channel) => {
+            const value = Number(channel) / 255
+            return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+          })
+        return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!
+      }
+      for (const surface of ['#fff', '#2c2c2c']) {
+        editor.style.setProperty('--color-bg', surface)
+        const style = getComputedStyle(editor)
+        const foreground = luminance(style.outlineColor)
+        const background = luminance(style.backgroundColor)
+        expect(
+          (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05)
+        ).toBeGreaterThanOrEqual(3)
+      }
+      editor.style.setProperty('--color-border-warning', '#c47800')
+      expect(getComputedStyle(editor).outlineColor).toBe('rgb(196, 120, 0)')
+      expect(editor.querySelector('[role="status"]')).toBeNull()
+      await expect.element(input).toHaveValue('Unsaved thought')
+      await input.fill('Revised thought')
+      expect(getComputedStyle(editor).outlineStyle).toBe('none')
+      await page.getByRole('button', { name: 'Outside editor', exact: true }).click()
+      await page.getByRole('button', { name: 'Outside editor', exact: true }).click()
+      await expect.poll(() => document.querySelector('.tp-feedback-editor')).toBeNull()
+      expect((await f.store.request({ operation: 'load', scope })).items).toHaveLength(0)
+      expect(f.send).not.toHaveBeenCalled()
+    } finally {
+      await cdp().send('Emulation.setEmulatedMedia', { features: [] })
+    }
+  })
+
   it('warns once before discarding an unsaved edit on outside click, and resets the warning after typing', async () => {
     await page.viewport(900, 700)
     const f = fixture()
@@ -1514,6 +1571,55 @@ describe('element feedback drafts', () => {
     expect(f.send).not.toHaveBeenCalled()
   })
 
+  it('keeps an unsaved inline comment anchored when a blank click removes Ready for dev', async () => {
+    const f = fixture()
+    const node = f.nodes[0]!
+    // Losing one native action here would flip the editor across the layer.
+    node.absoluteBoundingBox.x = 210
+    f.pageA.selection = [node]
+    const ready = document.createElement('button')
+    ready.dataset.tooltip = 'toggle-ready-for-dev-status'
+    f.canvas.parentElement!.append(ready)
+    const entry = page.getByRole('button', { name: 'Add comment to Heading' })
+    await expect.element(entry).toBeVisible()
+    const { x, y } = entry.element().getBoundingClientRect()
+    await entry.click()
+    const input = page.getByRole('textbox', { name: 'Element comment', exact: true })
+    await input.fill('Keep this thought')
+    const editor = document.querySelector<HTMLElement>('.tp-feedback-editor')!
+    expect(editor.getBoundingClientRect()).toMatchObject({ x, y })
+
+    f.canvas.addEventListener('pointerdown', () => {
+      f.pageA.selection = []
+      ready.remove()
+    })
+    await page.elementLocator(f.canvas).click({ position: { x: 40, y: 400 } })
+    await expect.poll(() => document.querySelector('.tp-feedback-marker-add')).toBeNull()
+    await expect.element(input).toHaveValue('Keep this thought')
+    // Ignore the intentional warning animation and check the actual layout.
+    const canvas = f.canvas.getBoundingClientRect()
+    expect(editor.offsetLeft).toBe(x - canvas.x)
+    expect(editor.offsetTop).toBe(y - canvas.y)
+    f.api.viewport.bounds.x += 12
+    await expect.poll(() => editor.offsetLeft).toBe(x - canvas.x - 12)
+  })
+
+  it('retains the displacement from a nearby numbered comment after deselection', async () => {
+    const f = fixture()
+    f.nodes[1]!.absoluteBoundingBox = f.nodes[0]!.absoluteBoundingBox
+    await save(f, 0, 'First layer')
+    f.pageA.selection = [f.nodes[1]]
+    const entry = page.getByRole('button', { name: 'Add comment to Button' })
+    await expect.element(entry).toBeVisible()
+    const { y } = entry.element().getBoundingClientRect()
+    expect(y).toBeGreaterThan(markers()[0]!.getBoundingClientRect().y)
+    await entry.click()
+    await page.getByRole('textbox', { name: 'Element comment', exact: true }).fill('Second layer')
+    f.pageA.selection = []
+    await expect.poll(() => document.querySelector('.tp-feedback-marker-add')).toBeNull()
+    expect(document.querySelector('.tp-feedback-editor')!.getBoundingClientRect().y).toBe(y)
+  })
+
   it('replaces the entry in place and flips upward while keeping its corner attached', async () => {
     const f = fixture()
     const node = f.nodes[0]!
@@ -1522,10 +1628,10 @@ describe('element feedback drafts', () => {
     await expect.poll(() => document.querySelector('.tp-feedback-marker-add')).not.toBeNull()
     click('.tp-feedback-marker-add')
     const popup = () => document.querySelector('.tp-feedback-editor')!.getBoundingClientRect()
-    await expect.poll(() => ({ x: popup().x, y: popup().y })).toEqual({ x: 360, y: 128 })
-    node.absoluteBoundingBox.y = 430
+    await expect.poll(() => ({ x: popup().x, y: popup().y })).toEqual({ x: 319, y: 78 })
+    node.absoluteBoundingBox.y = 480
     await expect.poll(() => popup().bottom).toBe(494)
-    expect(popup().left).toBe(360)
+    expect(popup().left).toBe(319)
     await page
       .getByRole('textbox', { name: 'Element comment', exact: true })
       .fill('One\nTwo\nThree')
@@ -1673,6 +1779,39 @@ describe('element feedback drafts', () => {
       }
       await openBatch()
       await expect.element(page.getByRole('button', { name: 'Queue comments' })).toBeVisible()
+    }
+  )
+
+  it.each(['Meta', 'Control'])(
+    'keeps the batch unsent on unsupported %s submissions',
+    async (key) => {
+      const f = fixture()
+      await writeComment('Keep this draft')
+      const input = document.querySelector<HTMLTextAreaElement>('#tp-feedback-comment')!
+      input.focus()
+      const send = document.querySelector<HTMLButtonElement>('.tp-feedback-send')!
+      const queueOnly = { interrupt: false, queue: true, steer: false, continue: false }
+      await userEvent.keyboard(`{${key}>}`)
+      await expect.element(page.getByRole('button', { name: 'Steer now' })).toBeEnabled()
+      f.task.value = { ...f.task.value, capabilities: queueOnly }
+      await userEvent.keyboard('{Enter}')
+      expect(input.value).toBe('Keep this draft')
+      expect(send.getAttribute('aria-label')).toBe('Queue comments')
+      send.dispatchEvent(
+        new MouseEvent('click', {
+          bubbles: true,
+          metaKey: key === 'Meta',
+          ctrlKey: key === 'Control'
+        })
+      )
+      await nextTick()
+      expect(input.disabled).toBe(false)
+      expect(f.send).not.toHaveBeenCalled()
+      // A native shortcut can omit the modifier keyup. Trust the next click itself.
+      send.click()
+      await userEvent.keyboard(`{/${key}}`)
+      await expect.poll(() => f.send.mock.calls.length).toBe(1)
+      expect(f.send.mock.calls[0]![0]).toMatchObject({ mode: 'queue', comment: 'Keep this draft' })
     }
   )
 
@@ -1830,14 +1969,14 @@ describe('element feedback drafts', () => {
       .toBe('Review comments')
     for (const status of ['paused', 'completed', 'active'] as const) {
       f.task.value = { ...f.task.value, status }
-      if (status === 'active') f.nodes[0]!.removed = true
+      if (status === 'active') f.region.removed = true
       if (status === 'active')
         await expect.poll(() => document.querySelector('.tp-feedback-toggle')).toBeNull()
       else expect(f.api.notify).not.toHaveBeenCalled()
       expect(f.panel.querySelector('[role="alert"]')).toBeNull()
       expect(f.panel.textContent).not.toContain('Storage unavailable')
     }
-    f.nodes[0]!.removed = false
+    f.region.removed = false
     expect(f.api.notify).not.toHaveBeenCalled()
     expect(f.panel.querySelector('[role="alert"]')).toBeNull()
   })
@@ -2073,6 +2212,8 @@ describe('element feedback drafts', () => {
       ).focus()
       f.send.mockRejectedValueOnce(new Error('Sending is unavailable.'))
       await userEvent.keyboard('{Meta>}{Enter}{/Meta}')
+      expect(f.send).not.toHaveBeenCalled()
+      await page.getByRole('button', { name: 'Queue comments' }).click()
       await expect.poll(() => f.api.notify.mock.calls).toEqual([['Sending is unavailable.']])
       expect(copied).not.toHaveBeenCalled()
       expect(f.send).toHaveBeenCalledOnce()
@@ -2154,35 +2295,48 @@ describe('element feedback drafts', () => {
     )
   })
 
-  it('waits for guidance already saving and queues the latest edit only once', async () => {
-    await page.viewport(900, 700)
-    const f = fixture()
-    await openBatch()
-    await expect.element(page.getByRole('textbox', { name: 'General comment' })).toBeEnabled()
-    let finishSave!: () => Promise<void>
-    f.requestDrafts.mockImplementationOnce(
-      (request) =>
-        new Promise((resolve) => {
-          finishSave = async () => resolve(await f.store.request(request))
-        })
-    )
-    await writeComment('Initial guidance')
-    await expect.poll(() => typeof finishSave).toBe('function')
-    await expect.element(page.getByRole('textbox', { name: 'General comment' })).toBeEnabled()
-    await writeComment('Edited while saving')
-    const queue = page.getByRole('button', { name: 'Queue comments' })
-    await expect.element(queue).toBeEnabled()
-    await queue.click()
-    await queue.click()
-    expect(f.send).not.toHaveBeenCalled()
-    await finishSave()
-    await expect.poll(() => f.send.mock.calls.length).toBe(1)
-    expect(f.send.mock.calls[0]![0]).toMatchObject({
-      mode: 'queue',
-      comment: 'Edited while saving',
-      items: []
-    })
-  })
+  it.each([
+    { original: '', latest: 'Edited while saving' },
+    { original: '', latest: '' },
+    { original: 'Original guidance', latest: 'Original guidance' }
+  ])(
+    'queues only the latest guidance "$latest" during an autosave',
+    async ({ original, latest }) => {
+      await page.viewport(900, 700)
+      const f = fixture()
+      if (!latest) await save(f, 0, 'Layer note')
+      await openBatch()
+      await expect.element(page.getByRole('textbox', { name: 'General comment' })).toBeEnabled()
+      if (original) {
+        await writeComment(original)
+        await expect
+          .poll(async () => (await f.store.request({ operation: 'load', scope })).comment)
+          .toBe(original)
+      }
+      let finishSave!: () => Promise<void>
+      f.requestDrafts.mockImplementationOnce(
+        (request) =>
+          new Promise((resolve) => {
+            finishSave = async () => resolve(await f.store.request(request))
+          })
+      )
+      await writeComment('Initial guidance')
+      await expect.poll(() => typeof finishSave).toBe('function')
+      await expect.element(page.getByRole('textbox', { name: 'General comment' })).toBeEnabled()
+      await writeComment(latest)
+      const queue = page.getByRole('button', { name: 'Queue comments' })
+      await expect.element(queue).toBeEnabled()
+      await queue.click()
+      await queue.click()
+      expect(f.send).not.toHaveBeenCalled()
+      await finishSave()
+      await expect.poll(() => f.send.mock.calls.length).toBe(1)
+      const sent = f.send.mock.calls[0]![0]
+      expect(sent.mode).toBe('queue')
+      expect(sent.comment).toBe(latest || undefined)
+      expect(sent.items.map((item) => item.text)).toEqual(latest ? [] : ['Layer note'])
+    }
+  )
 
   it('sends overall guidance by itself and clears it only after delivered acknowledgement', async () => {
     const f = fixture()
@@ -2260,9 +2414,16 @@ describe('element feedback drafts', () => {
     done().click()
     await page.getByRole('button', { name: 'Discard comments and finish' }).click()
     await nextTick()
-    expect(done().disabled).toBe(true)
+    expect(done().matches(':disabled, [aria-disabled="true"]')).toBe(true)
+    await expect.poll(() => document.querySelector('[role="dialog"]')).toBeNull()
+    done().click()
+    await nextTick()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(f.requestDrafts.mock.calls.some(([request]) => request.operation === 'clear')).toBe(
+      false
+    )
     await finishSave()
-    await expect.poll(() => done().disabled).toBe(false)
+    await expect.poll(() => done().matches(':disabled, [aria-disabled="true"]')).toBe(false)
     expect(await f.store.request({ operation: 'load', scope })).toEqual({
       items: [],
       comment: 'Last guidance'
@@ -2327,12 +2488,6 @@ describe('element feedback drafts', () => {
   it('reviews and sends the whole batch from the canvas toolbar with saved semantic context', async () => {
     const f = fixture()
     f.nodes[0]!.type = 'TEXT'
-    f.nodes[0]!.parent = {
-      id: 'frame-1',
-      type: 'FRAME',
-      name: 'Desktop settings',
-      parent: f.pageA
-    } as unknown as typeof f.pageA
     await save(f, 0, 'Make this heading clearer')
     expect(f.panel.querySelectorAll('button')).toHaveLength(1)
     expect(f.panel.querySelector('.tp-feedback-toggle')).toBeNull()
@@ -2520,66 +2675,75 @@ describe('element feedback drafts', () => {
     expect(remaining).toMatchObject({ comment: 'Keep the latest guidance', items: [] })
   })
 
-  it('keeps revised overall guidance after a late delivery and restores it after reopening', async () => {
-    const f = fixture()
-    await save(f, 0, 'Original heading')
-    await writeComment('Original overall guidance')
-    await expect
-      .poll(async () => (await f.store.request({ operation: 'load', scope })).comment)
-      .toBe('Original overall guidance')
-    f.send.mockImplementationOnce(async (feedback) => {
-      await f.store.recordSubmission(scope, feedback)
-      throw new Error('Waiting deadline elapsed')
-    })
-    await sendBatch()
-    await expect.poll(() => document.querySelector('.tp-feedback-toggle')).not.toBeNull()
-    await expect
-      .poll(() => document.querySelector('.tp-feedback-toggle')?.getAttribute('data-tooltip'))
-      .toBe('Review comments')
-    const sent = f.send.mock.calls[0]![0]
-    await writeComment('New overall guidance')
-    await expect
-      .poll(async () => (await f.store.request({ operation: 'load', scope })).comment)
-      .toBe('New overall guidance')
-    await f.store.settle(sent.id, 'delivered')
-    f.actionResult.value = {
-      requestId: sent.id,
-      taskId: 'task-a',
-      status: 'delivered',
-      message: 'Delivered late'
+  it.each(['Original overall guidance', 'New overall guidance'])(
+    'keeps revised guidance %j after late delivery and reopening',
+    async (latest) => {
+      const f = fixture()
+      await save(f, 0, 'Original heading')
+      await writeComment('Original overall guidance')
+      await expect
+        .poll(async () => (await f.store.request({ operation: 'load', scope })).comment)
+        .toBe('Original overall guidance')
+      f.send.mockImplementationOnce(async (feedback) => {
+        await f.store.recordSubmission(scope, feedback)
+        throw new Error('Waiting deadline elapsed')
+      })
+      await sendBatch()
+      await expect.poll(() => document.querySelector('.tp-feedback-toggle')).not.toBeNull()
+      await expect
+        .poll(() => document.querySelector('.tp-feedback-toggle')?.getAttribute('data-tooltip'))
+        .toBe('Review comments')
+      const sent = f.send.mock.calls[0]![0]
+      for (const comment of ['Intermediate edit', latest]) {
+        await writeComment(comment)
+        await expect
+          .poll(async () => (await f.store.request({ operation: 'load', scope })).comment)
+          .toBe(comment)
+      }
+      await f.store.settle(sent.id, 'delivered')
+      f.actionResult.value = {
+        requestId: sent.id,
+        taskId: 'task-a',
+        status: 'delivered',
+        message: 'Delivered late'
+      }
+      await expect.poll(() => markers().length).toBe(0)
+      expect(document.querySelector<HTMLTextAreaElement>('#tp-feedback-comment')?.value).toBe(
+        latest
+      )
+      expect(document.querySelector('.tp-feedback-toggle')?.textContent?.trim()).toBe('')
+      unmountAll()
+      const reopened = fixture(f.storage, 'tab-reopened')
+      await openBatch()
+      await expect
+        .poll(() => document.querySelector<HTMLTextAreaElement>('#tp-feedback-comment')?.value)
+        .toBe(latest)
+      expect(reopened.send).not.toHaveBeenCalled()
     }
-    await expect.poll(() => markers().length).toBe(0)
-    expect(document.querySelector<HTMLTextAreaElement>('#tp-feedback-comment')?.value).toBe(
-      'New overall guidance'
-    )
-    expect(document.querySelector('.tp-feedback-toggle')?.textContent?.trim()).toBe('')
-    unmountAll()
-    const reopened = fixture(f.storage, 'tab-reopened')
-    await openBatch()
-    await expect
-      .poll(() => document.querySelector<HTMLTextAreaElement>('#tp-feedback-comment')?.value)
-      .toBe('New overall guidance')
-    expect(reopened.send).not.toHaveBeenCalled()
-  })
+  )
 
-  it('keeps overall guidance editable when local saving fails and permits an explicit retry', async () => {
-    const f = fixture()
-    await save(f, 0, 'Original heading')
-    f.requestDrafts.mockRejectedValueOnce(new Error('Local storage unavailable'))
-    await writeComment('Do not lose this overall guidance')
-    await expect.poll(() => f.api.notify.mock.calls).toEqual([['Local storage unavailable']])
-    expect(document.querySelector<HTMLTextAreaElement>('#tp-feedback-comment')?.value).toBe(
-      'Do not lose this overall guidance'
-    )
-    const retry = [
-      ...document.querySelectorAll<HTMLButtonElement>('.tp-feedback-review button')
-    ].find((button) => button.textContent?.includes('Retry saving'))!
-    retry.click()
-    await expect
-      .poll(async () => (await f.store.request({ operation: 'load', scope })).comment)
-      .toBe('Do not lose this overall guidance')
-    expect(f.send).not.toHaveBeenCalled()
-  })
+  it.each(['Do not lose this overall guidance', ''])(
+    'retries a failed general comment change to %j',
+    async (text) => {
+      const f = fixture()
+      await save(f, 0, 'Original heading')
+      const stored = async () => (await f.store.request({ operation: 'load', scope })).comment
+      await writeComment('Original guidance')
+      await expect.poll(stored).toBe('Original guidance')
+      f.requestDrafts.mockRejectedValueOnce(new Error('Local storage unavailable'))
+      await writeComment(text)
+      await expect.poll(() => f.api.notify.mock.calls).toEqual([['Local storage unavailable']])
+      expect(document.querySelector<HTMLTextAreaElement>('#tp-feedback-comment')?.value).toBe(text)
+      expect(await stored()).toBe('Original guidance')
+      const retry = [
+        ...document.querySelectorAll<HTMLButtonElement>('.tp-feedback-review button')
+      ].find((button) => button.textContent?.includes('Retry saving'))!
+      expect(retry.disabled).toBe(false)
+      retry.click()
+      await expect.poll(stored).toBe(text || undefined)
+      expect(f.send).not.toHaveBeenCalled()
+    }
+  )
 
   it('ignores a previous conversation guidance save after the new conversation has loaded', async () => {
     const f = fixture()
@@ -2878,6 +3042,7 @@ describe('element feedback drafts', () => {
     const f = fixture()
     await save(f, 0, 'First page note')
     f.nodes[1]!.parent = f.pageB
+    f.anchor.value = f.nodes[1] as unknown as SceneNode
     await save(f, 1, 'Second page note')
     await expect.poll(() => markers().map((marker) => marker.textContent)).toEqual(['2'])
     const storage = f.storage

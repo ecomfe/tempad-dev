@@ -8,13 +8,33 @@ import {
 } from '../../src/mcp/protocol'
 
 describe('mcp/protocol', () => {
-  it('accepts an explicit extension protocol and preserves omission from released peers', () => {
+  it('validates the optional terminal receipt negotiation and dedicated completion envelopes', () => {
+    const receipt = { generation: 'hub', receiptId: 'receipt' }
+    const completion = { type: 'toolCompletion', id: 'request', ...receipt }
+    expect(parseMessageFromExtension(JSON.stringify(completion))).toEqual(completion)
+    expect(parseMessageFromExtension(JSON.stringify({ ...completion, payload: {} }))).toBeNull()
+    expect(parseMessageFromExtension(JSON.stringify({ ...completion, receiptId: '' }))).toBeNull()
+    const ack = { ...completion, type: 'toolCompletionAck', accepted: true }
+    expect(parseMessageToExtension(JSON.stringify(ack))).toEqual(ack)
+    const hello = {
+      type: 'runtimeHello',
+      protocolVersion: TEMPAD_MCP_BRIDGE_PROTOCOL_VERSION,
+      extensionVersion: '0.23.0',
+      extensionRuntimeFingerprint: 'a'.repeat(64),
+      terminalReceipts: true
+    }
+    expect(parseMessageFromExtension(JSON.stringify(hello))).toEqual(hello)
+    expect(
+      parseMessageFromExtension(JSON.stringify({ ...hello, terminalReceipts: false }))
+    ).toBeNull()
+  })
+  it('requires an explicit extension protocol declaration', () => {
     const hello = {
       type: 'runtimeHello',
       extensionVersion: '0.23.0',
       extensionRuntimeFingerprint: 'a'.repeat(64)
     }
-    expect(parseMessageFromExtension(JSON.stringify(hello))).toEqual(hello)
+    expect(parseMessageFromExtension(JSON.stringify(hello))).toBeNull()
     expect(parseMessageFromExtension(JSON.stringify({ ...hello, protocolVersion: 15 }))).toEqual({
       ...hello,
       protocolVersion: 15
@@ -92,13 +112,15 @@ describe('mcp/protocol', () => {
       parseMessageFromExtension(
         JSON.stringify({
           type: 'runtimeHello',
-          extensionVersion: '0.21.0',
+          protocolVersion: TEMPAD_MCP_BRIDGE_PROTOCOL_VERSION,
+          extensionVersion: '1.0.0',
           extensionRuntimeFingerprint: 'a'.repeat(64)
         })
       )
     ).toEqual({
       type: 'runtimeHello',
-      extensionVersion: '0.21.0',
+      protocolVersion: TEMPAD_MCP_BRIDGE_PROTOCOL_VERSION,
+      extensionVersion: '1.0.0',
       extensionRuntimeFingerprint: 'a'.repeat(64)
     })
   })
@@ -169,6 +191,7 @@ describe('mcp/protocol', () => {
       parseMessageFromExtension(
         JSON.stringify({
           type: 'runtimeHello',
+          protocolVersion: TEMPAD_MCP_BRIDGE_PROTOCOL_VERSION,
           extensionVersion: '0.21.0',
           extensionRuntimeFingerprint: 'short'
         })

@@ -1,4 +1,4 @@
-import type { PageToBridgeMessage } from '@tempad-dev/shared'
+import type { DesignTask } from '@tempad-dev/shared'
 
 import {
   TEMPAD_MCP_BROWSER_PROTOCOL_VERSION,
@@ -6,11 +6,13 @@ import {
   TEMPAD_MCP_FIGMA_ORIGIN,
   TEMPAD_MCP_SESSION_PORT_NAME,
   parseBridgeToPageMessage,
-  parsePageToBridgeMessage
-} from '@tempad-dev/shared'
+  parsePageToBridgeMessage,
+  type PageToBridgeMessage
+} from '@tempad-dev/shared/browser-gateway'
 
 import {
   MCP_LOCAL_HOST_PERMISSION_ERROR,
+  MCP_PERMISSION_CHANGE_MESSAGE,
   MCP_PERMISSION_REQUEST_EVENT,
   type McpPermissionMessageType,
   createMcpPermissionMessage,
@@ -23,11 +25,14 @@ type EnableMessage = Extract<PageToBridgeMessage, { type: 'mcp.enable' }>
 export function startMcpContentBridge(): () => void {
   let invalidated = false
   let enableMessage: EnableMessage | null = null
+  const tasks = new Map<string, DesignTask>()
   let enableReady: Promise<void> | null = null
+  let enableRevision = 0
   let port: ReturnType<typeof browser.runtime.connect> | null = null
   let permissionGranted = false
   let permissionRequest: Promise<boolean> | null = null
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  let reconnectDelay = RECONNECT_DELAY_MS
 
   function clearReconnectTimer(): void {
     if (!reconnectTimer) return
@@ -35,12 +40,36 @@ export function startMcpContentBridge(): () => void {
     reconnectTimer = null
   }
 
+  function rememberTask(task: DesignTask): void {
+    if (!enableMessage || task.target.fileKey !== enableMessage.document?.fileKey) return
+    const previous = tasks.get(task.taskId)
+    tasks.set(task.taskId, {
+      ...task,
+      ...(previous?.status === 'cancelled' ? { status: 'cancelled', operation: null } : {}),
+      ...(previous?.reviewClosed ? { reviewClosed: true } : {})
+    })
+    // Preserve Stop and Done from any tab, but never claim another tab's live task.
+    const local = [...tasks.values()].filter(
+      (saved) =>
+        saved.target.sessionId === enableMessage!.sessionId ||
+        enableMessage!.reviewTask?.taskId === saved.taskId ||
+        enableMessage!.reviewTasks?.some((item) => item.taskId === saved.taskId) ||
+        saved.status === 'cancelled' ||
+        saved.reviewClosed
+    )
+    delete enableMessage.reviewTask
+    delete enableMessage.reviewTasks
+    if (local.length === 1) enableMessage.reviewTask = local[0]
+    else if (local.length) enableMessage.reviewTasks = local
+  }
+
   function scheduleReconnect(): void {
     if (invalidated || !enableMessage || !permissionGranted || reconnectTimer) return
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null
       if (enableMessage) postToServiceWorker(enableMessage)
-    }, RECONNECT_DELAY_MS)
+    }, reconnectDelay)
+    reconnectDelay = Math.min(reconnectDelay * 2, 15_000)
   }
 
   function connect(): boolean {
@@ -57,9 +86,24 @@ export function startMcpContentBridge(): () => void {
     }
 
     nextPort.onMessage.addListener((raw) => {
-      if (invalidated) return
+      if (invalidated || port !== nextPort) return
       const message = parseBridgeToPageMessage(raw)
       if (!message) return
+      if (message.type === 'mcp.state' && message.payload.status === 'connected')
+        reconnectDelay = RECONNECT_DELAY_MS
+      if (
+        message.type === 'mcp.designTaskState' &&
+        message.task.target.fileKey === enableMessage?.document?.fileKey
+      ) {
+        for (const id of tasks.keys())
+          if (id !== message.task.taskId && !message.peerIds?.includes(id)) tasks.delete(id)
+        rememberTask(message.task)
+      }
+      if (message.type === 'mcp.designReviewClosed') {
+        const task = tasks.get(message.taskId)
+        if (task && message.fileKey === task.target.fileKey)
+          rememberTask({ ...task, reviewClosed: true })
+      }
       window.postMessage(message, TEMPAD_MCP_FIGMA_ORIGIN)
     })
 
@@ -87,6 +131,7 @@ export function startMcpContentBridge(): () => void {
     } catch (error) {
       if (!invalidateIfNeeded(error)) {
         port = null
+        postDisconnected('Agent disconnected. Reconnecting…')
         scheduleReconnect()
       }
       return false
@@ -94,8 +139,9 @@ export function startMcpContentBridge(): () => void {
   }
 
   async function enable(message: EnableMessage): Promise<void> {
+    const revision = ++enableRevision
     const granted = await ensureLocalHostPermission()
-    if (invalidated || enableMessage !== message) return
+    if (invalidated || enableMessage !== message || revision !== enableRevision) return
     if (!granted) {
       postMissingLocalHostPermission(message.sessionId)
       return
@@ -109,8 +155,37 @@ export function startMcpContentBridge(): () => void {
     const message = parsePageToBridgeMessage(raw)
     if (!message) return
 
+    if (message.type === 'mcp.uploadAsset' || message.type === 'mcp.downloadAsset') {
+      // These requests belong to the current port. Reconnect only the session registration.
+      if (enableMessage?.sessionId === message.sessionId && port && postToServiceWorker(message))
+        return
+      window.postMessage(
+        {
+          source: TEMPAD_MCP_BROWSER_SOURCE,
+          version: TEMPAD_MCP_BROWSER_PROTOCOL_VERSION,
+          type:
+            message.type === 'mcp.uploadAsset'
+              ? 'mcp.assetUploadResult'
+              : 'mcp.assetDownloadResult',
+          sessionId: message.sessionId,
+          requestId: message.requestId,
+          error: { message: 'MCP asset connection is unavailable.' }
+        },
+        TEMPAD_MCP_FIGMA_ORIGIN
+      )
+      return
+    }
+
     if (message.type === 'mcp.enable') {
+      if (
+        enableMessage?.sessionId !== message.sessionId ||
+        enableMessage.document?.fileKey !== message.document?.fileKey
+      )
+        tasks.clear()
       enableMessage = message
+      const saved =
+        message.reviewTasks ?? (message.reviewTask ? [message.reviewTask] : [...tasks.values()])
+      for (const task of saved) rememberTask(task)
       permissionGranted = false
       enableReady = enable(message)
       return enableReady
@@ -136,10 +211,21 @@ export function startMcpContentBridge(): () => void {
         return
       }
       if (message.type === 'mcp.sessionInfo') {
+        if (enableMessage.document?.fileKey !== message.document.fileKey) {
+          tasks.clear()
+          delete enableMessage.reviewTask
+          delete enableMessage.reviewTasks
+        }
         enableMessage.document = message.document
+      }
+      if (message.type === 'mcp.designAction' && message.action.action === 'stop') {
+        const task = tasks.get(message.action.taskId)
+        if (task) rememberTask({ ...task, status: 'cancelled', operation: null })
       }
       if (message.type === 'mcp.disable') {
         enableMessage = null
+        reconnectDelay = RECONNECT_DELAY_MS
+        tasks.clear()
         permissionGranted = false
         clearReconnectTimer()
       }
@@ -205,8 +291,26 @@ export function startMcpContentBridge(): () => void {
     void requestLocalHostPermission()
   }
 
+  const runtimeMessages = browser.runtime.onMessage
+  const handlePermissionChange: Parameters<typeof runtimeMessages.addListener>[0] = (
+    message,
+    sender
+  ) => {
+    if (
+      invalidated ||
+      !enableMessage ||
+      permissionGranted ||
+      sender.id !== browser.runtime?.id ||
+      message?.source !== MCP_PERMISSION_CHANGE_MESSAGE.source ||
+      message?.type !== MCP_PERMISSION_CHANGE_MESSAGE.type
+    )
+      return
+    enableReady = enable(enableMessage)
+  }
+
   window.addEventListener('message', handlePageMessage)
   window.addEventListener(MCP_PERMISSION_REQUEST_EVENT, handlePermissionRequest)
+  runtimeMessages.addListener(handlePermissionChange)
 
   function postDisconnected(message: string): void {
     if (!enableMessage) return
@@ -229,7 +333,7 @@ export function startMcpContentBridge(): () => void {
 
   function invalidateIfNeeded(error?: unknown): boolean {
     if (
-      !browser.runtime.id ||
+      !browser.runtime?.id ||
       (error instanceof Error && error.message.includes('Extension context invalidated'))
     ) {
       invalidate()
@@ -246,6 +350,11 @@ export function startMcpContentBridge(): () => void {
     window.removeEventListener(MCP_PERMISSION_REQUEST_EVENT, handlePermissionRequest)
     const previousPort = port
     port = null
+    try {
+      runtimeMessages.removeListener(handlePermissionChange)
+    } catch {
+      // A stale listener must not prevent disconnecting its port.
+    }
     try {
       previousPort?.disconnect()
     } catch {

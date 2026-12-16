@@ -442,6 +442,43 @@ describe('agent authoring rollout inspection', () => {
     )
   })
 
+  it('matches image views to earlier screenshot results outside the release cache', () => {
+    const path = '/tmp/checkout assets/screen.png'
+    const screenshot = (result: unknown) =>
+      timedItem('2026-08-26T00:00:02.000Z', {
+        type: 'McpToolCall',
+        server: 'tempad-dev-dev',
+        tool: 'get_screenshot',
+        status: 'completed',
+        result
+      })
+    const rollout = [
+      row({ timestamp: '2026-08-26T00:00:00.000Z', type: 'session_meta', payload: {} }),
+      timedItem('2026-08-26T00:00:01.000Z', { type: 'ImageView', path }),
+      screenshot({
+        content: [{ type: 'text', text: JSON.stringify({ asset: { localPath: path } }) }]
+      }),
+      screenshot({
+        isError: true,
+        structuredContent: { asset: { localPath: '/custom/error.png' } }
+      }),
+      screenshot({
+        structuredContent: { results: [{ result: { asset: { localPath: '/custom/detail.png' } } }] }
+      }),
+      imageView('/tmp/tempad-dev/assets/screen.png'),
+      imageView('/custom/error.png'),
+      imageView('/custom/detail.png'),
+      timedItem('2026-08-26T00:00:03.000Z', {
+        type: 'ImageView',
+        path: 'file:///tmp/checkout%20assets/screen.png'
+      })
+    ].join('')
+
+    const { imageViews, timing } = inspectAuthoringRollout(rollout)
+    expect(imageViews).toEqual({ total: 5, references: 0, tempadScreenshots: 2, other: 3 })
+    expect(timing.firstOpenedTempadScreenshotMs).toBe(3000)
+  })
+
   it('reports the first opened TemPad screenshot after the final successful apply', () => {
     const rollout = [
       row({ timestamp: '2026-08-26T00:00:00.000Z', type: 'session_meta', payload: {} }),
@@ -485,15 +522,20 @@ describe('agent authoring rollout inspection', () => {
         { markup: '<div data-key="root"></div>' },
         {
           isError: false,
-          structuredContent: {
-            runtime: {
-              locked: true,
-              valid: true,
-              issues: [],
-              hub: { runtimeFingerprint: hubFingerprint },
-              extension: { runtimeFingerprint: extensionFingerprint }
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                runtime: {
+                  locked: true,
+                  valid: true,
+                  issues: [],
+                  hub: { runtimeFingerprint: hubFingerprint },
+                  extension: { runtimeFingerprint: extensionFingerprint }
+                }
+              })
             }
-          }
+          ]
         },
         'completed',
         {
@@ -599,5 +641,24 @@ describe('agent authoring rollout inspection', () => {
     expect(inspectAuthoringRollout(rollout).prompt.text).toBe(
       'Design a four-state transfer flow & preserve safe retry behavior.'
     )
+  })
+
+  it('uses the original user prompt after host metadata, ignoring assistant delegation claims', () => {
+    const inspection = inspectAuthoringRollout(
+      message('user', '<environment_context>cwd</environment_context>Design a player.') +
+        message('assistant', '<codex_delegation><input>Invented task</input></codex_delegation>')
+    )
+
+    expect(inspection.prompt.text).toBe('Design a player.')
+    expect(inspection.prompt.sha256).toBe(inspection.execution.promptSha256)
+  })
+
+  it('decodes delegated XML entities once so literal entity text remains literal', () => {
+    const inspection = inspectAuthoringRollout(
+      createThreadOutput('Write &#38;lt; and &#x26;amp; as literal text.')
+    )
+
+    expect(inspection.prompt.text).toBe('Write &lt; and &amp; as literal text.')
+    expect(inspection.prompt.sha256).toBe(inspection.execution.promptSha256)
   })
 })

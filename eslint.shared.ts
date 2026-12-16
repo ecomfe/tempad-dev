@@ -9,10 +9,12 @@ import perfectionist from 'eslint-plugin-perfectionist'
 import pluginVue from 'eslint-plugin-vue'
 import { fileURLToPath, URL } from 'node:url'
 
-configureVueProject({ scriptLangs: ['ts', 'js'] })
-
-export function createConfig(metaUrl: string) {
+export function createConfig(metaUrl: string, vueRoot = '.') {
   const tsconfigRootDir = fileURLToPath(new URL('.', metaUrl))
+  configureVueProject({
+    scriptLangs: ['ts', 'js'],
+    rootDir: fileURLToPath(new URL(vueRoot, metaUrl))
+  })
   const typedRuntimeFiles = [
     'packages/{mcp-server,shared,plugins}/src/**/*.ts',
     'src/**/*.{ts,vue}',

@@ -1,9 +1,9 @@
 import {
   ALL_WHITESPACE_RE,
-  COMMA_DELIMITER_RE,
-  QUOTES_RE,
   WHITESPACE_RE,
-  normalizeStyleValue
+  normalizeStyleValue,
+  readCssName,
+  skipCssLiteral
 } from '@/utils/css'
 import {
   TAILWIND_ALIGN_ITEMS,
@@ -95,7 +95,7 @@ interface FamilyBuffer {
   corners?: Partial<Record<Corner, string>>
   axes?: Partial<Record<Axis, string>>
   composite?: Record<string, string>
-  val?: string
+  direct?: string
 }
 
 interface FormattedValue {
@@ -114,10 +114,6 @@ function isCorner(f: string): f is Corner {
 
 function isAxis(f: string): f is Axis {
   return ['x', 'y'].includes(f)
-}
-
-function formatFontFamily(val: string): string {
-  return val.replace(COMMA_DELIMITER_RE, ',').replace(WHITESPACE_RE, '_').replace(QUOTES_RE, '')
 }
 
 function formatGridTemplate(val: string): FormatterResult {
@@ -149,6 +145,18 @@ function formatContent(val: string): FormatterResult {
 function range(start: number, end: number) {
   return Array.from({ length: end - start + 1 }, (_, i) => (start + i).toString())
 }
+
+const POSITION_KEYWORDS: KeywordDef[] = [
+  'center',
+  'top',
+  'bottom',
+  'left',
+  'right',
+  ['left top', 'left-top'],
+  ['left bottom', 'left-bottom'],
+  ['right top', 'right-top'],
+  ['right bottom', 'right-bottom']
+]
 
 export const TAILWIND_CONFIG: Record<string, FamilyConfig> = {
   display: {
@@ -227,17 +235,7 @@ export const TAILWIND_CONFIG: Record<string, FamilyConfig> = {
     prefix: 'object',
     mode: 'direct',
     valueKind: 'any',
-    keywords: [
-      'bottom',
-      'center',
-      'left',
-      'left bottom',
-      'left top',
-      'right',
-      'right bottom',
-      'right top',
-      'top'
-    ],
+    keywords: POSITION_KEYWORDS,
     props: { v: 'object-position' }
   },
   visibility: {
@@ -372,6 +370,7 @@ export const TAILWIND_CONFIG: Record<string, FamilyConfig> = {
     prefix: 'order',
     mode: 'direct',
     valueKind: 'integer',
+    inlineNegative: true,
     keywords: [
       ['0', 'none'],
       ['-9999', 'first'],
@@ -444,7 +443,7 @@ export const TAILWIND_CONFIG: Record<string, FamilyConfig> = {
     prefix: 'col-span',
     mode: 'direct',
     valueKind: 'integer',
-    keywords: [['full', '1 / -1'], ...range(1, 12)],
+    keywords: [['1 / -1', 'full'], ...range(1, 12)],
     props: { v: 'grid-column-span' }
   },
   gridRow: {
@@ -475,7 +474,7 @@ export const TAILWIND_CONFIG: Record<string, FamilyConfig> = {
     prefix: 'row-span',
     mode: 'direct',
     valueKind: 'integer',
-    keywords: [['full', '1 / -1'], ...range(1, 12)],
+    keywords: [['1 / -1', 'full'], ...range(1, 12)],
     props: { v: 'grid-row-span' }
   },
   padding: {
@@ -578,8 +577,8 @@ export const TAILWIND_CONFIG: Record<string, FamilyConfig> = {
     prefix: 'font',
     mode: 'direct',
     valueKind: 'any',
-    props: { v: 'font-family' },
-    formatter: formatFontFamily
+    arbitraryType: 'family-name',
+    props: { v: 'font-family' }
   },
   fontSize: {
     prefix: 'text',
@@ -593,7 +592,7 @@ export const TAILWIND_CONFIG: Record<string, FamilyConfig> = {
     mode: 'direct',
     valueKind: 'number',
     arbitraryType: 'weight',
-    keywords: [...keywordDefinitions(TAILWIND_FONT_WEIGHTS), 'normal', 'bold', 'lighter', 'bolder'],
+    keywords: [...keywordDefinitions(TAILWIND_FONT_WEIGHTS), 'normal', 'bold'],
     props: { v: 'font-weight' }
   },
   fontStyle: {
@@ -628,7 +627,7 @@ export const TAILWIND_CONFIG: Record<string, FamilyConfig> = {
     prefix: 'text',
     mode: 'direct',
     valueKind: 'keyword',
-    keywords: [...keywordDefinitions(TAILWIND_TEXT_ALIGN), 'start', 'end', 'match-parent'],
+    keywords: [...keywordDefinitions(TAILWIND_TEXT_ALIGN), 'start', 'end'],
     props: { v: 'text-align' }
   },
   lineHeight: {
@@ -732,25 +731,15 @@ export const TAILWIND_CONFIG: Record<string, FamilyConfig> = {
     mode: 'direct',
     valueKind: 'any',
     arbitraryType: 'position',
-    keywords: [
-      ['center', 'center'],
-      ['top', 'top'],
-      ['bottom', 'bottom'],
-      ['left', 'left'],
-      ['right', 'right'],
-      ['left top', 'left-top'],
-      ['left bottom', 'left-bottom'],
-      ['right top', 'right-top'],
-      ['right bottom', 'right-bottom'],
-      ['50%', 'center'],
-      ['50% 50%', 'center']
-    ],
+    inlineNegative: true,
+    keywords: [...POSITION_KEYWORDS, ['50%', 'center'], ['50% 50%', 'center']],
     props: { v: 'background-position' }
   },
   backgroundSize: {
     prefix: 'bg',
     mode: 'direct',
-    valueKind: 'keyword',
+    valueKind: 'any',
+    arbitraryType: 'length',
     keywords: ['auto', 'cover', 'contain'],
     props: { v: 'background-size' }
   },
@@ -758,7 +747,14 @@ export const TAILWIND_CONFIG: Record<string, FamilyConfig> = {
     prefix: 'bg',
     mode: 'direct',
     valueKind: 'keyword',
-    keywords: ['no-repeat', 'repeat', 'repeat-x', 'repeat-y'],
+    keywords: [
+      'no-repeat',
+      'repeat',
+      'repeat-x',
+      'repeat-y',
+      ['round', 'repeat-round'],
+      ['space', 'repeat-space']
+    ],
     props: { v: 'background-repeat' }
   },
   fill: {
@@ -899,6 +895,24 @@ Object.entries(TAILWIND_CONFIG).forEach(([familyKey, config]) => {
   }
 })
 
+const ZERO_LENGTH_UTILITIES = new Set([
+  'bottom',
+  'gap',
+  'height',
+  'inset',
+  'left',
+  'margin',
+  'maxHeight',
+  'maxWidth',
+  'minHeight',
+  'minWidth',
+  'padding',
+  'paddingShorthand',
+  'right',
+  'top',
+  'width'
+])
+
 function extractValuePart(
   val: string,
   config: FamilyConfig,
@@ -910,11 +924,13 @@ function extractValuePart(
   const rawNegative = val.startsWith('-') && !val.startsWith('--')
   const isNegative = rawNegative && !config.inlineNegative
   let inner: string = isNegative ? val.substring(1) : val
-  if (config.inlineNegative) inner = val
   let overrideIsKeyword: boolean | undefined
 
   const kind = overrideKind || config.valueKind
   inner = coerceNumeric(inner, kind)
+  if ((inner === '0' || inner === '-0') && ZERO_LENGTH_UTILITIES.has(familyKey)) {
+    return { isNegative: false, text: '0', isKeyword: true }
+  }
 
   const keywordMap = KEYWORD_REGISTRY[familyKey]
   const keyword = keywordMap?.[inner]
@@ -932,12 +948,6 @@ function extractValuePart(
     }
   }
 
-  if (inner.includes('calc')) {
-    inner = inner.replace(ALL_WHITESPACE_RE, '_')
-  }
-
-  inner = formatArbitraryValue(inner)
-
   const isStrictKeywordType = kind === 'keyword'
   let text = inner
   const isKeyword = overrideIsKeyword ?? isStrictKeywordType
@@ -945,7 +955,7 @@ function extractValuePart(
   if (!isKeyword) {
     const shouldTag = config.arbitraryType && (inner.includes('var(') || config.valueKind === 'any')
     const customProperty = inner.match(/^var\((--[A-Za-z0-9_-]+)\)$/)?.[1]
-    const value = customProperty ?? inner
+    const value = customProperty ?? formatArbitraryValue(inner)
     const typedValue = shouldTag ? `${config.arbitraryType}:${value}` : value
     text = customProperty ? `(${typedValue})` : `[${typedValue}]`
   }
@@ -966,11 +976,7 @@ function coerceNumeric(value: string, kind: ValueKind): string {
 function buildClass(config: FamilyConfig, modifier: string, val: FormattedValue): string {
   const negPrefix = val.isNegative ? '-' : ''
   const base = config.prefix + modifier
-  const connector = base && !base.endsWith('-') ? '-' : ''
-
-  if (!base) {
-    return `${negPrefix}${val.text}`
-  }
+  const connector = base && val.text && !base.endsWith('-') ? '-' : ''
   return `${negPrefix}${base}${connector}${val.text}`
 }
 
@@ -1098,6 +1104,19 @@ function collapseComposite(
   return out
 }
 
+function directClass(prop: string, val: string, familyKey: string, config: DirectFamily): string {
+  // Overloaded prefixes (bg, text, font) can silently select the wrong CSS property.
+  if (
+    prop === 'background' ||
+    (prop === 'font-weight' && (val === 'lighter' || val === 'bolder')) ||
+    ((prop === 'display' || prop === 'text-align' || prop === 'background-repeat') &&
+      !KEYWORD_REGISTRY[familyKey]?.[val])
+  ) {
+    return `[${prop}:${formatArbitraryValue(val)}]`
+  }
+  return buildClass(config, '', extractValuePart(val, config, familyKey))
+}
+
 export function cssToTailwind(rawStyle: Record<string, string>): string {
   if (!rawStyle || Object.keys(rawStyle).length === 0) return ''
 
@@ -1130,7 +1149,7 @@ export function cssToTailwind(rawStyle: Record<string, string>): string {
       const axes = buf.axes || (buf.axes = {})
       axes[field] = val
     } else if (config.mode === 'direct') {
-      buf.val = val
+      buf.direct = directClass(prop, val, familyKey, config)
     } else {
       // Remaining mode is composite for PROPERTY_MAP-derived entries.
       const comp = buf.composite || (buf.composite = {})
@@ -1141,6 +1160,10 @@ export function cssToTailwind(rawStyle: Record<string, string>): string {
   const classes: string[] = []
 
   for (const [familyKey, buf] of Object.entries(buffers)) {
+    if (buf.direct) {
+      classes.push(buf.direct)
+      continue
+    }
     const config = TAILWIND_CONFIG[familyKey]
     if (!config) continue
 
@@ -1150,10 +1173,8 @@ export function cssToTailwind(rawStyle: Record<string, string>): string {
       classes.push(...collapseCorners(config, familyKey, buf.corners))
     } else if (config.mode === 'axis' && buf.axes) {
       classes.push(...collapseAxes(config, familyKey, buf.axes))
-    } else if (config.mode === 'direct' && buf.val) {
-      classes.push(buildClass(config, '', extractValuePart(buf.val, config, familyKey)))
     } else {
-      // Direct-mode buffers always have val; remaining families are composite.
+      // Remaining families are composite.
       classes.push(
         ...collapseComposite(
           config as CompositeFamily,
@@ -1167,8 +1188,55 @@ export function cssToTailwind(rawStyle: Record<string, string>): string {
   return classes.join(' ')
 }
 
+function encodeArbitrarySegment(value: string, inUrl = false): string {
+  // Consume CSS escapes before encoding class whitespace. Six hex digits remove
+  // the optional terminator space without joining the escape to the next token.
+  const normalized = value.replace(
+    /\\(?:([\da-f]{1,6})(?:\r\n|[ \t\r\n\f])?|(\r\n|[\r\n\f])|(.))/giu,
+    (
+      _token: string,
+      hex: string | undefined,
+      continuation: string | undefined,
+      character: string
+    ) => {
+      if (hex) return `\\${hex.padStart(6, '0')}`
+      if (continuation) return ''
+      return `\\${character.codePointAt(0)!.toString(16).padStart(6, '0')}`
+    }
+  )
+  // URL syntax whitespace can be trimmed only after escaped whitespace is encoded.
+  const input = inUrl ? normalized.replace(/^[ \t\r\n\f]+|[ \t\r\n\f]+$/g, '') : normalized
+  return input.replace(/_|[ \t\r\n\f]/g, (token) => {
+    if (token === '_') return inUrl ? '_' : '\\_'
+    return inUrl ? `\\${token.charCodeAt(0).toString(16).padStart(6, '0')}` : '_'
+  })
+}
+
 function formatArbitraryValue(value: string): string {
-  return value.trim().replace(/;+$/, '').replace(ALL_WHITESPACE_RE, '_')
+  const input = value.trim().replace(/;+$/, '')
+  let output = ''
+  for (let index = 0; index < input.length;) {
+    const start = index
+    const ch = input[index]
+    if (ch === '"' || ch === "'") {
+      index = skipCssLiteral(input, index, ch)
+    } else {
+      const name = readCssName(input, index)
+      index += name.length || 1
+      if (name.toLowerCase() === 'url' && input[index] === '(') {
+        const end = skipCssLiteral(input, index, ')')
+        const closed = input[end - 1] === ')'
+        const argument = input.slice(index + 1, closed ? end - 1 : end)
+        // Tailwind preserves URL underscores. Trim syntax whitespace, then encode
+        // actual URL whitespace as CSS escapes to keep the class in one token.
+        output += `url(${encodeArbitrarySegment(argument, true)}${closed ? ')' : ''}`
+        index = end
+        continue
+      }
+    }
+    output += encodeArbitrarySegment(input.slice(start, index))
+  }
+  return output
 }
 
 export function cssToClassNames(style: Record<string, string>): string[] {

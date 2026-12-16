@@ -4,7 +4,7 @@ import type { GetCodeCacheContext } from '../cache'
 import type { AutoLayoutLike, StyleMap } from './types'
 
 import { getNodeSemanticsCached } from '../cache'
-import { getInferredAutoLayout } from '../layout-parent'
+import { getInferredAutoLayout, resolveParentLayoutMode } from '../layout-parent'
 
 export function mergeInferredAutoLayout(
   expandedStyle: StyleMap,
@@ -46,7 +46,7 @@ export function mergeInferredAutoLayout(
     merged['align-items'] = align
   }
 
-  if (hasAtomicPadding(merged)) {
+  if (hasPadding(merged)) {
     return merged
   }
 
@@ -74,57 +74,43 @@ export function inferResizingStyles(
 ): StyleMap {
   if (!node) return style
 
-  const next = style
-  const semantics = ctx ? getNodeSemanticsCached(node, ctx) : null
-  const layoutNode = getResizingSource(node, semantics)
+  const layout = ctx ? getNodeSemanticsCached(node, ctx).layout : node
+  const horizontal = 'layoutSizingHorizontal' in layout && layout.layoutSizingHorizontal
+  const vertical = 'layoutSizingVertical' in layout && layout.layoutSizingVertical
+  if (!horizontal && !vertical) return style
 
-  if (!layoutNode.layoutSizingHorizontal && !layoutNode.layoutSizingVertical) return style
+  const mode = resolveParentLayoutMode(parent, ctx)
+  const row = mode === 'HORIZONTAL'
+  if (
+    ('layoutAlign' in layout && layout.layoutAlign === 'STRETCH') ||
+    (mode && (row ? vertical : horizontal) === 'FILL')
+  ) {
+    style['align-self'] ||= 'stretch'
+  }
+  if (horizontal === 'HUG') style.width = 'max-content'
+  if (vertical === 'HUG') style.height = 'max-content'
 
-  const parentLayoutMode = resolveParentLayoutMode(parent, ctx)
-  const layoutAlign =
-    semantics?.layout.layoutAlign ?? ('layoutAlign' in node ? node.layoutAlign : undefined)
-
-  if (layoutAlign === 'STRETCH') {
-    next['align-self'] = next['align-self'] || 'stretch'
-  } else if (parentLayoutMode) {
-    const parentIsHorizontal = parentLayoutMode === 'HORIZONTAL'
-    if (parentIsHorizontal && layoutNode.layoutSizingVertical === 'FILL') {
-      next['align-self'] = next['align-self'] || 'stretch'
-    }
-    if (!parentIsHorizontal && layoutNode.layoutSizingHorizontal === 'FILL') {
-      next['align-self'] = next['align-self'] || 'stretch'
-    }
+  if (
+    (!row && mode !== 'VERTICAL') ||
+    style.position === 'absolute' ||
+    ('layoutPositioning' in layout && layout.layoutPositioning === 'ABSOLUTE')
+  ) {
+    return style
   }
 
-  if (layoutNode.layoutSizingHorizontal === 'HUG') {
-    delete next.width
+  // A flex item's automatic minimum can exceed the space allocated by FILL.
+  if ((row ? horizontal : vertical) === 'FILL') {
+    style[row ? 'min-width' : 'min-height'] ||= '0'
   }
-
-  if (layoutNode.layoutSizingVertical === 'HUG') {
-    delete next.height
+  // max-content needs a finite line box for ellipsis or clamping to take effect.
+  if (
+    horizontal === 'HUG' &&
+    node.type === 'TEXT' &&
+    (style['text-overflow'] === 'ellipsis' || Number(style['-webkit-line-clamp']) > 0)
+  ) {
+    style['max-width'] ||= '100%'
   }
-
-  return next
-}
-
-function resolveParentLayoutMode(
-  parent?: SceneNode,
-  ctx?: GetCodeCacheContext
-): AutoLayoutLike['layoutMode'] | undefined {
-  if (!parent) return undefined
-  const semantics = ctx ? getNodeSemanticsCached(parent, ctx) : null
-  if (semantics?.layout.layoutMode && semantics.layout.layoutMode !== 'NONE') {
-    return semantics.layout.layoutMode
-  }
-  if (!semantics && 'layoutMode' in parent) {
-    const layoutMode = parent.layoutMode
-    if (layoutMode && layoutMode !== 'NONE') return layoutMode
-  }
-  const inferred = semantics ? semantics.layout.inferredAutoLayout : getInferredAutoLayout(parent)
-  if (inferred?.layoutMode && inferred.layoutMode !== 'NONE') {
-    return inferred.layoutMode
-  }
-  return undefined
+  return style
 }
 
 function getAutoLayoutSource(
@@ -132,43 +118,16 @@ function getAutoLayoutSource(
   ctx?: GetCodeCacheContext
 ): AutoLayoutLike | undefined {
   const semantics = ctx ? getNodeSemanticsCached(node, ctx) : null
-  const inferred = semantics ? semantics.layout.inferredAutoLayout : getInferredAutoLayout(node)
   const layoutMode =
     semantics?.layout.layoutMode ?? ('layoutMode' in node ? node.layoutMode : undefined)
 
-  if (layoutMode !== undefined && layoutMode !== null) {
-    if (layoutMode && layoutMode !== 'NONE') {
-      if (semantics) return buildAutoLayoutSource(layoutMode, semantics)
-      return readLiveAutoLayoutSource(node, layoutMode)
-    }
-    // Fallback to inferred auto layout when Figma CSS doesn’t emit layout props
-    if (inferred && inferred.layoutMode && inferred.layoutMode !== 'NONE') {
-      return inferred
-    }
+  if (layoutMode && layoutMode !== 'NONE') {
     return semantics
       ? buildAutoLayoutSource(layoutMode, semantics)
       : readLiveAutoLayoutSource(node, layoutMode)
   }
 
-  return inferred ?? undefined
-}
-
-function getResizingSource(
-  node: SceneNode,
-  semantics: ReturnType<typeof getNodeSemanticsCached> | null
-): Pick<AutoLayoutLike, 'layoutSizingHorizontal' | 'layoutSizingVertical'> {
-  if (semantics) {
-    return {
-      layoutSizingHorizontal: semantics.layout.layoutSizingHorizontal ?? undefined,
-      layoutSizingVertical: semantics.layout.layoutSizingVertical ?? undefined
-    }
-  }
-
-  return {
-    layoutSizingHorizontal:
-      'layoutSizingHorizontal' in node ? node.layoutSizingHorizontal : undefined,
-    layoutSizingVertical: 'layoutSizingVertical' in node ? node.layoutSizingVertical : undefined
-  }
+  return getInferredAutoLayout(node, ctx) ?? undefined
 }
 
 function buildAutoLayoutSource(
@@ -218,6 +177,12 @@ function hasGap(s: StyleMap) {
   return !!(s.gap || s['row-gap'] || s['column-gap'])
 }
 
-function hasAtomicPadding(s: StyleMap) {
-  return !!(s['padding-top'] || s['padding-right'] || s['padding-bottom'] || s['padding-left'])
+function hasPadding(s: StyleMap) {
+  return !!(
+    s.padding ||
+    s['padding-top'] ||
+    s['padding-right'] ||
+    s['padding-bottom'] ||
+    s['padding-left']
+  )
 }

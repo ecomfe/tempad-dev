@@ -1,6 +1,8 @@
-import { isRenderablePaint } from '@/utils/figma-paint'
+import { getStylePaints, isRenderablePaint } from '@/utils/figma-paint'
 
 import type { CacheMetrics, GetCodeCacheContext, PaintStyleSummary } from './types'
+
+import { getNodeSemanticsCached } from './node-semantics'
 
 function createDefaultMetrics(): CacheMetrics {
   return {
@@ -34,44 +36,62 @@ export function createGetCodeCacheContext(
     TextNode,
     Map<string, ReturnType<TextNode['getRangeBoundVariable']>>
   >()
-  const ctx = {
+  const ctx: GetCodeCacheContext = {
     rawCss: new Map(),
-    imageBytes: new Map(),
+    pluginResponses: new Map(),
+    imageAssets: new Map(),
+    imageSizes: new Map(),
     variables: variableCache,
     styles: new Map<string, BaseStyle | null>(),
     paintStyles: new Map<string, PaintStyleSummary | null>(),
+    childOverflow: new WeakMap(),
+    inferredLayouts: new Map(),
     nodeSemantics: new Map(),
     vectorAnalysis: new Map(),
-    metrics: options?.metrics ? createDefaultMetrics() : undefined
-  } as GetCodeCacheContext
-
-  ctx.readers = {
-    getStyleById: (id: string) => getStyleByIdFromContext(id, ctx),
-    getVariableById: (id: string) => getVariableByIdFromContext(id, ctx),
-    getRangeBoundVariable: (
-      node: TextNode,
-      start: number,
-      end: number,
-      field: VariableBindableTextField
-    ) => {
-      let bindings = textRangeBindings.get(node)
-      if (!bindings) {
-        bindings = new Map()
-        textRangeBindings.set(node, bindings)
+    metrics: options?.metrics ? createDefaultMetrics() : undefined,
+    readers: {
+      getBoundVariables: (node) => getNodeSemanticsCached(node, ctx).boundVariables,
+      getStyleById: (id) => getStyleByIdFromContext(id, ctx),
+      getVariableById: (id) => getVariableByIdFromContext(id, ctx),
+      getRangeBoundVariable: (node, start, end, field) => {
+        let bindings = textRangeBindings.get(node)
+        if (!bindings) {
+          bindings = new Map()
+          textRangeBindings.set(node, bindings)
+        }
+        const key = `${start}:${end}:${field}`
+        if (bindings.has(key)) {
+          incrementMetric(ctx.metrics, 'textRangeHits')
+          return bindings.get(key)!
+        }
+        incrementMetric(ctx.metrics, 'textRangeMisses')
+        const binding = node.getRangeBoundVariable(start, end, field)
+        bindings.set(key, binding)
+        return binding
       }
-      const key = `${start}:${end}:${field}`
-      if (bindings.has(key)) {
-        incrementMetric(ctx.metrics, 'textRangeHits')
-        return bindings.get(key)!
-      }
-      incrementMetric(ctx.metrics, 'textRangeMisses')
-      const binding = node.getRangeBoundVariable(start, end, field)
-      bindings.set(key, binding)
-      return binding
     }
   }
 
   return ctx
+}
+
+export function getRawCssCached(
+  node: SceneNode,
+  ctx: GetCodeCacheContext
+): Promise<Record<string, string>> {
+  ctx.signal?.throwIfAborted()
+  ctx.checkpoint?.()
+  let css = ctx.rawCss.get(node.id)
+  if (!css) {
+    css = readCss(node)
+    ctx.rawCss.set(node.id, css)
+  }
+  return css
+}
+
+// Dispatch at the checkpoint, and cache synchronous throws as well as rejections.
+async function readCss(node: SceneNode): Promise<Record<string, string>> {
+  return node.getCSSAsync()
 }
 
 export function getVariableByIdFromContext(id: string, ctx: GetCodeCacheContext): Variable | null {
@@ -110,20 +130,20 @@ export function getPaintStyleCached(
 
   incrementMetric(ctx.metrics, 'paintStyleMisses')
 
-  const style = getStyleByIdFromContext(styleId, ctx)
-  if (!style || !('paints' in style) || !Array.isArray(style.paints)) {
+  const paints = getStylePaints(getStyleByIdFromContext(styleId, ctx))
+  if (!paints) {
     ctx.paintStyles.set(styleId, null)
     return null
   }
 
-  const visiblePaints = style.paints.filter(isRenderablePaint)
+  const visiblePaints = paints.filter(isRenderablePaint)
   const singleVisiblePaint = visiblePaints.length === 1 ? (visiblePaints[0] ?? null) : null
   const singleVisibleSolidPaint =
     singleVisiblePaint?.type === 'SOLID' && singleVisiblePaint.color ? singleVisiblePaint : null
 
   const summary: PaintStyleSummary = {
     id: styleId,
-    paints: style.paints,
+    paints,
     visiblePaintCount: visiblePaints.length,
     singleVisiblePaint,
     singleVisibleSolidPaint

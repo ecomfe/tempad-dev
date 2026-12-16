@@ -24,10 +24,10 @@ const CHECKS: WorkerCheck[] = [
   {
     entry: 'codegen/worker.ts',
     allowedInputs: [
-      /^codegen\/worker\.ts$/,
+      /^codegen\/(?:generate|worker)\.ts$/,
       /^worker\//,
       /^utils\//,
-      /^\.\.\/plugins\/dist\//,
+      /^\.\.\/plugins\/src\/index\.ts$/,
       ...CODEGEN_WORKER_DEPENDENCIES.map(createPnpmDependencyPattern)
     ]
   },

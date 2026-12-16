@@ -1,27 +1,16 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { page } from 'vitest/browser'
-import { computed, shallowRef, useTemplateRef } from 'vue'
+import { computed, nextTick, useTemplateRef } from 'vue'
 
 import MetaSection from '@/components/sections/MetaSection.vue'
-import { selection } from '@/ui/state'
+import { selection, selectionRevision } from '@/ui/state'
 
 import { mount, unmountAll } from './mount'
 
-const show = vi.hoisted(() => vi.fn())
 vi.mock('@/composables', async () => ({
   ...(await import('@/composables/dev-resources')),
-  useToast: () => ({ show }),
   useCopy: () => async () => {}
 }))
-vi.mock('@/ui/state', async () => {
-  const { shallowRef, computed } = await import('vue')
-  const selection = shallowRef<SceneNode[]>([])
-  return {
-    selection,
-    selectedNode: computed(() => selection.value[0] ?? null),
-    selectedTemPadComponent: shallowRef(null)
-  }
-})
 
 type Resource = { name: string; url: string }
 function node(read: () => Promise<Resource[]>): SceneNode {
@@ -40,13 +29,11 @@ function deferred() {
 const link = (name: string) => ({ name, url: `https://example.com/${name}` })
 beforeEach(() => {
   vi.stubGlobal('computed', computed)
-  vi.stubGlobal('shallowRef', shallowRef)
   vi.stubGlobal('useTemplateRef', useTemplateRef)
   vi.stubGlobal(
     'fetch',
     vi.fn(async () => new Response(null, { status: 404 }))
   )
-  show.mockClear()
 })
 afterEach(() => {
   unmountAll()
@@ -54,69 +41,113 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('refreshes empty, changed, and deleted links without changing selection', async () => {
+it('updates the title and copied name when the same ordinary layer is renamed', async () => {
+  const selected = node(async () => [])
+  selection.value = [selected]
+  const host = mount(MetaSection)
+  const title = host.querySelector('.tp-meta-title .tp-copyable')!
+  expect(title.textContent).toBe('Layer')
+  selected.name = 'Renamed layer'
+  selectionRevision.value++
+  await nextTick()
+  expect(title.textContent).toBe('Renamed layer')
+  expect(title.getAttribute('data-tooltip')).toBe('Click to copy layer name: Renamed layer')
+})
+
+it('keeps the count and whole-selection zoom without showing the first layer’s links or library', async () => {
+  const zoom = vi.fn()
+  vi.stubGlobal('figma', { viewport: { scrollAndZoomIntoView: zoom } })
+  const read = vi.fn(async () => [link('Guide')])
+  const component = Object.assign(node(read), {
+    name: '🧩 Card',
+    getSharedPluginData: (_namespace: string, key: string) => {
+      if (key === 'source') return JSON.stringify({ name: 'Card', libName: 'UI Kit' })
+      if (key === 'code') return '<Card />'
+      return ''
+    },
+    findChild: () => null
+  })
+  const both = [
+    component,
+    Object.assign(
+      node(async () => []),
+      { id: 'other' }
+    )
+  ]
+  selection.value = both
+  const host = mount(MetaSection)
+  await nextTick()
+  expect(host.textContent?.trim()).toBe('2 Selected')
+  expect(read).not.toHaveBeenCalled()
+  expect(host.querySelectorAll('button')).toHaveLength(1)
+  host.querySelector<HTMLButtonElement>('[aria-label="Scroll into view"]')!.click()
+  expect(zoom).toHaveBeenCalledWith(both)
+
+  selection.value = [component]
+  await expect.element(page.getByRole('link', { name: 'Guide' })).toBeVisible()
+  expect(host.querySelector('.tp-badge')?.textContent).toBe('UI Kit')
+  selection.value = both
+  await nextTick()
+  expect(host.textContent?.trim()).toBe('2 Selected')
+  expect(host.querySelector('a, .tp-badge')).toBeNull()
+})
+
+it('reads added and removed links when reselecting a layer', async () => {
   const read = vi.fn<() => Promise<Resource[]>>().mockResolvedValue([])
-  selection.value = [node(read)]
-  mount(MetaSection)
+  const selected = node(read)
+  selection.value = [selected]
+  const host = mount(MetaSection)
   await expect.poll(() => read.mock.calls.length).toBe(1)
-  const refresh = page.getByRole('button', { name: 'Refresh links' })
-  await expect.element(refresh).toBeVisible()
+  expect(host.querySelector('[aria-label="Refresh links"]')).toBeNull()
   read.mockResolvedValue([link('Added')])
-  await refresh.click()
+  selection.value = []
+  await nextTick()
+  selection.value = [selected]
   await expect.element(page.getByRole('link', { name: 'Added' })).toBeVisible()
-  read.mockResolvedValue([link('Updated')])
-  await refresh.click()
-  await expect.element(page.getByRole('link', { name: 'Updated' })).toBeVisible()
-  expect(document.querySelectorAll('a')).toHaveLength(1)
   read.mockResolvedValue([])
-  await refresh.click()
-  await expect.poll(() => document.querySelectorAll('a').length).toBe(0)
-  expect(read).toHaveBeenCalledTimes(4)
+  selection.value = []
+  await nextTick()
+  selection.value = [selected]
+  await expect.poll(() => read.mock.calls.length).toBe(3)
+  await expect.poll(() => host.querySelectorAll('a').length).toBe(0)
 })
 
-it('shares pending reads, retains links on failure, and permits retry', async () => {
-  const initial = deferred()
-  const read = vi.fn<() => Promise<Resource[]>>().mockReturnValueOnce(initial.promise)
+it('refreshes links for edits on the same layer and ignores an older response', async () => {
+  const old = deferred()
+  const read = vi
+    .fn<() => Promise<Resource[]>>()
+    .mockReturnValueOnce(old.promise)
+    .mockResolvedValue([link('Current')])
   selection.value = [node(read)]
-  mount(MetaSection)
-  const refresh = page.getByRole('button', { name: 'Refresh links' })
-  await refresh.click()
-  await expect.element(refresh).toBeDisabled()
-  expect(read).toHaveBeenCalledOnce()
-  initial.resolve([link('Saved')])
-  await expect.element(refresh).toBeEnabled()
-  read.mockRejectedValueOnce('request failed: status 403')
-  await refresh.click()
-  await expect.poll(() => show.mock.calls.length).toBe(1)
-  expect(show).toHaveBeenCalledWith('Could not refresh links. Try again.')
-  await expect.element(page.getByRole('link', { name: 'Saved' })).toBeVisible()
-  read.mockResolvedValue([link('Recovered')])
-  await refresh.click()
-  await expect.element(page.getByRole('link', { name: 'Recovered' })).toBeVisible()
+  const host = mount(MetaSection)
+  await expect.poll(() => read.mock.calls.length).toBe(1)
+  selectionRevision.value++
+  await expect.element(page.getByRole('link', { name: 'Current' })).toBeVisible()
+  old.resolve([link('Stale')])
+  await old.promise
+  await nextTick()
+  expect(host.querySelector('a')?.href).toBe(link('Current').url)
+  read.mockResolvedValue([])
+  selectionRevision.value++
+  await expect.poll(() => host.querySelector('a')).toBeNull()
 })
 
-it('keeps an old node response separate from the current node refresh', async () => {
+it('keeps a late response for the previous layer separate from current links', async () => {
   const old = deferred()
   const next = deferred()
-  const readOld = vi
-    .fn<() => Promise<Resource[]>>()
-    .mockResolvedValueOnce([])
-    .mockReturnValue(old.promise)
+  const readOld = vi.fn(() => old.promise)
   selection.value = [node(readOld)]
-  mount(MetaSection)
+  const host = mount(MetaSection)
   await expect.poll(() => readOld.mock.calls.length).toBe(1)
-  const refresh = page.getByRole('button', { name: 'Refresh links' })
-  await refresh.click()
   const readNext = vi.fn(() => next.promise)
   selection.value = [node(readNext)]
-  await expect.element(refresh).toBeEnabled()
-  await refresh.click()
-  old.resolve([link('Stale')])
-  await expect.element(refresh).toBeDisabled()
-  expect(document.querySelectorAll('a')).toHaveLength(0)
+  await expect.poll(() => readNext.mock.calls.length).toBe(1)
   next.resolve([link('Current')])
   await expect.element(page.getByRole('link', { name: 'Current' })).toBeVisible()
-  await expect.element(refresh).toBeEnabled()
-  expect(readOld).toHaveBeenCalledTimes(2)
-  expect(readNext).toHaveBeenCalledOnce()
+  old.resolve([link('Stale')])
+  await old.promise
+  await nextTick()
+  expect(Array.from(host.querySelectorAll('a'), (anchor) => anchor.textContent)).toEqual([
+    'Current'
+  ])
 })

@@ -24,12 +24,16 @@ This document records the current context-control strategy for TemPad Dev MCP ou
      selection.
    - Independent read tools may pass an exact `sessionId` returned by `list_design_sessions` to
      target a connected Figma tab without changing the active badge. Omitting it preserves the
-     existing badge-selected default; a task-bound read cannot override its task's session.
+     existing badge-selected default. A task-bound read cannot override its task's session.
+     Independent node reads return their routed `sessionId` for follow-ups. Preserve it alongside
+     exact node IDs even if the active badge changes. A legacy extension may leave no room for
+     that field, so pin a known session up front when working across files.
 2. `get_code` supports independent node-set reads with a shared inline budget guard.
    - `get_code`, `get_structure`, and `get_screenshot` accept mutually exclusive `nodeId`/`nodeIds`;
      omitting both snapshots the current selection. Exact duplicate IDs are read once in input order;
      overlapping ancestor/descendant targets are preserved.
-   - Code and screenshots retain flat single-node results; explicit `nodeIds` and multi-selection
+   - Code and screenshots retain flat single-node results and identify an implicit selection
+     with its captured `nodeId`. Explicit `nodeIds` and multi-selection
      return keyed per-node success/error entries. Continue `remainingNodeIds` with exact `nodeIds`
      and unchanged options. No combined parent, cross-root token map, or composite image is invented.
    - Code/screenshot batches run sequentially for at most eight roots and stop starting roots after
@@ -56,6 +60,14 @@ This document records the current context-control strategy for TemPad Dev MCP ou
      roots before descendants, then proceed by level; the first subtree cannot displace later roots.
      `options.depth: 0` reads roots only. Invalid explicit/selected peers appear in `errors`, and
      omitted roots appear in `remainingNodeIds`; `truncated` also covers omitted descendants.
+   - For a wide frame, read one parent with `options.depth: 1`. Follow `nextChildPage` with
+     the same session or task until absent. Each request uses ordinary exact node IDs at depth
+     zero. The first root repeats the parent and the remaining roots are its next visible
+     children in document order. The extension sizes each continuation for both the current
+     ID list and the next response, including native properties and room to continue.
+     For an exact selection, follow only `remainingNodeIds` and ignore sibling suggestions.
+     Older extensions may defer roots during traversal. Read those IDs before continuing
+     with the original page's `nextChildPage`. If children change, restart from the parent.
    - Bound outline construction to the nodes needed for the node limit and truncation signal;
      automatic depth selection also stops counting once it can determine the cap.
    - Normalize/trim long names.
@@ -83,6 +95,9 @@ This document records the current context-control strategy for TemPad Dev MCP ou
    - Resource discovery returns a deterministic immutable catalog only when existing-resource reuse is permitted and relevant; direct or new local
      resource authoring does not require it.
    - Normal discovery targets 16 KiB and uses short catalog-scoped refs.
+     A single verbose entry may exceed that target but must fit the final 64 KiB response.
+     Component option/property summaries are reduced with omission counts before rejecting
+     an oversized entry; the immutable catalog retains the complete property definitions.
    - It reads definitions only and performs no canvas-usage, text, semantic, or relevance retrieval.
    - Components, variables, and styles are interleaved before advanced collections and shaders.
    - Component discovery uses optimized type-filtered queries on already-accessible pages and never

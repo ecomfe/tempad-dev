@@ -1,3 +1,4 @@
+import type { UploadAssetResult } from '@tempad-dev/shared'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import { MCP_HASH_HEX_LENGTH } from '@tempad-dev/shared'
@@ -7,19 +8,19 @@ import {
   createReadStream,
   createWriteStream,
   existsSync,
-  readFileSync,
   renameSync,
   statSync,
   unlinkSync
 } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
-import { pipeline, Transform } from 'node:stream'
+import { pipeline, Readable, Transform } from 'node:stream'
 import { URL } from 'node:url'
 
-import type { AssetStore } from './asset-store'
 import type { AssetRecord } from './types'
 
+import { decodeImageDataUrl } from './asset-data-url'
+import { pruneExpiredAssets, type AssetStore } from './asset-store'
 import { buildAssetFilename, getHashFromAssetFilename, normalizeMimeType } from './asset-utils'
 import { getMcpServerConfig } from './config'
 import {
@@ -40,16 +41,21 @@ const ASSET_MAX_CONCURRENT_DOWNLOADS = 128
 
 export interface AssetHttpServerOptions {
   accessToken?: string
+  port?: number
   maxAssetSizeBytes?: number
   maxAssetStoreBytes?: number
   maxConcurrentUploads?: number
   authorizeExtensionOrigin?: (origin: string) => boolean
+  admit?: () => boolean
+  onActivity?: () => void
 }
 
 export interface AssetHttpServer {
+  importImage(dataUrl: string, signal: AbortSignal): Promise<UploadAssetResult>
   start(): Promise<void>
   stop(): void
-  getBaseUrl(legacy?: boolean): string
+  getBaseUrl(): string
+  readonly pendingTransfers: number
 }
 
 export function createAssetHttpServer(
@@ -58,9 +64,6 @@ export function createAssetHttpServer(
 ): AssetHttpServer {
   const config = getMcpServerConfig()
   const accessToken = options.accessToken ?? createCapabilityToken()
-  // Only unversioned connections receive this separate capability. Both endpoints
-  // share origin checks, concurrency reservations, quotas, and the asset store.
-  const legacyAccessToken = createCapabilityToken()
   const maxAssetSizeBytes = options.maxAssetSizeBytes ?? config.maxAssetSizeBytes
   const maxAssetStoreBytes = options.maxAssetStoreBytes ?? config.maxAssetStoreBytes
   const maxConcurrentUploads = options.maxConcurrentUploads ?? config.maxConcurrentAssetUploads
@@ -95,7 +98,7 @@ export function createAssetHttpServer(
       }
       server.once('error', onError)
       server.once('listening', onListening)
-      server.listen(0, LOOPBACK_HOST)
+      server.listen(options.port ?? 0, LOOPBACK_HOST)
     })
     log.info({ port }, 'Asset HTTP server ready.')
   }
@@ -106,9 +109,9 @@ export function createAssetHttpServer(
     port = null
   }
 
-  function getBaseUrl(legacy = false): string {
+  function getBaseUrl(): string {
     if (port === null) throw new Error('Asset HTTP server is not running.')
-    return `http://${LOOPBACK_HOST}:${port}/${legacy ? legacyAccessToken : accessToken}`
+    return `http://${LOOPBACK_HOST}:${port}/${accessToken}`
   }
 
   function handleRequest(req: IncomingMessage, res: ServerResponse): void {
@@ -125,17 +128,33 @@ export function createAssetHttpServer(
       )
     })
 
+    try {
+      routeRequest(req, res)
+    } catch (error) {
+      log.error({ error }, 'Failed to handle asset request.')
+      if (res.headersSent) res.destroy()
+      else sendError(res, 500, 'Internal Server Error')
+    }
+  }
+
+  function routeRequest(req: IncomingMessage, res: ServerResponse): void {
     if (!req.url) {
       sendError(res, 400, 'Missing URL')
       return
     }
 
-    const url = new URL(req.url, getBaseUrl())
+    let url: URL
+    const baseUrl = getBaseUrl()
+    try {
+      url = new URL(req.url, baseUrl)
+    } catch {
+      sendError(res, 400, 'Invalid URL')
+      return
+    }
     const segments = url.pathname.split('/').filter(Boolean)
-    const legacy = secretsEqual(segments[0] ?? '', legacyAccessToken)
     if (
       segments.length !== 3 ||
-      (!legacy && !secretsEqual(segments[0] ?? '', accessToken)) ||
+      !secretsEqual(segments[0] ?? '', accessToken) ||
       segments[1] !== 'assets'
     ) {
       sendError(res, 404, 'Not Found')
@@ -168,6 +187,11 @@ export function createAssetHttpServer(
       return
     }
 
+    if (options.admit && !options.admit()) {
+      sendError(res, 503, 'Runtime recovery is in progress; request was not admitted.')
+      return
+    }
+
     const filename = segments[2]!
     const hash = getHashFromAssetFilename(filename)
     if (!hash) {
@@ -176,7 +200,7 @@ export function createAssetHttpServer(
     }
 
     if (req.method === 'POST') {
-      if (!legacy && hash.length !== MCP_HASH_HEX_LENGTH) {
+      if (hash.length !== MCP_HASH_HEX_LENGTH) {
         sendError(res, 400, 'Legacy Asset Hashes Are Read-Only')
         return
       }
@@ -221,11 +245,13 @@ export function createAssetHttpServer(
     }
 
     activeDownloads += 1
+    options.onActivity?.()
     let released = false
     const release = () => {
       if (released) return
       released = true
       activeDownloads -= 1
+      options.onActivity?.()
     }
     res.once('finish', release)
     res.once('close', release)
@@ -241,19 +267,14 @@ export function createAssetHttpServer(
       'X-Content-Type-Options': 'nosniff'
     })
 
+    // Expiry cleanup can run before the asynchronous file open completes.
+    store.touch(hash)
     const stream = createReadStream(record.filePath)
-    stream.on('error', (error) => {
-      log.warn({ error, hash }, 'Failed to stream asset file.')
-      if (!res.headersSent) {
-        sendError(res, 500, 'Internal Server Error')
-      } else {
-        res.end()
+    pipeline(stream, res, (error) => {
+      if (error && (error as NodeJS.ErrnoException).code !== 'ERR_STREAM_PREMATURE_CLOSE') {
+        log.warn({ error, hash }, 'Failed to stream asset file.')
       }
     })
-    stream.on('open', () => {
-      store.touch(hash)
-    })
-    stream.pipe(res)
   }
 
   function handleUpload(req: IncomingMessage, res: ServerResponse, hash: string): void {
@@ -270,8 +291,6 @@ export function createAssetHttpServer(
     }
 
     const mimeType = normalizeMimeType(getHeader(req, 'content-type'))
-    const filename = buildAssetFilename(hash, mimeType)
-    const filePath = join(ASSET_DIR, filename)
 
     const width = parseInt(getHeader(req, 'x-asset-width') ?? '', 10)
     const height = parseInt(getHeader(req, 'x-asset-height') ?? '', 10)
@@ -282,10 +301,60 @@ export function createAssetHttpServer(
     if (themeable) metadata.themeable = true
     const assetMetadata = Object.keys(metadata).length ? metadata : undefined
 
+    upload(req, { hash, mimeType, declaredSize, assetMetadata }, (status, payload) => {
+      if (status === 429) res.setHeader('Connection', 'close')
+      if (status !== 500 || !res.headersSent) sendJson(res, status, payload)
+    })
+  }
+
+  async function importImage(dataUrl: string, signal: AbortSignal): Promise<UploadAssetResult> {
+    signal.throwIfAborted()
+    if (options.admit && !options.admit())
+      throw new Error('Runtime recovery is in progress; request was not admitted.')
+    const { hash, mimeType, bytes } = decodeImageDataUrl(dataUrl, maxAssetSizeBytes)
+    const stream = Readable.from([bytes])
+    await new Promise<void>((resolve, reject) => {
+      upload(
+        stream,
+        { hash, mimeType, declaredSize: bytes.length, localImport: signal },
+        (status, payload) => {
+          if (status < 300) resolve()
+          else reject(new Error(`Hub asset import failed (${status}): ${JSON.stringify(payload)}`))
+        }
+      )
+    })
+    signal.throwIfAborted()
+    return { assetHash: hash, mimeType, size: bytes.length }
+  }
+
+  function upload(
+    stream: Readable,
+    {
+      hash,
+      mimeType,
+      declaredSize,
+      assetMetadata,
+      localImport
+    }: {
+      hash: string
+      mimeType: string
+      declaredSize: number | null
+      assetMetadata?: AssetRecord['metadata']
+      localImport?: AbortSignal
+    },
+    reply: (status: number, payload: Record<string, unknown>) => void
+  ): void {
+    const filePath = join(ASSET_DIR, buildAssetFilename(hash, mimeType))
+    const reuseExisting = (record: AssetRecord) => {
+      if (assetMetadata) record.metadata = { ...record.metadata, ...assetMetadata }
+      if (record.mimeType !== mimeType) record.mimeType = mimeType
+      record.lastAccess = Date.now()
+      store.upsert(record)
+      reply(200, { message: 'Asset Already Exists' })
+    }
+
     const existing = store.get(hash)
-    // A short hash is not sufficient evidence of identical contents. Always read
-    // and verify legacy uploads, including retries and concurrent collisions.
-    if (existing && hash.length === MCP_HASH_HEX_LENGTH) {
+    if (existing) {
       let existingPath = existing.filePath
       if (!existsSync(existingPath) && existsSync(filePath)) {
         existing.filePath = filePath
@@ -295,44 +364,50 @@ export function createAssetHttpServer(
       if (existsSync(existingPath)) {
         // Previously returned localPath values stay valid across MIME metadata updates.
         // Drain request to ensure connection is clean
-        req.resume()
-
-        if (assetMetadata) {
-          existing.metadata = {
-            ...existing.metadata,
-            ...assetMetadata
-          }
-        }
-        if (existing.mimeType !== mimeType) existing.mimeType = mimeType
-        existing.lastAccess = Date.now()
-        store.upsert(existing)
-        sendJson(res, 200, { message: 'Asset Already Exists' })
+        stream.resume()
+        reuseExisting(existing)
         return
       }
     }
 
     if (activeUploads >= maxConcurrentUploads) {
-      req.resume()
-      res.setHeader('Connection', 'close')
-      sendError(res, 429, 'Too Many Concurrent Uploads')
+      stream.resume()
+      reply(429, { error: 'Too Many Concurrent Uploads' })
       return
     }
 
     const reservationBytes = declaredSize ?? maxAssetSizeBytes
-    if (
-      getStoredAssetBytes(store, hash) + reservedUploadBytes + reservationBytes >
-      maxAssetStoreBytes
-    ) {
-      req.resume()
-      sendError(res, 507, 'Asset Store Quota Exceeded')
+    const quota = (incomingBytes: number) => {
+      const available = maxAssetStoreBytes - reservedUploadBytes - incomingBytes
+      let storedBytes = store.storedBytes(hash)
+      if (storedBytes > available && available >= 0 && config.assetTtlMs > 0) {
+        const pressure = { preserveHash: hash, bytesNeeded: storedBytes - available }
+        if (pruneExpiredAssets(store, config.assetTtlMs, pressure).removed)
+          storedBytes = store.storedBytes(hash)
+      }
+      return storedBytes > available
+        ? {
+            error: 'Asset Store Quota Exceeded',
+            storedBytes,
+            reservedBytes: reservedUploadBytes,
+            incomingBytes,
+            limitBytes: maxAssetStoreBytes
+          }
+        : undefined
+    }
+    const denied = quota(reservationBytes)
+    if (denied) {
+      stream.resume()
+      reply(507, denied)
       return
     }
 
     const tmpPath = `${filePath}.tmp.${nanoid()}`
     const writeStream = createWriteStream(tmpPath)
-    const hasher = createHash('sha256')
+    const hasher = localImport ? undefined : createHash('sha256')
     let size = 0
     activeUploads += 1
+    options.onActivity?.()
     reservedUploadBytes += reservationBytes
 
     const cleanup = () => {
@@ -352,69 +427,63 @@ export function createAssetHttpServer(
           callback(new Error('PayloadTooLarge'))
           return
         }
-        hasher.update(chunk)
+        hasher?.update(chunk)
         callback(null, chunk)
       }
     })
 
-    pipeline(req, monitor, writeStream, (err) => {
+    const abort = () => stream.destroy()
+    localImport?.addEventListener('abort', abort, { once: true })
+    pipeline(stream, monitor, writeStream, (err) => {
+      localImport?.removeEventListener('abort', abort)
       activeUploads -= 1
+      options.onActivity?.()
       reservedUploadBytes -= reservationBytes
       if (err) {
         cleanup()
         if (err.message === 'PayloadTooLarge') {
-          sendError(res, 413, 'Payload Too Large')
+          reply(413, { error: 'Payload Too Large' })
         } else if (err.code === 'ERR_STREAM_PREMATURE_CLOSE') {
           log.warn({ hash }, 'Upload request closed prematurely.')
-          sendError(res, 400, 'Upload Incomplete')
+          reply(400, { error: 'Upload Incomplete' })
         } else {
           log.error({ error: err, hash }, 'Upload pipeline failed.')
-          if (!res.headersSent) {
-            sendError(res, 500, 'Internal Server Error')
-          }
+          reply(500, { error: 'Internal Server Error' })
         }
         return
       }
 
-      const computedHash = hasher.digest('hex')
-      if (computedHash.slice(0, hash.length) !== hash) {
+      if (localImport?.aborted) {
         cleanup()
-        sendError(res, 400, 'Hash Mismatch')
+        reply(400, { error: 'Upload Incomplete' })
+        return
+      }
+      if (hasher && hasher.digest('hex') !== hash) {
+        cleanup()
+        reply(400, { error: 'Hash Mismatch' })
         return
       }
 
-      if (getStoredAssetBytes(store, hash) + reservedUploadBytes + size > maxAssetStoreBytes) {
+      const denied = quota(size)
+      if (denied) {
         cleanup()
-        sendError(res, 507, 'Asset Store Quota Exceeded')
+        reply(507, denied)
         return
       }
 
       try {
-        if (hash.length !== MCP_HASH_HEX_LENGTH) {
-          const previous = store.get(hash)
-          if (previous && existsSync(previous.filePath)) {
-            const previousHash = createHash('sha256')
-              .update(readFileSync(previous.filePath))
-              .digest('hex')
-            cleanup()
-            if (previousHash !== computedHash) {
-              sendError(res, 409, 'Legacy Asset Hash Collision; update the TemPad Dev extension')
-              return
-            }
-            store.upsert({
-              ...previous,
-              metadata: { ...previous.metadata, ...assetMetadata },
-              lastAccess: Date.now()
-            })
-            sendJson(res, 200, { message: 'Asset Already Exists' })
-            return
-          }
+        const previous = store.get(hash)
+        if (previous && existsSync(previous.filePath)) {
+          // Another upload may have committed this hash while this body streamed.
+          cleanup()
+          reuseExisting(previous)
+          return
         }
         renameSync(tmpPath, filePath)
       } catch (error) {
         log.error({ error, hash }, 'Failed to rename temp file to asset.')
         cleanup()
-        sendError(res, 500, 'Internal Server Error')
+        reply(500, { error: 'Internal Server Error' })
         return
       }
 
@@ -425,8 +494,8 @@ export function createAssetHttpServer(
         size,
         metadata: assetMetadata
       })
-      log.info({ hash, size }, 'Stored uploaded asset via HTTP.')
-      sendJson(res, 201, { message: 'Created', hash, size })
+      log.info({ hash, size }, 'Stored uploaded asset.')
+      reply(201, { message: 'Created', hash, size })
     })
   }
 
@@ -435,11 +504,7 @@ export function createAssetHttpServer(
     try {
       const url = new URL(requestUrl, `http://${LOOPBACK_HOST}`)
       const segments = url.pathname.split('/').filter(Boolean)
-      if (
-        segments.length >= 1 &&
-        (secretsEqual(segments[0] ?? '', accessToken) ||
-          secretsEqual(segments[0] ?? '', legacyAccessToken))
-      ) {
+      if (segments[0]) {
         segments[0] = '<capability>'
       }
       return `/${segments.join('/')}`
@@ -465,9 +530,13 @@ export function createAssetHttpServer(
   }
 
   return {
+    importImage,
     start,
     stop,
-    getBaseUrl
+    getBaseUrl,
+    get pendingTransfers() {
+      return activeDownloads + activeUploads
+    }
   }
 }
 
@@ -482,11 +551,4 @@ function parseContentLength(req: IncomingMessage): number | null | 'invalid' {
   if (!/^\d+$/.test(value)) return 'invalid'
   const parsed = Number(value)
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 'invalid'
-}
-
-function getStoredAssetBytes(store: AssetStore, excludeHash?: string): number {
-  return store.list().reduce((total, record) => {
-    if (record.hash === excludeHash) return total
-    return Number.isFinite(record.size) && record.size > 0 ? total + record.size : total
-  }, 0)
 }

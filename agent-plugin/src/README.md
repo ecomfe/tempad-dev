@@ -49,6 +49,8 @@ marketplace.
 
 The Codex package sets a 300-second tool timeout so the Hub can report a slow canvas
 operation's result or unknown outcome before the client stops waiting.
+It also sets a 120-second MCP startup timeout to allow for npm downloads and first-run
+runtime preparation; network conditions still affect the actual startup time.
 
 ### Claude Code and Claude Desktop
 
@@ -73,27 +75,27 @@ Design file is editable.
 The authoring skill is now named `design-in-figma`, matching its **Design in Figma**
 display name. Update saved invocations from `figma-canvas-authoring`; standalone
 skill installations should also remove the old skill after installing the new one.
-The standalone package retains the former name as a generated alias for one extension store
-release cycle so setup commands in older installed extensions continue to work.
+Older extension setup commands still install a short migration notice under the former name.
+It includes the command to install the current authoring skill.
 
-Use TemPad Dev extension **0.23.4 or later** and MCP server **0.11.0 or later**.
-Node.js **22.x, 24.x, or 26+** is required for the MCP server.
-Multi-node reads and consumer-aware token resolution require matching protocol 15 Hub and
-extension builds. MCP 0.11.0 also supports extension 0.22.0 through protocol 13, preserving
-existing reads, sessions, tasks, and canvas writes during the store rollout. New read options
-prompt an extension upgrade; results identify older selection and token semantics.
-MCP 0.10.0 and later use `manage_design_task` in place of the older lifecycle tools.
+For separate conversations to edit independent regions in the same Figma tab, use
+**MCP 2.2.0 and extension 1.2.0 or later**. MCP 2.2 still supports extensions 1.0.x and
+1.1.x with one task per file. The MCP server requires Node.js **22.x, 24.x, or 26+**.
 
-1. Update the browser extension to 0.23.4 or later and reload the Figma tab. Version 0.23.4 includes packaged rewrite rules and SVG placement fixes; multi-node reads arrived in 0.23.0.
-2. Update the installed plugin through the client or installer used originally. With standalone
-   setup, update both `figma-design-to-code` and `design-in-figma`.
-3. Keep the release MCP configuration on `@tempad-dev/mcp@latest`; replace any previous
-   `@alpha` or fixed alpha version. Reconnect the MCP client and start a new task so it loads the
-   updated tools and skills. If a stale Hub is reported, close tasks using the old MCP server
-   before reconnecting.
+1. When upgrading from an earlier MCP version, disconnect all TemPad Dev MCP clients
+   and wait for the Hub and supervisor to exit. The new task rules require a fresh connection.
+2. Update the plugin through the original client or installer. For standalone installations,
+   update both `design-in-figma` and `figma-design-to-code`.
+3. Reconnect with `@tempad-dev/mcp@latest`, then update the browser extension and reload Figma.
+   See [runtime updates and migration](https://github.com/ecomfe/tempad-dev/blob/main/packages/mcp-server/RUNTIME.md#runtime-update-controls)
+   for compatible automatic updates, pinned versions and rollback.
 4. Open TemPad Dev, enable **MCP access**, and click the MCP badge in the intended Figma tab when
    a session choice is needed. The badge selects the default file; agents can also discover
    connected sessions and target independent reads by exact session ID.
+
+Figma's beta 3D transforms require extension **1.1.0+** and Agent Plugin **1.0.2+**.
+MCP **1.0.3** carries the fields. MCP **1.0.4** also explains sparse 3D readback
+and how to interpret omitted fields.
 
 ## Packaging source of truth
 
@@ -123,10 +125,12 @@ the actual CLI with `pnpm agent-plugin:check-installer` after changing packaging
 
 ## Task controls and client enhancements
 
-Design tasks can pause and resume across turns. Figma's canvas status bar shows the
-source client, a Stop control, and a counted comment entry. Stop permanently cancels
-the current task; subsequent design work explicitly begins a fresh task. Lifecycle pauses can resume
-with a new lease epoch and require a fresh canvas read before writing. See the
+Design tasks can pause and resume across turns. Each task has its own status bar and
+Stop/Done controls. On supported hosts, each review keeps its own drafts. The TemPad
+icon above a selection adds a comment when exactly one review contains the layer.
+Stop permanently cancels only that task. Further edits require a fresh task.
+After a lifecycle pause, the task can resume with a new lease epoch and must read
+the canvas again before writing. See the
 [task and client design](https://github.com/ecomfe/tempad-dev/blob/main/docs/extension/mcp-design-tasks.md).
 
 The normal setup is the TemPad Dev extension configuration followed by this plugin's
@@ -146,17 +150,19 @@ messages to clear and the conversation to accept a new response. The sending ind
 remains until that admission is confirmed. If queue state cannot be checked, comments
 remain saved and delivery reports an error. Compatible hosts also support native server-queue
 admission; these messages may appear in Codex after its next queue refresh.
-Steer adds comments to an active response or starts a response when the conversation is idle.
+Where supported, Steer adds comments to an active response or starts a response when idle.
 Failed or uncertain delivery retains drafts; uncertain delivery is not automatically resent.
 Comments never fall back to hooks.
 
 | Editor                            | Enter or click the submit button | Command/Ctrl+Enter or Command/Ctrl+click |
 | --------------------------------- | -------------------------------- | ---------------------------------------- |
 | Element comment                   | Save the comment without sending | Save & Queue the whole batch             |
-| General comment in the status bar | Queue the whole batch            | Steer the whole batch                    |
+| General comment in the status bar | Queue the whole batch            | Steer the whole batch when available     |
 
 A batch includes all saved element comments and the general comment. Shift+Enter inserts a
 newline in either editor. Saving an element comment alone does not send it.
+If Steer is unavailable, its shortcut leaves the draft unsent. Release Command/Ctrl
+and press Enter to queue the batch.
 
 Claude, Codex CLI, and other clients currently provide task status and Stop/Done without
 comment controls. Previously saved drafts remain in extension-local storage.
@@ -164,14 +170,13 @@ comment controls. Previously saved drafts remain in extension-local storage.
 Stop immediately blocks further writes from the current task and permanently cancels it
 once an executing operation drains. The cancelled task cannot resume. The agent respects
 Stop without automatically replacing it; necessary or user-requested design work can
-explicitly begin a fresh task. No separate Figma unlock is needed. Codex App Stop also
-requests native interruption of the exact bound turn; a delayed Stop cannot interrupt a
-newer turn. Stop and Done also remove this task's comments that are still in the native queue,
-leaving unrelated messages intact. Failed cleanup is retried after reconnection; already consumed
-input cannot be recalled. Local cancellation remains effective if the host is unavailable. Claude
-conveys Stop at the next hooked tool boundary. Native Codex delivery is enabled
-only after the exact conversation owner reports support; no manual connection setup
-is required. See the task and client design for the current validation scope.
+explicitly begin a fresh task. No separate Figma unlock is needed. On a queue-only connection,
+Stop prevents further design edits while the desktop reply may continue. With native turn
+control, Stop targets only the bound response. Stop and Done remove only this task's pending
+comments from the native queue. Failed cleanup retries after reconnection. Comments already
+taken by the host cannot be recalled. Local cancellation works even when the host is offline. Claude
+conveys Stop at the next hooked tool boundary. TemPad Dev verifies the original Codex
+conversation before delivery. No manual connection setup is required.
 
 The native adapter uses Unix sockets on macOS/Linux and Codex's local named pipe on Windows.
 macOS Steer and paused native queue admission/removal have been exercised against Codex App

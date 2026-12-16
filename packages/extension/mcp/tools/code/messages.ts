@@ -1,6 +1,6 @@
 import type { GetCodeLiteralCluster, GetCodeWarning, ToolResponseLike } from '@tempad-dev/shared'
 
-import { measureCallToolResultBytes } from '@tempad-dev/shared'
+import { measureToolResultBudgetBytes } from '@tempad-dev/shared'
 
 const AUTO_LAYOUT_REGEX = /data-hint-auto-layout\s*=\s*["']?inferred["']?/i
 
@@ -15,7 +15,7 @@ export function assertToolResponseWithinBudget(
   result: ToolResponseLike,
   maxResultBytes: number
 ): void {
-  const size = measureCallToolResultBytes(result)
+  const size = measureToolResultBudgetBytes(result)
   if (size <= maxResultBytes) return
   throw new CodeBudgetExceededError(
     `Tool result exceeds inline budget (${size} UTF-8 bytes > ${maxResultBytes} UTF-8 bytes). Reduce selection size and retry, or call get_code on a smaller nodeId subtree.`
@@ -29,9 +29,13 @@ export function buildGetCodeWarnings(
     literalClusters?: GetCodeLiteralCluster[]
     shell?: boolean
     tokenWarnings?: GetCodeWarning[]
+    transformWarnings?: GetCodeWarning[]
   }
 ): GetCodeWarning[] | undefined {
-  const warnings: GetCodeWarning[] = [...(options?.tokenWarnings ?? [])]
+  const warnings: GetCodeWarning[] = [
+    ...(options?.tokenWarnings ?? []),
+    ...(options?.transformWarnings ?? [])
+  ]
 
   if (AUTO_LAYOUT_REGEX.test(code)) {
     warnings.push({
@@ -45,7 +49,7 @@ export function buildGetCodeWarnings(
     warnings.push({
       type: 'depth-cap',
       message:
-        'Tree depth capped; some descendants were omitted. Use returned data-hint-id values for narrower get_code calls, or get_structure to choose children of a capped root.'
+        'Tree depth capped. Use data-hint-id for narrower get_code calls or read the capped parent with get_structure at depth 1 and follow nextChildPage.'
     })
   }
 

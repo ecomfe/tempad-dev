@@ -2,12 +2,13 @@ import type { DesignFeedback } from '@tempad-dev/shared'
 
 import { formatDesignFeedback } from '@tempad-dev/shared'
 import { readFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
+
+import type { HostContext } from './host-context'
 
 import { CodexIpc, CodexIpcError } from './codex-ipc'
 import { CodexQueueRpc } from './codex-queue-rpc'
-import { readCodexServerQueue } from './codex-server-queue'
+import { isDesktopThread, readCodexServerQueue } from './codex-server-queue'
 
 type Value = Record<string, unknown>
 export type CodexQueuedMessage = Value & { id: string }
@@ -26,8 +27,11 @@ function object(value: unknown): Value {
 export class CodexQueueUnavailable extends Error {}
 
 /** Read only. The native owner commits this file before acknowledging queue writes. */
-export async function readCodexQueue(conversationId: string): Promise<CodexQueuedMessage[]> {
-  const path = join(process.env.CODEX_HOME || join(homedir(), '.codex'), '.codex-global-state.json')
+export async function readCodexQueue(
+  conversationId: string,
+  home: string
+): Promise<CodexQueuedMessage[]> {
+  const path = join(home, '.codex-global-state.json')
   let state: Value
   try {
     state = object(JSON.parse(await readFile(path, 'utf8')))
@@ -139,14 +143,31 @@ async function conversationCwd(
 }
 
 export class CodexNativeQueue {
+  static forContext(context: HostContext): CodexNativeQueue {
+    return new CodexNativeQueue(
+      (id) => readCodexQueue(id, context.codexHome),
+      (id) => readCodexServerQueue(id, context.codexSqliteHome),
+      new CodexQueueRpc(context),
+      (id) => isDesktopThread(id, context.codexSqliteHome)
+    )
+  }
+
   constructor(
-    private readonly readLegacy: typeof readCodexQueue = readCodexQueue,
-    private readonly readServer: typeof readCodexServerQueue = readCodexServerQueue,
-    private readonly server: Pick<
-      CodexQueueRpc,
-      'list' | 'add' | 'remove' | 'close'
-    > = new CodexQueueRpc()
+    private readonly readLegacy: (id: string) => ReturnType<typeof readCodexQueue>,
+    private readonly readServer: (id: string) => ReturnType<typeof readCodexServerQueue>,
+    private readonly server: Pick<CodexQueueRpc, 'list' | 'add' | 'remove' | 'close'>,
+    private readonly desktopThread?: (id: string) => Promise<boolean>
   ) {}
+
+  private async usesServer(conversationId: string): Promise<boolean> {
+    return (
+      !!(await this.readServer(conversationId)) && !(await this.readLegacy(conversationId)).length
+    )
+  }
+
+  async supportsQueueOnly(conversationId: string): Promise<boolean> {
+    return !!(await this.desktopThread?.(conversationId)) && this.usesServer(conversationId)
+  }
 
   async read(
     conversationId: string,
@@ -182,8 +203,8 @@ export class CodexNativeQueue {
   }
 
   async admit(
-    ipc: CodexQueueConnection,
-    owner: string,
+    ipc: CodexQueueConnection | undefined,
+    owner: string | undefined,
     conversationId: string,
     taskId: string,
     feedback: DesignFeedback,
@@ -191,16 +212,14 @@ export class CodexNativeQueue {
     beforeWrite: (backend: CodexQueueBackend) => Promise<void>,
     onDispatch: () => void
   ): Promise<void> {
-    const cwd = await conversationCwd(ipc, owner, conversationId, signal)
-    const server = await this.readServer(conversationId)
     // A populated legacy queue wins in the native composer as well.
-    const backend =
-      server && (await this.readLegacy(conversationId)).length === 0 ? 'server' : 'legacy'
+    const backend = (await this.usesServer(conversationId)) ? 'server' : 'legacy'
     // Reserve the backend before any admission, including an uncertain server response.
     await beforeWrite(backend)
-    const messages = await this.read(conversationId, backend)
     signal.throwIfAborted()
     if (backend === 'server') {
+      const messages = await this.read(conversationId, backend)
+      signal.throwIfAborted()
       const text = formatDesignFeedback(feedback)
       const existing = messages.find((message) => message.id === feedback.id)
       if (existing) {
@@ -212,6 +231,10 @@ export class CodexNativeQueue {
       await this.server.add(conversationId, feedback.id, text, signal)
       return
     }
+    if (!ipc || !owner) throw new CodexQueueUnavailable('The Codex queue owner is unavailable.')
+    const cwd = await conversationCwd(ipc, owner, conversationId, signal)
+    const messages = await this.readLegacy(conversationId)
+    signal.throwIfAborted()
     const existing = messages.find((message) => message.id === feedback.id)
     if (existing) {
       if (

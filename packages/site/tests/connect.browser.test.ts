@@ -3,7 +3,7 @@ import {
   AGENT_INTEGRATIONS_BY_ID,
   AGENT_SKILLS_INSTALL_COMMAND,
   MCP_SERVERS_CONFIG_SNIPPET
-} from '@tempad-dev/shared'
+} from '@tempad-dev/shared/install'
 import { afterEach, expect, it, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { createApp, nextTick } from 'vue'
@@ -17,7 +17,60 @@ let host: HTMLElement | undefined
 afterEach(() => {
   app?.unmount()
   host?.remove()
+  window.scrollTo({ top: 0, left: 0, behavior: 'instant' })
   vi.restoreAllMocks()
+})
+
+it.each(['copied', 'rejected', 'throws'] as const)(
+  'reports a legacy clipboard result of %s and restores the copy button focus',
+  async (result) => {
+    vi.spyOn(navigator, 'clipboard', 'get').mockReturnValue(undefined as unknown as Clipboard)
+    let input: HTMLTextAreaElement | undefined
+    const copy = vi.spyOn(document, 'execCommand').mockImplementation(() => {
+      input = document.activeElement as HTMLTextAreaElement
+      expect(input.value).toBe(AGENT_INTEGRATIONS_BY_ID.codex.actions[0]!.value)
+      if (result === 'throws') throw new Error('Clipboard denied')
+      return result === 'copied'
+    })
+    host = document.createElement('div')
+    document.body.append(host)
+    app = createApp(ConnectSection)
+    app.mount(host)
+    const button = host.querySelector<HTMLButtonElement>('.site-command-copy')!
+    button.focus()
+    try {
+      button.click()
+      await nextTick()
+      expect(copy).toHaveBeenCalledWith('copy')
+      expect.soft(input?.isConnected).toBe(false)
+      expect.soft(document.activeElement).toBe(button)
+      expect(host.querySelector('.site-feedback')?.textContent?.trim()).toBe(
+        result === 'copied'
+          ? 'Copied setup command.'
+          : 'Clipboard access failed. Please copy it manually.'
+      )
+      expect(button.title === 'Copied').toBe(result === 'copied')
+    } finally {
+      input?.remove()
+    }
+  }
+)
+
+it('clears the previous success indicator when a later copy fails', async () => {
+  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+  host = document.createElement('div')
+  document.body.append(host)
+  app = createApp(ConnectSection)
+  app.mount(host)
+  const button = host.querySelector<HTMLButtonElement>('.site-command-copy')!
+  button.click()
+  await expect.poll(() => button.title).toBe('Copied')
+  copy.mockRejectedValue(new Error('Clipboard denied'))
+  button.click()
+  await expect
+    .poll(() => host?.querySelector('.site-feedback')?.textContent?.trim())
+    .toBe('Clipboard access failed. Please copy it manually.')
+  expect(button.title).not.toBe('Copied')
 })
 
 it.each(['codex', 'kiro-cli', 'codebuddy', 'deepseek'] as const)(
@@ -107,8 +160,8 @@ it.each([1280, 390])('offers the extension setup paths at %ipx', async (width) =
     await expect.poll(() => panel.getAttribute('aria-labelledby')).toBe(tab.id)
     expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth)
     expect(host.scrollWidth).toBeLessThanOrEqual(window.innerWidth)
-    expect(tab.querySelector('svg')).not.toBeNull()
-    expect(tab.querySelector('svg path, svg circle')).not.toBeNull()
+    const icon = tab.querySelector('svg')!
+    await expect.poll(() => icon.getBBox().width).toBeGreaterThan(0)
     expect(tab.innerText.trim()).toBe('')
     expect(tab.getAttribute('data-tooltip')).toBe(tab.getAttribute('aria-label'))
     const agent = AGENT_INTEGRATIONS.find(({ id }) => tab.id === `site-agent-${id}`)

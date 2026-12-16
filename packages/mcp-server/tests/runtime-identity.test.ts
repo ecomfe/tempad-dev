@@ -19,14 +19,17 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   getExtensionRuntimeIssues,
   createHubRuntimeIdentity,
+  parseHubRuntimeIdentity,
   readHubRuntimeIdentity,
   removeHubRuntimeIdentityIfOwned,
   writeHubRuntimeIdentity
 } from '../src/runtime-identity'
+import runtimeBuild, { workerEntries } from '../tsdown.config'
 
 describe('runtime identity', () => {
-  it('publishes, reads, and owner-removes an atomic Hub identity', () => {
+  it('publishes, reads, and owner-removes an atomic Hub identity', ({ onTestFinished }) => {
     const directory = mkdtempSync(join(tmpdir(), 'tempad-runtime-identity-'))
+    onTestFinished(() => rmSync(directory, { recursive: true, force: true }))
     const entryPath = join(directory, 'hub.mjs')
     const identityPath = join(directory, 'hub-runtime.json')
     writeFileSync(entryPath, 'export const cohort = 1\n')
@@ -39,6 +42,9 @@ describe('runtime identity', () => {
     writeHubRuntimeIdentity(identityPath, identity)
     expect(readHubRuntimeIdentity(identityPath)).toEqual(identity)
     expect(JSON.parse(readFileSync(identityPath, 'utf8'))).toEqual(identity)
+    expect(parseHubRuntimeIdentity({ ...identity, wsPort: 6220 })?.wsPort).toBe(6220)
+    for (const wsPort of [0, 65536, 1.5, '6220'])
+      expect(parseHubRuntimeIdentity({ ...identity, wsPort })).toBeNull()
 
     const legacyIdentity = JSON.parse(JSON.stringify(identity)) as Record<string, unknown>
     delete legacyIdentity.activeExtension
@@ -125,13 +131,11 @@ it.skipIf(process.platform === 'win32').each([
     let child: ReturnType<typeof spawn> | undefined
     try {
       await build({
+        ...runtimeBuild,
         config: false,
         cwd: packageRoot,
-        entry: ['src/cli.ts', 'src/log-transport.ts'],
+        entry: { cli: 'src/cli.ts', 'log-transport': 'src/log-transport.ts', ...workerEntries },
         outDir: bundleDir,
-        format: ['esm'],
-        platform: 'node',
-        target: 'node22',
         dts: false,
         logLevel: 'silent'
       })

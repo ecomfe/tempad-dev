@@ -90,19 +90,31 @@ describe('utils/codegen', () => {
     expect(result).toEqual(response)
   })
 
-  it('omits component payload when input component is null', async () => {
-    const response = { codeBlocks: [] }
-    mocked.requestPluginSandbox.mockResolvedValue(response)
-
-    await codegen({ color: 'red' }, null, { useRem: false, rootFontSize: 16, scale: 1 })
-
-    expect(mocked.requestPluginSandbox).toHaveBeenCalledWith('codegen', {
-      style: { color: 'red' },
-      component: undefined,
-      options: { useRem: false, rootFontSize: 16, scale: 1 },
-      pluginCode: undefined,
-      returnDevComponent: undefined
+  it('generates built-in CSS and JavaScript from the selected node without a worker or component traversal', async () => {
+    mocked.resolveStylesFromNode.mockImplementationOnce(async (style) => style)
+    const node = { getCSSAsync: vi.fn(async () => ({ color: 'red' })) } as unknown as SceneNode
+    const result = await generateCodeBlocksForNode(node, {
+      cssUnit: 'px',
+      rootFontSize: 16,
+      scale: 1
     })
+    expect(result.codeBlocks.map(({ name, code }) => [name, code])).toEqual([
+      ['css', expect.stringContaining('color: red')],
+      ['js', expect.stringContaining("'red'")]
+    ])
+    expect(node.getCSSAsync).toHaveBeenCalledOnce()
+    expect(mocked.getDesignComponent).not.toHaveBeenCalled()
+    expect(mocked.requestPluginSandbox).not.toHaveBeenCalled()
+  })
+
+  it('keeps oversized built-in formatting in the interruptible worker', async () => {
+    mocked.requestPluginSandbox.mockResolvedValueOnce({ codeBlocks: [] })
+    await codegen({ content: 'a'.repeat(32_768) }, null, {
+      useRem: false,
+      rootFontSize: 16,
+      scale: 1
+    })
+    expect(mocked.requestPluginSandbox).toHaveBeenCalledOnce()
   })
 
   it('resolves node style/component data before sending generation request', async () => {
@@ -214,6 +226,35 @@ describe('utils/codegen', () => {
     }
   })
 
+  it('keeps injected raw CSS unchanged while preparing plugin-specific styles', async () => {
+    const css = { width: '100px' }
+    const readCss = vi.fn(async () => css)
+    const node = { getCSSAsync: vi.fn() } as unknown as SceneNode
+    mocked.resolveStylesFromNode.mockImplementationOnce(async (style) => {
+      style.width = '50px'
+      return style
+    })
+    mocked.formatNodeStyleForUi.mockImplementation((style) => ({ style }))
+    mocked.formatNodeStyleForPluginVariables.mockImplementation((style) => style)
+    mocked.requestPluginSandbox.mockResolvedValueOnce({ results: [{ codeBlocks: [] }] })
+
+    await generateCodeBlocksForNodes(
+      [node],
+      { cssUnit: 'px', rootFontSize: 16, scale: 1 },
+      'plugin',
+      { readCss, componentOnly: true }
+    )
+
+    expect(readCss).toHaveBeenCalledWith(node)
+    expect(node.getCSSAsync).not.toHaveBeenCalled()
+    expect(css).toEqual({ width: '100px' })
+    expect(mocked.requestPluginSandbox).toHaveBeenCalledWith('codegen', {
+      pluginCode: 'plugin',
+      jobs: [expect.objectContaining({ componentOnly: true })]
+    })
+    expect(mocked.requestPluginSandbox.mock.calls[0]?.[1].jobs[0].style).toEqual({ width: '50px' })
+  })
+
   it('splits timed-out batches so a slow aggregate does not break valid per-node work', async () => {
     const nodes = Array.from({ length: 2 }, (_, index) => ({
       getCSSAsync: vi.fn(async () => ({ color: `color-${index}` }))
@@ -240,6 +281,63 @@ describe('utils/codegen', () => {
       )
     ).toEqual([2, 1, 1])
   })
+
+  it('projects native 3D styles before UI and plugin variable formatting', async () => {
+    mocked.requestPluginSandbox.mockResolvedValue({ codeBlocks: [] })
+    mocked.resolveStylesFromNode.mockImplementation(async (style) => style)
+    mocked.formatNodeStyleForUi.mockImplementation((style) => ({ style }))
+    mocked.formatNodeStyleForPluginVariables.mockImplementation((style) => style)
+    const node = {
+      getCSSAsync: vi.fn(async () => ({ width: '160px' })),
+      transform3d: { type: 'FIXED_ORDER', translateZ: 40, rotateX: 0, rotateY: 30, rotateZ: 0 },
+      scene3d: { perspective: 800, preserve3d: true }
+    } as unknown as SceneNode
+    await generateCodeBlocksForNode(
+      node,
+      { cssUnit: 'px', rootFontSize: 16, scale: 1 },
+      'plugin-code'
+    )
+    const style = {
+      width: '160px',
+      transform: 'translateZ(40px) rotateX(0deg) rotateY(30deg) rotateZ(0deg)',
+      'backface-visibility': 'visible',
+      perspective: '800px',
+      'transform-style': 'preserve-3d'
+    }
+    expect(mocked.formatNodeStyleForUi).toHaveBeenCalledWith(style, node)
+    expect(mocked.formatNodeStyleForPluginVariables).toHaveBeenCalledWith(style, node)
+    expect(node.getCSSAsync).toHaveBeenCalledOnce()
+  })
+
+  it.each(['before', 'css', 'styles'] as const)(
+    'stops stale inspector work at the %s boundary before formatting or plugin dispatch',
+    async (phase) => {
+      const controller = new AbortController()
+      const reason = new Error('selection changed')
+      const getCSSAsync = vi.fn(async () => {
+        if (phase === 'css') controller.abort(reason)
+        return { color: 'red' }
+      })
+      mocked.resolveStylesFromNode.mockImplementation(async (style) => {
+        if (phase === 'styles') controller.abort(reason)
+        return style
+      })
+      if (phase === 'before') controller.abort(reason)
+      await expect(
+        generateCodeBlocksForNode(
+          { getCSSAsync } as unknown as SceneNode,
+          { cssUnit: 'px', rootFontSize: 16, scale: 1 },
+          'plugin-code',
+          { signal: controller.signal }
+        )
+      ).rejects.toBe(reason)
+      expect(getCSSAsync).toHaveBeenCalledTimes(phase === 'before' ? 0 : 1)
+      expect(mocked.resolveStylesFromNode).toHaveBeenCalledTimes(phase === 'styles' ? 1 : 0)
+      expect(mocked.formatNodeStyleForUi).not.toHaveBeenCalled()
+      expect(mocked.getDesignComponent).not.toHaveBeenCalled()
+      expect(mocked.requestPluginSandbox).not.toHaveBeenCalled()
+    }
+  )
 
   it.each(['preparation', 'sandbox'])(
     'stops plugin work after cancellation during %s',

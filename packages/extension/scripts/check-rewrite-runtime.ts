@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { cp, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { chromium, type BrowserContext } from 'playwright'
 
 import bundledRules from '../public/rules/figma.json'
@@ -32,9 +33,8 @@ async function verifyRules(context: BrowserContext) {
     for (let attempt = 0; attempt < 100; attempt++) {
       const rules = await chrome.declarativeNetRequest.getDynamicRules()
       const enabled = await chrome.declarativeNetRequest.getEnabledRulesets()
-      const stored = await chrome.storage.local.get('rewrite-rules')
-      if (rules.length === 0 && enabled.includes('figma') && stored['rewrite-rules'] === undefined)
-        return
+      const alarm = await chrome.alarms.get('sync-rules')
+      if (rules.length === 0 && enabled.includes('figma') && !alarm) return
       await new Promise((resolve) => setTimeout(resolve, 50))
     }
     throw new Error(
@@ -46,15 +46,8 @@ async function verifyRules(context: BrowserContext) {
       })}`
     )
   })
-  assert.equal(
-    await worker.evaluate(
-      async () => await Reflect.get(globalThis, 'chrome').alarms.get('sync-rules')
-    ),
-    undefined,
-    'The persisted rewrite update alarm must be removed.'
-  )
   assert.deepEqual(await worker.evaluate(() => Reflect.get(globalThis, 'workerFetches')), [])
-  await verifyCspScope(context, true)
+  await verifyRuleScope(context, { csp: true, scripts: true })
 }
 
 async function verifyScripts(context: BrowserContext) {
@@ -75,7 +68,8 @@ async function verifyScripts(context: BrowserContext) {
     if (file === 'rewrite-fixture') {
       return await route.fulfill({
         contentType: 'text/html',
-        body: `<!doctype html><script defer src="${base}/entry.min.js"></script>`
+        body: `<!doctype html><script defer src="${base}/entry.min.js"></script>
+          <script defer src="${base}/plain-entry.min.js"></script>`
       })
     }
     counts.set(file, (counts.get(file) ?? 0) + 1)
@@ -91,6 +85,13 @@ async function verifyScripts(context: BrowserContext) {
         body: 'var nativeImageHelper = {src:document.currentScript.src};'
       })
     }
+    if (file === 'plain-entry.min.js' || file === 'plain-chunk.min.js') {
+      const name = file === 'plain-entry.min.js' ? 'plainEntry' : 'plainChunk'
+      return await route.fulfill({
+        contentType: 'application/javascript',
+        body: `var ${name} = document.currentScript.src;`
+      })
+    }
     if (file === 'entry.min.js') {
       if (failEntry && !url.searchParams.has('fallback')) return await route.abort()
       return await route.fulfill({
@@ -102,13 +103,19 @@ async function verifyScripts(context: BrowserContext) {
       })
     }
     const id = file.replace('.min.js', '')
-    if (id === 'network-error') return await route.abort()
+    if (
+      id === 'network-error' ||
+      (id === 'fallback-recovery' && !url.searchParams.has('fallback'))
+    ) {
+      return await route.abort()
+    }
     return await route.fulfill({
       contentType: 'application/javascript',
       body:
         id === 'missing'
           ? 'window.missingChunkExecuted = true;'
-          : `var nativeChunkGlobal = "native";
+          : `${id === 'a' || id === 'b' ? '"use strict"; delete window.figma;' : ''}
+           var nativeChunkGlobal = "native";
            window.webpackChunk_figma_web_bundler.push([[${JSON.stringify(id)}], {
              ${JSON.stringify(id)}: () => testModel.appModel.isReadOnly
            }]);`
@@ -117,11 +124,17 @@ async function verifyScripts(context: BrowserContext) {
   const page = await context.newPage()
   page.setDefaultTimeout(10000)
   await page.goto(fixtureUrl)
-  await page.waitForFunction(() => Reflect.get(window, 'staticRewrite'))
+  await page.waitForFunction(
+    () => Reflect.get(window, 'staticRewrite') && Reflect.get(window, 'plainEntry')
+  )
   assert.deepEqual(await page.evaluate(() => Reflect.get(window, 'staticRewrite')), {
     readOnly: false,
     src: entryUrl
   })
+  assert.equal(
+    await page.evaluate(() => Reflect.get(window, 'plainEntry')),
+    `https://www.figma.com${base}/plain-entry.min.js?fallback`
+  )
   assert.deepEqual(await page.evaluate(() => Reflect.get(window, 'figma')), { fixture: true })
   // Dedicated Worker requests are classified as scripts by Chromium too. They
   // must never be redirected to the extension's document-only rewrite bootstrap.
@@ -145,25 +158,35 @@ async function verifyScripts(context: BrowserContext) {
   // Unmatched resource helpers retain native global declarations and their source
   // URL; replacing even unchanged code with a Blob can break relative asset URLs.
   assert.deepEqual(
-    await page.evaluate(
-      async (src) =>
-        await new Promise((resolve, reject) => {
-          const script = document.createElement('script')
-          const timer = setTimeout(() => reject(new Error('Image helper startup timed out')), 3000)
-          script.onload = () => {
-            clearTimeout(timer)
-            resolve(Reflect.get(window, 'nativeImageHelper'))
-          }
-          script.onerror = () => {
-            clearTimeout(timer)
-            reject(new Error('Image helper startup failed'))
-          }
-          script.src = src
-          document.head.appendChild(script)
-        }),
-      `${base}/image_loader.min.js`
-    ),
-    { src: `https://www.figma.com${base}/image_loader.min.js` }
+    await page.evaluate(async (base) => {
+      await Promise.all(
+        ['image_loader.min.js', 'plain-chunk.min.js'].map(
+          (path) =>
+            new Promise<void>((resolve, reject) => {
+              const script = document.createElement('script')
+              const timer = setTimeout(
+                () => reject(new Error(`Helper startup timed out: ${path}`)),
+                3000
+              )
+              script.onload = () => {
+                clearTimeout(timer)
+                resolve()
+              }
+              script.onerror = () => {
+                clearTimeout(timer)
+                reject(new Error(`Helper startup failed: ${path}`))
+              }
+              script.src = `${base}/${path}`
+              document.head.appendChild(script)
+            })
+        )
+      )
+      return [Reflect.get(window, 'nativeImageHelper').src, Reflect.get(window, 'plainChunk')]
+    }, base),
+    [
+      `https://www.figma.com${base}/image_loader.min.js`,
+      `https://www.figma.com${base}/plain-chunk.min.js?fallback`
+    ]
   )
   assert.deepEqual(
     await page.evaluate(async () => {
@@ -175,6 +198,12 @@ async function verifyScripts(context: BrowserContext) {
   assert.equal(counts.get('a.min.js'), 1)
   assert.equal(counts.get('b.min.js'), 1)
   assert.equal(await page.evaluate(() => Reflect.get(window, 'nativeChunkGlobal')), 'native')
+  assert.deepEqual(await page.evaluate(() => Reflect.get(window, 'figma')), { fixture: true })
+  assert.equal(
+    await page.evaluate(async () => Reflect.get(window, 'loadTestChunk')('fallback-recovery')),
+    true
+  )
+  assert.equal(counts.get('fallback-recovery.min.js'), 2)
   assert.deepEqual(
     await page.evaluate(async () => {
       const load = Reflect.get(window, 'loadTestChunk')
@@ -246,14 +275,57 @@ async function verifyLegacyRules(
   const fetches: string[] = await worker.evaluate(() => Reflect.get(globalThis, 'workerFetches'))
   assert.ok(fetches.length > 0)
   assert.ok(fetches.every((url) => url === 'https://ecomfe.github.io/tempad-dev/figma.json'))
-  assert.deepEqual(
-    await worker.evaluate(async () => await Reflect.get(globalThis, 'chrome').storage.local.get()),
-    {},
-    'The 0.23.1 rewrite code persists DNR rules and an alarm, not a local-storage rules key.'
-  )
 }
 
-async function verifyCspScope(context: BrowserContext, scoped: boolean) {
+async function verifyLoopbackScript(context: BrowserContext) {
+  let scriptRequests = 0
+  const server = createServer((request, response) => {
+    if (request.url === '/webpack-artifacts/assets/probe.min.js') {
+      scriptRequests++
+      response.setHeader('Content-Type', 'application/javascript')
+      response.end('window.originalScriptExecuted = true;')
+    } else {
+      response.setHeader('Content-Type', 'text/html')
+      response.end(
+        `<script src="/webpack-artifacts/assets/probe.min.js" onload="window.scriptResult='load'" onerror="window.scriptResult='error'"></script>`
+      )
+    }
+  })
+  let page: Awaited<ReturnType<BrowserContext['newPage']>> | undefined
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', resolve)
+    })
+    const address = server.address()
+    assert.ok(address && typeof address !== 'string')
+    page = await context.newPage()
+    page.setDefaultTimeout(10000)
+    await page.goto(`http://127.0.0.1:${address.port}`)
+    await page.waitForFunction(() => Reflect.get(window, 'scriptResult'))
+    assert.deepEqual(
+      await page.evaluate(() => ({
+        result: Reflect.get(window, 'scriptResult'),
+        executed: Reflect.get(window, 'originalScriptExecuted') === true
+      })),
+      { result: 'load', executed: true },
+      'Loopback permission must not redirect a local application script.'
+    )
+    assert.equal(scriptRequests, 1)
+  } finally {
+    try {
+      await page?.close()
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  }
+}
+
+async function verifyRuleScope(
+  context: BrowserContext,
+  scoped: { csp: boolean; scripts: boolean }
+) {
   const worker = await getWorker(context)
   // Chrome's unpacked-extension matcher checks real installed DNR rules. A routed
   // Playwright response bypasses header rewriting, so it cannot verify this boundary.
@@ -292,7 +364,7 @@ async function verifyCspScope(context: BrowserContext, scoped: boolean) {
       }
     }, url)
     assert.equal(result.permitted, true, `The fixture needs host access to test ${url}.`)
-    assert.deepEqual(result.ruleIds, !scoped || matches ? [1] : [], url)
+    assert.deepEqual(result.ruleIds, !scoped.csp || matches ? [1] : [], url)
   }
   const scriptMatches = await worker.evaluate(async () => {
     const result = await Reflect.get(globalThis, 'chrome').declarativeNetRequest.testMatchOutcome({
@@ -303,9 +375,31 @@ async function verifyCspScope(context: BrowserContext, scoped: boolean) {
     return result.matchedRules.map(({ ruleId }: { ruleId: number }) => ruleId)
   })
   assert.deepEqual(scriptMatches, [2], 'The old script redirect must still match.')
+  const scriptCases = [
+    ...extraTestOrigins.map((origin) => ({
+      url: `${origin}/webpack-artifacts/assets/entry.min.js`,
+      initiator: origin
+    })),
+    {
+      url: 'https://www.figma.com/webpack-artifacts/assets/entry.min.js',
+      initiator: 'http://127.0.0.1'
+    }
+  ]
+  for (const request of scriptCases) {
+    const ruleIds = await worker.evaluate(async (request) => {
+      const result = await Reflect.get(globalThis, 'chrome').declarativeNetRequest.testMatchOutcome(
+        {
+          ...request,
+          type: 'script'
+        }
+      )
+      return result.matchedRules.map(({ ruleId }: { ruleId: number }) => ruleId)
+    }, request)
+    assert.deepEqual(ruleIds, scoped.scripts ? [] : [2], JSON.stringify(request))
+  }
 }
 
-async function main() {
+export async function runCheck() {
   const temporary = await mkdtemp(path.join(tmpdir(), 'tempad-local-rewrite-'))
   const extension = path.join(temporary, 'extension')
   const output = path.join(root, '.output/chrome-mv3')
@@ -367,6 +461,7 @@ async function main() {
     await writeFile(manifestPath, JSON.stringify(manifest))
     context = await launch('clean-profile')
     await verifyRules(context)
+    await verifyLoopbackScript(context)
     await verifyScripts(context)
     await context.close()
     context = undefined
@@ -382,16 +477,14 @@ async function main() {
       path.join(root, 'tests/fixtures/rewrite-0.23.1-background.js'),
       'utf8'
     )
-    await writeFile(
-      manifestPath,
-      JSON.stringify({
-        ...manifest,
-        version: '0.23.1',
-        permissions: ['declarativeNetRequest', ...manifest.permissions],
-        content_scripts: [],
-        background: { service_worker: 'old-background.js' }
-      })
-    )
+    const oldManifest = JSON.stringify({
+      ...manifest,
+      version: '0.23.1',
+      permissions: ['declarativeNetRequest', ...manifest.permissions],
+      content_scripts: [],
+      background: { service_worker: 'old-background.js' }
+    })
+    await writeFile(manifestPath, oldManifest)
     // A reviewable remote migration changes only the CSP condition. Old clients still
     // need the remote figma.js URL and the same rule-2 matcher; never copy extensionPath here.
     const cspRule = bundledRules.find(({ id }) => id === 1)
@@ -411,8 +504,15 @@ async function main() {
     )
     context = await launch('upgrade-profile')
     await verifyLegacyRules(context, legacyRules)
-    await verifyCspScope(context, false)
+    await verifyRuleScope(context, { csp: false, scripts: false })
     const oldWorker = await getWorker(context)
+    assert.deepEqual(
+      await oldWorker.evaluate(
+        async () => await Reflect.get(globalThis, 'chrome').storage.local.get()
+      ),
+      {},
+      'The 0.23.1 rewrite code persists DNR rules and an alarm, not a local-storage rules key.'
+    )
     // The download changes, not the installed extension. Exercise the same refresh
     // function used by its ten-minute alarm without delaying the test ten minutes.
     await oldWorker.evaluate(async (rules) => {
@@ -420,7 +520,7 @@ async function main() {
       await Reflect.get(globalThis, 'syncRules')()
     }, narrowedRules)
     await verifyLegacyRules(context, narrowedRules)
-    await verifyCspScope(context, true)
+    await verifyRuleScope(context, { csp: true, scripts: false })
     await oldWorker.evaluate(async () => {
       Reflect.set(globalThis, 'fetch', async () => {
         throw new Error('Offline fixture')
@@ -435,7 +535,10 @@ async function main() {
     const extensionId = new URL(oldWorker.url()).host
     await context.close()
     context = undefined
-    await rm(path.join(extension, 'old-background.js'))
+    // Restoring a previous unpacked build also restores its profile and granted permissions.
+    await cp(path.join(temporary, 'upgrade-profile'), path.join(temporary, 'rollback-profile'), {
+      recursive: true
+    })
     await writeFile(manifestPath, JSON.stringify(manifest))
     context = await launch('upgrade-profile')
     await verifyRules(context)
@@ -444,21 +547,33 @@ async function main() {
     assert.equal(new URL(upgradedWorker.url()).host, extensionId)
     assert.deepEqual(
       await upgradedWorker.evaluate(
-        async () =>
-          await Reflect.get(globalThis, 'chrome').storage.local.get(['rewrite-rules', 'unrelated'])
+        async () => await Reflect.get(globalThis, 'chrome').storage.local.get('unrelated')
       ),
       { unrelated: 'preserve' }
     )
+    await context.close()
+    await writeFile(manifestPath, oldManifest)
+    context = await launch('rollback-profile')
+    await verifyLegacyRules(context, legacyRules)
+    await context.close()
+    await writeFile(manifestPath, JSON.stringify(manifest))
+    context = await launch('rollback-profile')
+    await verifyRules(context)
     console.log(
-      'Local rewrite: packaged rules, offline startup, reconstructed 0.23.1 migration, CSP scope, static scripts, Rspack chunks and fallback passed.'
+      'Local rewrite: packaged rules, offline startup, reconstructed 0.23.1 upgrade and rollback, CSP scope, static scripts, Rspack chunks and fallback passed.'
     )
   } finally {
-    await context?.close()
-    await rm(temporary, { recursive: true, force: true })
+    try {
+      await context?.close()
+    } finally {
+      await rm(temporary, { recursive: true, force: true })
+    }
   }
 }
 
-main().catch((error) => {
-  console.error(error)
-  process.exitCode = 1
-})
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  runCheck().catch((error) => {
+    console.error(error)
+    process.exitCode = 1
+  })
+}

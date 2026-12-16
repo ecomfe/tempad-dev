@@ -1,27 +1,22 @@
+import type { AssetDescriptor } from '@tempad-dev/shared'
+
+import type { ResponsePayload } from '@/types/codegen'
+import type { Figma3dProperties } from '@/utils/figma-3d'
 import type { FigmaLookupReaders } from '@/utils/figma-style/types'
 
 import type { TokenReadContext } from '../../token/context'
-import type { VectorColorModel } from '../assets/vector-semantics'
+import type { PaintChannel } from '../assets/paint'
 
 export type PaintArrayState =
   | { kind: 'missing' }
   | { kind: 'unsupported'; value: unknown }
   | { kind: 'array'; paints: readonly Paint[] }
 
-type CachedAutoLayoutLike = {
-  layoutMode?: 'HORIZONTAL' | 'VERTICAL' | 'GRID' | 'NONE'
-  itemSpacing?: number
-  primaryAxisAlignItems?: string
-  counterAxisAlignItems?: string
-  paddingTop?: number
-  paddingRight?: number
-  paddingBottom?: number
-  paddingLeft?: number
-}
-
 export type NodeSemanticSnapshot = {
-  id: string
-  type: SceneNode['type']
+  isMask: boolean
+  boundVariables: SceneNode['boundVariables']
+  fills: readonly Paint[] | null
+  strokes: readonly Paint[] | null
   paint: {
     fillsState: PaintArrayState
     strokesState: PaintArrayState
@@ -35,7 +30,6 @@ export type NodeSemanticSnapshot = {
   }
   layout: {
     layoutMode: 'HORIZONTAL' | 'VERTICAL' | 'GRID' | 'NONE' | null
-    inferredAutoLayout: CachedAutoLayoutLike | null
     itemSpacing: number | null
     primaryAxisAlignItems: string | null
     counterAxisAlignItems: string | null
@@ -48,11 +42,9 @@ export type NodeSemanticSnapshot = {
     layoutAlign: string | null
     layoutPositioning: 'AUTO' | 'ABSOLUTE' | null
     clipsContent: boolean
-    clippedOverflow: boolean
-    childOverflow: { x: boolean; y: boolean }
-    isMask: boolean
   }
   geometry: {
+    threeD: Figma3dProperties
     relativeTransform: Transform | null
     constraints: Constraints | null
   }
@@ -92,14 +84,18 @@ export type GetCodeCacheContext = {
   tokens?: TokenReadContext
   pluginName?: string
   rawCss: Map<string, Promise<Record<string, string>>>
-  imageBytes: Map<string, Promise<Uint8Array>>
+  pluginResponses: Map<string, ResponsePayload>
+  imageAssets: Map<string, { connection: AbortSignal; asset: AssetDescriptor }>
+  imageSizes: Map<string, Promise<{ width: number; height: number } | null>>
   signal?: AbortSignal
   checkpoint?: () => void
   readers: FigmaLookupReaders
   variables: Map<string, Variable | null>
   styles: Map<string, BaseStyle | null>
   paintStyles: Map<string, PaintStyleSummary | null>
+  childOverflow: WeakMap<SceneNode, { x: boolean; y: boolean }>
+  inferredLayouts: Map<string, InferredAutoLayoutResult | null>
   nodeSemantics: Map<string, NodeSemanticSnapshot>
-  vectorAnalysis: Map<string, VectorColorModel>
+  vectorAnalysis: Map<string, PaintChannel | null>
   metrics?: CacheMetrics
 }

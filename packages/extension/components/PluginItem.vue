@@ -112,9 +112,7 @@ function handleRemove() {
   white-space: nowrap;
 }
 
-.tp-plugin-item-label:not(:hover)
-  + .tp-row
-  > .tp-plugin-item-update:not(:hover, .tp-plugin-item-updating) {
+.tp-plugin-item:not(:hover, :focus-within) .tp-plugin-item-update:not(.tp-plugin-item-updating) {
   display: none;
 }
 
@@ -149,6 +147,11 @@ function handleRemove() {
   border: 1px solid var(--checkbox-first-inner-border-color, transparent);
   border-radius: var(--radius-medium);
   box-sizing: border-box;
+}
+
+.tp-plugin-item-checkbox-input:focus-visible + .tp-plugin-item-checkbox {
+  outline: 2px solid var(--color-border-selected);
+  outline-offset: 2px;
 }
 
 .tp-plugin-item-checkbox-inner::before {

@@ -1,17 +1,16 @@
 import { isVisibleMediaPaint } from '@/mcp/media'
-import { isRenderablePaint } from '@/utils/figma-paint'
+import { readFigma3d } from '@/utils/figma-3d'
+import { isRenderablePaint, withPaintBindings } from '@/utils/figma-paint'
 
 import type { GetCodeCacheContext, NodeSemanticSnapshot, PaintArrayState } from './types'
-
-import { getInferredAutoLayout, hasClippedOverflow } from '../layout-parent'
-import { computeChildOverflow } from '../styles/overflow'
 
 export function getNodeSemanticsCached(
   node: SceneNode,
   ctx: GetCodeCacheContext
 ): NodeSemanticSnapshot {
   ctx.checkpoint?.()
-  const cached = ctx.nodeSemantics.get(node.id)
+  const id = node.id
+  const cached = ctx.nodeSemantics.get(id)
   if (cached) {
     if (ctx.metrics) ctx.metrics.nodeSemanticHits += 1
     return cached
@@ -19,58 +18,122 @@ export function getNodeSemanticsCached(
 
   if (ctx.metrics) ctx.metrics.nodeSemanticMisses += 1
 
-  const fillsState = readPaintArrayState(node, 'fills')
-  const strokesState = readPaintArrayState(node, 'strokes')
-  const childOverflow =
-    'clipsContent' in node && node.clipsContent
-      ? computeChildOverflow(node, ctx.checkpoint)
-      : { x: false, y: false }
-  const clippedOverflow = hasClippedOverflow(node, childOverflow)
-  const snapshot: NodeSemanticSnapshot = {
-    id: node.id,
-    type: node.type,
-    paint: {
-      fillsState,
-      strokesState,
-      fillStyleId: readStyleId(node, 'fillStyleId'),
-      strokeStyleId: readStyleId(node, 'strokeStyleId'),
-      hasVisibleFill: hasVisiblePaints(fillsState),
-      hasVisibleStroke: hasVisiblePaints(strokesState),
-      hasRenderableStroke: hasRenderableStrokes(node),
-      hasMediaFill: hasMediaFill(fillsState),
-      hasVisibleEffect: hasVisibleEffects(node)
-    },
-    layout: {
-      layoutMode: readLayoutMode(node),
-      inferredAutoLayout: getInferredAutoLayout(node, clippedOverflow, ctx.checkpoint),
-      childOverflow,
-      clippedOverflow,
-      itemSpacing: readNumericLayoutValue(node, 'itemSpacing'),
-      primaryAxisAlignItems: readStringLayoutValue(node, 'primaryAxisAlignItems'),
-      counterAxisAlignItems: readStringLayoutValue(node, 'counterAxisAlignItems'),
-      paddingTop: readNumericLayoutValue(node, 'paddingTop'),
-      paddingRight: readNumericLayoutValue(node, 'paddingRight'),
-      paddingBottom: readNumericLayoutValue(node, 'paddingBottom'),
-      paddingLeft: readNumericLayoutValue(node, 'paddingLeft'),
-      layoutSizingHorizontal: readLayoutSizing(node, 'layoutSizingHorizontal'),
-      layoutSizingVertical: readLayoutSizing(node, 'layoutSizingVertical'),
-      layoutAlign: readLayoutAlign(node),
-      layoutPositioning: readLayoutPositioning(node),
-      clipsContent: 'clipsContent' in node && node.clipsContent === true,
-      isMask: 'isMask' in node && node.isMask === true
-    },
-    geometry: {
-      relativeTransform: readRelativeTransform(node),
-      constraints: readConstraints(node)
-    }
-  }
-
-  ctx.nodeSemantics.set(node.id, snapshot)
+  const snapshot = new CachedNodeSemantics(node)
+  ctx.nodeSemantics.set(id, snapshot)
   return snapshot
 }
 
-export function getPaintsFromState(state: PaintArrayState): readonly Paint[] | null {
-  return state.kind === 'array' ? state.paints : null
+// Share accessors across the tree without eagerly reading native properties.
+class CachedNodeSemantics implements NodeSemanticSnapshot {
+  readonly #node: SceneNode
+  #paint?: NodeSemanticSnapshot['paint']
+  #layout?: NodeSemanticSnapshot['layout']
+  #geometry?: CachedGeometry
+  #isMask?: boolean
+  #bindings?: SceneNode['boundVariables'] | null
+  #fills?: readonly Paint[] | null
+  #strokes?: readonly Paint[] | null
+
+  constructor(node: SceneNode) {
+    this.#node = node
+  }
+
+  get paint() {
+    return (this.#paint ??= readPaintSemantics(this.#node))
+  }
+
+  get layout() {
+    return (this.#layout ??= readLayoutSemantics(this.#node))
+  }
+
+  get geometry() {
+    return (this.#geometry ??= new CachedGeometry(this.#node))
+  }
+
+  get isMask() {
+    return (this.#isMask ??= 'isMask' in this.#node && this.#node.isMask === true)
+  }
+
+  get boundVariables() {
+    if (this.#bindings === undefined) this.#bindings = this.#node.boundVariables ?? null
+    return this.#bindings ?? undefined
+  }
+
+  get fills() {
+    if (this.#fills === undefined)
+      this.#fills = boundPaints(this.paint.fillsState, this.boundVariables?.fills)
+    return this.#fills
+  }
+
+  get strokes() {
+    if (this.#strokes === undefined)
+      this.#strokes = boundPaints(this.paint.strokesState, this.boundVariables?.strokes)
+    return this.#strokes
+  }
+}
+
+function readPaintSemantics(node: SceneNode): NodeSemanticSnapshot['paint'] {
+  const fillsState = readPaintArrayState(node, 'fills')
+  const strokesState = readPaintArrayState(node, 'strokes')
+  return {
+    fillsState,
+    strokesState,
+    fillStyleId: readStyleId(node, 'fillStyleId'),
+    strokeStyleId: readStyleId(node, 'strokeStyleId'),
+    hasVisibleFill: hasVisiblePaints(fillsState),
+    hasVisibleStroke: hasVisiblePaints(strokesState),
+    hasRenderableStroke: hasRenderableStrokes(node),
+    hasMediaFill: hasMediaFill(fillsState),
+    hasVisibleEffect: hasVisibleEffects(node)
+  }
+}
+
+function readLayoutSemantics(node: SceneNode): NodeSemanticSnapshot['layout'] {
+  return {
+    layoutMode: readLayoutMode(node),
+    clipsContent: 'clipsContent' in node && node.clipsContent === true,
+    itemSpacing: readNumericLayoutValue(node, 'itemSpacing'),
+    primaryAxisAlignItems: readStringLayoutValue(node, 'primaryAxisAlignItems'),
+    counterAxisAlignItems: readStringLayoutValue(node, 'counterAxisAlignItems'),
+    paddingTop: readNumericLayoutValue(node, 'paddingTop'),
+    paddingRight: readNumericLayoutValue(node, 'paddingRight'),
+    paddingBottom: readNumericLayoutValue(node, 'paddingBottom'),
+    paddingLeft: readNumericLayoutValue(node, 'paddingLeft'),
+    layoutSizingHorizontal: readLayoutSizing(node, 'layoutSizingHorizontal'),
+    layoutSizingVertical: readLayoutSizing(node, 'layoutSizingVertical'),
+    layoutAlign: readLayoutAlign(node),
+    layoutPositioning: readLayoutPositioning(node)
+  }
+}
+
+class CachedGeometry {
+  readonly #node: SceneNode
+  readonly threeD: NodeSemanticSnapshot['geometry']['threeD']
+  #relativeTransform?: Transform | null
+  #constraints?: Constraints | null
+
+  constructor(node: SceneNode) {
+    this.#node = node
+    this.threeD = readFigma3d(node)
+  }
+
+  get relativeTransform() {
+    if (this.#relativeTransform === undefined)
+      this.#relativeTransform = readRelativeTransform(this.#node)
+    return this.#relativeTransform
+  }
+
+  get constraints() {
+    if (this.#constraints === undefined) this.#constraints = readConstraints(this.#node)
+    return this.#constraints
+  }
+}
+
+function boundPaints(
+  state: PaintArrayState,
+  bindings?: readonly VariableAlias[]
+): readonly Paint[] | null {
+  return state.kind === 'array' ? withPaintBindings(state.paints, bindings) : null
 }
 
 function readPaintArrayState(node: SceneNode, key: 'fills' | 'strokes'): PaintArrayState {
@@ -122,21 +185,22 @@ function readStringLayoutValue(
 
 function readLayoutAlign(node: SceneNode): string | null {
   if (!('layoutAlign' in node)) return null
-  return typeof node.layoutAlign === 'string' ? node.layoutAlign : null
+  const value = node.layoutAlign
+  return typeof value === 'string' ? value : null
 }
 
 function readLayoutPositioning(
   node: SceneNode
 ): NodeSemanticSnapshot['layout']['layoutPositioning'] {
   if (!('layoutPositioning' in node)) return null
-  return node.layoutPositioning === 'AUTO' || node.layoutPositioning === 'ABSOLUTE'
-    ? node.layoutPositioning
-    : null
+  const value = node.layoutPositioning
+  return value === 'AUTO' || value === 'ABSOLUTE' ? value : null
 }
 
 function readRelativeTransform(node: SceneNode): Transform | null {
   if (!('relativeTransform' in node)) return null
-  return Array.isArray(node.relativeTransform) ? node.relativeTransform : null
+  const value = node.relativeTransform
+  return Array.isArray(value) ? value : null
 }
 
 function readConstraints(node: SceneNode): Constraints | null {

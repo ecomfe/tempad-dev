@@ -9,8 +9,7 @@ const mocks = vi.hoisted(() => ({
   runGetCode: vi.fn(),
   runGetDesignSystem: vi.fn(),
   runGetScreenshot: vi.fn(),
-  runGetStructure: vi.fn(),
-  runGetTokenDefs: vi.fn()
+  runGetStructure: vi.fn()
 }))
 
 vi.mock('@/ui/state', () => ({
@@ -37,10 +36,6 @@ vi.mock('@/mcp/tools/structure', () => ({
   handleGetStructure: mocks.runGetStructure
 }))
 
-vi.mock('@/mcp/tools/token', () => ({
-  handleGetTokenDefs: mocks.runGetTokenDefs
-}))
-
 function createSceneNode(id: string, visible = true): SceneNode {
   return {
     id,
@@ -63,9 +58,11 @@ async function importRuntime() {
 }
 
 afterEach(() => {
+  vi.useRealTimers()
   mocks.selection.value = []
   vi.clearAllMocks()
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
 })
 
 describe('mcp/runtime', () => {
@@ -74,14 +71,7 @@ describe('mcp/runtime', () => {
     const runtime = await importRuntime()
 
     expect(new Set(Object.keys(runtime.MCP_TOOL_HANDLERS))).toEqual(
-      new Set([
-        'apply_canvas',
-        'get_code',
-        'get_design_system',
-        'get_token_defs',
-        'get_screenshot',
-        'get_structure'
-      ])
+      new Set(['apply_canvas', 'get_code', 'get_design_system', 'get_screenshot', 'get_structure'])
     )
     expect(typeof (globalThis as { window?: unknown }).window).toBe('undefined')
   }, 15000)
@@ -106,6 +96,21 @@ describe('mcp/runtime', () => {
 
     expect(tools).toEqual(runtime.WINDOW_TEMPAD_TOOL_HANDLERS)
   })
+
+  it.each([undefined, { existing: true }])(
+    'does not expose or alter window debug tools in production',
+    async (existing) => {
+      vi.stubEnv('DEV', false)
+      const page = existing ? { tempadTools: existing } : {}
+      vi.stubGlobal('window', page)
+      setFigmaGetNodeById(null)
+
+      await importRuntime()
+
+      expect(page).toEqual(existing ? { tempadTools: existing } : {})
+      expect((page as { tempadTools?: unknown }).tempadTools).toBe(existing)
+    }
+  )
 
   it('routes get_code to tool implementation with resolved node and options', async () => {
     const node = createSceneNode('node-1')
@@ -137,6 +142,22 @@ describe('mcp/runtime', () => {
 
     expect(mocks.runGetCode).toHaveBeenCalledWith([node], 'jsx', undefined, undefined, undefined)
     expect(result).toEqual({ blocks: [] })
+  })
+
+  it('distinguishes rejected canvas arguments from a handler failure', async () => {
+    const runtime = await importRuntime()
+    await expect(runtime.runMcpTool('apply_canvas', { mode: 'invalid' })).rejects.toMatchObject({
+      code: 'CANVAS_APPLY_ABORTED'
+    })
+    expect(mocks.runApplyCanvas).not.toHaveBeenCalled()
+
+    const error = Object.assign(new Error('A native operation failed'), {
+      code: 'INVALID_CANVAS_SPEC'
+    })
+    mocks.runApplyCanvas.mockRejectedValueOnce(error)
+    await expect(
+      runtime.runMcpTool('apply_canvas', { mode: 'create', markup: '<div/>' })
+    ).rejects.toBe(error)
   })
 
   it.each(['missing', 'toString'])(
@@ -218,6 +239,23 @@ describe('mcp/runtime', () => {
     })
   })
 
+  it('returns the original implicit target even if the selection changes during the read', async () => {
+    const roots = [createSceneNode('original')]
+    setFigmaGetNodeById(null, roots)
+    mocks.runGetCode.mockResolvedValue({ code: '<div />', lang: 'jsx' })
+    mocks.runGetScreenshot.mockResolvedValue({ format: 'png' })
+    const runtime = await importRuntime()
+    const code = runtime.runMcpTool('get_code', {})
+    const image = runtime.runMcpTool('get_screenshot', {})
+    roots[0] = createSceneNode('replacement')
+    await expect(code).resolves.toEqual({ nodeId: 'original', code: '<div />', lang: 'jsx' })
+    await expect(image).resolves.toEqual({ nodeId: 'original', format: 'png' })
+    const format = mocks.runGetCode.mock.calls[0]![4].formatResult
+    expect(format({ code: 'test', lang: 'jsx' }).structuredContent).toMatchObject({
+      nodeId: 'original'
+    })
+  })
+
   it('uses current visible selection when nodeId is omitted', async () => {
     const selected = createSceneNode('selected')
     setFigmaGetNodeById(null, [selected])
@@ -227,20 +265,12 @@ describe('mcp/runtime', () => {
     await runtime.MCP_TOOL_HANDLERS.get_code({ preferredLang: 'jsx' })
     await runtime.MCP_TOOL_HANDLERS.get_code()
 
-    expect(mocks.runGetCode).toHaveBeenCalledWith(
-      [selected],
-      'jsx',
-      undefined,
-      undefined,
-      undefined
-    )
-    expect(mocks.runGetCode).toHaveBeenLastCalledWith(
-      [selected],
-      undefined,
-      undefined,
-      undefined,
-      undefined
-    )
+    expect(mocks.runGetCode).toHaveBeenCalledWith([selected], 'jsx', undefined, undefined, {
+      formatResult: expect.any(Function)
+    })
+    expect(mocks.runGetCode).toHaveBeenLastCalledWith([selected], undefined, undefined, undefined, {
+      formatResult: expect.any(Function)
+    })
   })
 
   it('reads the live current-page selection instead of stale UI selection state', async () => {
@@ -253,13 +283,9 @@ describe('mcp/runtime', () => {
     const runtime = await importRuntime()
     await runtime.MCP_TOOL_HANDLERS.get_code()
 
-    expect(mocks.runGetCode).toHaveBeenCalledWith(
-      [current],
-      undefined,
-      undefined,
-      undefined,
-      undefined
-    )
+    expect(mocks.runGetCode).toHaveBeenCalledWith([current], undefined, undefined, undefined, {
+      formatResult: expect.any(Function)
+    })
 
     setFigmaGetNodeById(null)
     await expect(runtime.MCP_TOOL_HANDLERS.get_structure()).rejects.toMatchObject({
@@ -267,20 +293,11 @@ describe('mcp/runtime', () => {
     })
   })
 
-  it('validates get_token_defs input and forwards includeAllModes', async () => {
-    setFigmaGetNodeById(null)
-    mocks.runGetTokenDefs.mockResolvedValue({ defs: [] })
+  it('rejects the retired standalone token tool', async () => {
     const runtime = await importRuntime()
-
-    await expect(runtime.MCP_TOOL_HANDLERS.get_token_defs()).rejects.toThrow(
-      'names is required and must include at least one canonical token name.'
-    )
-
-    await runtime.MCP_TOOL_HANDLERS.get_token_defs({
-      names: ['color-primary'],
-      includeAllModes: true
-    })
-    expect(mocks.runGetTokenDefs).toHaveBeenCalledWith(['color-primary'], true)
+    await expect(
+      runtime.runMcpTool('get_token_defs', { names: ['--color-primary'] })
+    ).rejects.toThrow('No handler registered for tool "get_token_defs".')
   })
 
   it('routes screenshot and structure calls with node resolution and depth options', async () => {
@@ -411,6 +428,34 @@ describe('mcp/runtime', () => {
       results: [{ nodeId: 'first', result: screenshot }]
     })
     expect(mocks.runGetScreenshot).toHaveBeenNthCalledWith(2, roots[1])
+  })
+
+  it('releases a cold page load before the Hub deadline and ignores its late completion', async () => {
+    const runtime = await importRuntime()
+    vi.useFakeTimers()
+    const pending = Promise.withResolvers<void>()
+    const page = {
+      id: '0:2',
+      children: [],
+      selection: [],
+      getSharedPluginData: vi.fn(() => ''),
+      loadAsync: vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(undefined)
+    }
+    vi.stubGlobal('figma', { root: { children: [page] }, currentPage: { id: '0:1' } })
+    const read = () => runtime.MCP_TOOL_HANDLERS.get_structure({ pageId: page.id })
+    const failed = vi.fn()
+    const original = read().catch(failed)
+    await vi.advanceTimersByTimeAsync(42_000)
+    expect(failed).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining('timed out') })
+    )
+    await original
+    await read()
+    pending.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(page.loadAsync).toHaveBeenCalledTimes(2)
+    expect(mocks.runGetStructure).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('reads an exact page by managed key without changing the active page', async () => {

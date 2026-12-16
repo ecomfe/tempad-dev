@@ -1,14 +1,9 @@
-import { isRenderablePaint } from '@/utils/figma-paint'
+import { getNodePaints, isRenderablePaint } from '@/utils/figma-paint'
 
 import type { GetCodeCacheContext } from '../cache'
 import type { NodeSnapshot, VisibleTree } from '../model'
 
-import {
-  getNodeSemanticsCached,
-  getPaintsFromState,
-  hasRenderableStrokes,
-  hasVisibleEffects
-} from '../cache'
+import { getNodeSemanticsCached, hasRenderableStrokes, hasVisibleEffects } from '../cache'
 import { type PaintChannel, resolveSolidPaintChannel, resolveStylePaintChannel } from './paint'
 
 const PAINT_KINDS = ['fills', 'strokes'] as const
@@ -20,15 +15,27 @@ export function analyzeVectorColorModel(
   rootId: string,
   ctx?: GetCodeCacheContext
 ): VectorColorModel {
-  const cached = ctx?.vectorAnalysis.get(rootId)
-  if (cached) {
-    if (ctx?.metrics) ctx.metrics.vectorAnalysisHits += 1
-    return cached
+  let channel = ctx?.vectorAnalysis.get(rootId)
+  if (channel === undefined) {
+    if (ctx?.metrics) ctx.metrics.vectorAnalysisMisses += 1
+    channel = findSingleChannel(tree, rootId, ctx)
+    ctx?.vectorAnalysis.set(rootId, channel)
+  } else if (ctx?.metrics) {
+    ctx.metrics.vectorAnalysisHits += 1
   }
-  if (ctx?.metrics) ctx.metrics.vectorAnalysisMisses += 1
+  if (!channel) return { kind: 'fixed' }
 
-  const channels = new Set<string>()
-  const colors = new Set<string>()
+  // Overlapping exports share the vector analysis but assign CSS names per output.
+  const name = channel.variableId && ctx?.readers.variableNames?.get(channel.variableId)
+  return { kind: 'single-channel', color: name ? `var(${name})` : channel.color }
+}
+
+function findSingleChannel(
+  tree: VisibleTree,
+  rootId: string,
+  ctx?: GetCodeCacheContext
+): PaintChannel | null {
+  let channel: PaintChannel | null = null
   const stack = [rootId]
   const rootModes = tree.nodes.get(rootId)?.node.resolvedVariableModes ?? {}
 
@@ -38,41 +45,32 @@ export function analyzeVectorColorModel(
     const snapshot = tree.nodes.get(id)
     if (!snapshot) continue
 
-    if (breaksThemeable(snapshot, ctx)) {
-      return cacheColorModel(ctx, rootId, { kind: 'fixed' })
-    }
+    if (breaksThemeable(snapshot, ctx)) return null
 
     for (const kind of PAINT_KINDS) {
       const nextChannels = collectPaintChannels(snapshot.node, kind, ctx)
-      if (!nextChannels) {
-        return cacheColorModel(ctx, rootId, { kind: 'fixed' })
-      }
+      if (!nextChannels) return null
       if (!nextChannels.length) continue
       // Promoting a descendant's token to the SVG root is only sound in the same
       // mode context. Alias targets can depend on any collection, so compare all modes.
       if (
-        nextChannels.some((channel) => channel.key.startsWith('var:')) &&
+        nextChannels.some((paint) => paint.variableId) &&
         !sameVariableModes(rootModes, snapshot.node.resolvedVariableModes ?? {})
       ) {
-        return cacheColorModel(ctx, rootId, { kind: 'fixed' })
+        return null
       }
-      nextChannels.forEach((channel) => {
-        channels.add(channel.key)
-        colors.add(channel.color)
-      })
+      for (const next of nextChannels) {
+        if (channel && (channel.variableId !== next.variableId || channel.color !== next.color)) {
+          return null
+        }
+        channel = next
+      }
     }
 
     stack.push(...snapshot.children)
   }
 
-  if (channels.size !== 1 || colors.size !== 1) {
-    return cacheColorModel(ctx, rootId, { kind: 'fixed' })
-  }
-
-  return cacheColorModel(ctx, rootId, {
-    kind: 'single-channel',
-    color: Array.from(colors)[0]!
-  })
+  return channel
 }
 
 function sameVariableModes(a: Record<string, string>, b: Record<string, string>): boolean {
@@ -87,8 +85,7 @@ function breaksThemeable(snapshot: NodeSnapshot, ctx?: GetCodeCacheContext): boo
   return (
     snapshot.type === 'TEXT' ||
     snapshot.assetKind === 'image' ||
-    semantics?.layout.isMask === true ||
-    (!semantics && isMaskNode(snapshot.node)) ||
+    (semantics?.isMask ?? isMaskNode(snapshot.node)) ||
     (semantics?.paint.hasVisibleEffect ?? hasVisibleEffects(snapshot.node))
   )
 }
@@ -107,7 +104,7 @@ function collectPaintChannels(
         : semantics.paint.strokesState
 
   if (paintsState?.kind === 'unsupported') return null
-  const paints = paintsState == null ? readLivePaints(node, kind) : getPaintsFromState(paintsState)
+  const paints = semantics ? semantics[kind] : getNodePaints(node, kind)
   if (paints == null) return []
   if (kind === 'strokes' && !(semantics?.paint.hasRenderableStroke ?? hasRenderableStrokes(node))) {
     return []
@@ -128,24 +125,6 @@ function collectPaintChannels(
   return channels
 }
 
-function readLivePaints(
-  node: SceneNode,
-  kind: (typeof PAINT_KINDS)[number]
-): Paint[] | ReadonlyArray<Paint> | null {
-  if (!(kind in node)) return null
-  const paints = (node as { fills?: unknown; strokes?: unknown })[kind]
-  return Array.isArray(paints) ? paints : null
-}
-
 function isMaskNode(node: SceneNode): boolean {
   return 'isMask' in node && node.isMask === true
-}
-
-function cacheColorModel(
-  ctx: GetCodeCacheContext | undefined,
-  rootId: string,
-  value: VectorColorModel
-): VectorColorModel {
-  ctx?.vectorAnalysis.set(rootId, value)
-  return value
 }

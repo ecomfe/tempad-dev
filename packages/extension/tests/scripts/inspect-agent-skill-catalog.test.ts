@@ -51,6 +51,19 @@ describe('agent skill catalog inspection', () => {
     expect(first.runtimeFingerprint).not.toBe(second.runtimeFingerprint)
   })
 
+  it('keeps entries when the host omits skill descriptions', () => {
+    const compact = catalog.replace('Create Figma designs. ', '')
+    const skills = extractSkillCatalog(rollout(compact))
+
+    expect(skills).toMatchObject([
+      { name: 'imagegen', description: 'Generate images.' },
+      { name: 'tempad-dev-dev:design-in-figma', description: '' }
+    ])
+    expect(() => extractSkillCatalog(rollout(compact) + rollout(catalog))).toThrow(
+      'Skill catalog changed within the rollout.'
+    )
+  })
+
   it('resolves aliased file locators through the catalog skill roots', () => {
     const aliased = `<skills_instructions>
 ## Skills
@@ -75,5 +88,25 @@ describe('agent skill catalog inspection', () => {
     expect(() => extractSkillCatalog(rollout('no skills here'))).toThrow(
       'No complete <skills_instructions> catalog found'
     )
+  })
+
+  it.each(['user', 'assistant', 'tool'])('ignores a catalog quoted by %s', (role) => {
+    const source = rollout(catalog).replace('"role":"developer"', `"role":"${role}"`)
+    expect(() => extractSkillCatalog(source)).toThrow('No complete <skills_instructions> catalog')
+    expect(
+      extractSkillCatalog(source + rollout(catalog.replace('+codex.a', '+codex.b')))[1]?.locator
+    ).toContain('+codex.b')
+  })
+
+  it('accepts repeated host catalogs but rejects a changed catalog within one rollout', () => {
+    expect(extractSkillCatalog(rollout(catalog) + rollout(catalog))).toEqual(
+      extractSkillCatalog(rollout(catalog))
+    )
+    expect(() =>
+      extractSkillCatalog(rollout(catalog) + rollout(catalog.replace('+codex.a', '+codex.b')))
+    ).toThrow('Skill catalog changed within the rollout.')
+    expect(() =>
+      extractSkillCatalog(rollout('<skills_instructions></skills_instructions>') + rollout(catalog))
+    ).toThrow('Skill catalog changed within the rollout.')
   })
 })

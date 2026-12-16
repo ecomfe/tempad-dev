@@ -1,3 +1,5 @@
+import { isVectorLikeNode } from '@/mcp/semantic-tree'
+import { hasFigma3d, readFigma3d } from '@/utils/figma-3d'
 import { isRenderablePaint } from '@/utils/figma-paint'
 
 import type { GetCodeCacheContext } from '../cache'
@@ -11,21 +13,7 @@ export type AssetPlan = {
   skippedIds: Set<string>
 }
 
-type VectorInfo = {
-  allNonMaskVectorLike: boolean
-  nonMaskLeafCount: number
-  hasMask: boolean
-}
-
-const VECTOR_LIKE_LEAF_TYPES = new Set<SceneNode['type']>([
-  'VECTOR',
-  'BOOLEAN_OPERATION',
-  'STAR',
-  'LINE',
-  'ELLIPSE',
-  'POLYGON',
-  'RECTANGLE'
-])
+type VectorContent = 'artwork' | 'masks'
 
 export function planAssets(
   tree: VisibleTree,
@@ -42,29 +30,16 @@ export function planAssets(
     const node = tree.nodes.get(id)
     if (!node) continue
 
-    const children = node.children
-      .map((childId) => tree.nodes.get(childId))
-      .filter((child): child is NodeSnapshot => !!child && !ignoredIds?.has(child.id))
-
-    const info = vectorInfo.get(id)
     const isVectorGroup =
-      !!info &&
+      vectorInfo.get(id) === 'artwork' &&
       isEligibleContainer(node) &&
-      info.allNonMaskVectorLike &&
-      info.nonMaskLeafCount >= 1 &&
-      !hasOwnBoxSemantics(node, ctx) &&
-      !hasDesignComponentHint(node) &&
-      (hasSingleArtworkChild(children) || info.hasMask || info.nonMaskLeafCount > 1)
+      !hasOwnBoxSemantics(node, ctx)
 
-    if (isVectorGroup) {
+    if (isVectorGroup || node.assetKind === 'vector') {
       vectorRoots.add(id)
-      children.forEach((child) => addSubtreeIds(child.id, tree, skipped))
-      continue
-    }
-
-    if (node.assetKind === 'vector') {
-      vectorRoots.add(id)
-      children.forEach((child) => addSubtreeIds(child.id, tree, skipped))
+      for (const childId of node.children) {
+        if (!ignoredIds?.has(childId)) addSubtreeIds(childId, tree, skipped)
+      }
     }
   }
 
@@ -75,51 +50,37 @@ function computeVectorInfo(
   tree: VisibleTree,
   ignoredIds?: Set<string>,
   ctx?: GetCodeCacheContext
-): Map<string, VectorInfo> {
-  const info = new Map<string, VectorInfo>()
+): Map<string, VectorContent> {
+  // An absent entry is a structural boundary. Masks can be part of artwork
+  // but cannot justify exporting a container on their own.
+  const info = new Map<string, VectorContent>()
 
-  for (const id of [...tree.order].reverse()) {
+  nodes: for (let i = tree.order.length - 1; i >= 0; i--) {
+    ctx?.checkpoint?.()
+    const id = tree.order[i]!
     if (ignoredIds?.has(id)) continue
     const node = tree.nodes.get(id)
     if (!node) continue
 
     if (!node.children.length) {
-      if (isMaskNode(node, ctx)) {
-        info.set(id, {
-          allNonMaskVectorLike: true,
-          nonMaskLeafCount: 0,
-          hasMask: true
-        })
-        continue
+      const mask = isMaskNode(node, ctx)
+      if ((mask || isVectorLikeLeaf(node)) && !hasNative3d(node, ctx)) {
+        info.set(id, mask ? 'masks' : 'artwork')
       }
-
-      const isVectorLike = isVectorLikeLeaf(node)
-      info.set(id, {
-        allNonMaskVectorLike: isVectorLike,
-        nonMaskLeafCount: isVectorLike ? 1 : 0,
-        hasMask: false
-      })
       continue
     }
 
-    let allNonMaskVectorLike = true
-    let nonMaskLeafCount = 0
-    let hasMask = isMaskNode(node, ctx)
+    // A component or another structural container must survive even when all of
+    // its leaves are artwork. Carry that boundary through every ancestor summary.
+    if (!isEligibleContainer(node) && node.assetKind !== 'vector') continue
+    if (hasDesignComponentHint(node)) continue
+    let content: VectorContent = 'masks'
     for (const childId of node.children) {
-      if (ignoredIds?.has(childId)) {
-        allNonMaskVectorLike = false
-        continue
-      }
-      const childInfo = info.get(childId)
-      if (!childInfo || !childInfo.allNonMaskVectorLike) {
-        allNonMaskVectorLike = false
-      }
-      if (childInfo) {
-        nonMaskLeafCount += childInfo.nonMaskLeafCount
-        if (childInfo.hasMask) hasMask = true
-      }
+      const child = info.get(childId)
+      if (!child) continue nodes
+      if (child === 'artwork') content = child
     }
-    info.set(id, { allNonMaskVectorLike, nonMaskLeafCount, hasMask })
+    if (!hasNative3d(node, ctx)) info.set(id, content)
   }
 
   return info
@@ -127,10 +88,6 @@ function computeVectorInfo(
 
 function isEligibleContainer(node: NodeSnapshot): boolean {
   return node.type === 'GROUP' || node.type === 'FRAME'
-}
-
-function hasSingleArtworkChild(children: NodeSnapshot[]): boolean {
-  return children.length === 1
 }
 
 function hasDesignComponentHint(node: NodeSnapshot): boolean {
@@ -156,8 +113,14 @@ function hasOwnBoxSemantics(snapshot: NodeSnapshot, ctx?: GetCodeCacheContext): 
   )
 }
 
+function hasNative3d(snapshot: NodeSnapshot, ctx?: GetCodeCacheContext): boolean {
+  return hasFigma3d(
+    ctx ? getNodeSemanticsCached(snapshot.node, ctx).geometry.threeD : readFigma3d(snapshot.node)
+  )
+}
+
 function isMaskNode(snapshot: NodeSnapshot, ctx?: GetCodeCacheContext): boolean {
-  if (ctx) return getNodeSemanticsCached(snapshot.node, ctx).layout.isMask
+  if (ctx) return getNodeSemanticsCached(snapshot.node, ctx).isMask
   const node = snapshot.node as { isMask?: boolean }
   return node.isMask === true
 }
@@ -165,7 +128,7 @@ function isMaskNode(snapshot: NodeSnapshot, ctx?: GetCodeCacheContext): boolean 
 function isVectorLikeLeaf(snapshot: NodeSnapshot): boolean {
   if (snapshot.assetKind === 'image') return false
   if (snapshot.assetKind === 'vector') return true
-  return VECTOR_LIKE_LEAF_TYPES.has(snapshot.type)
+  return snapshot.type === 'RECTANGLE' || isVectorLikeNode(snapshot)
 }
 
 function hasVisiblePaints(node: SceneNode, kind: 'fills' | 'strokes'): boolean {

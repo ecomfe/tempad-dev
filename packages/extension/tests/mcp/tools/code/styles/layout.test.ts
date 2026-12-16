@@ -148,7 +148,9 @@ describe('mcp/code styles layout', () => {
       { layoutMode: 'HORIZONTAL' } as unknown as SceneNode
     )
     expect(stretched).toEqual({
-      'align-self': 'stretch'
+      'align-self': 'stretch',
+      width: 'max-content',
+      height: 'max-content'
     })
 
     const fillNode = {
@@ -189,19 +191,58 @@ describe('mcp/code styles layout', () => {
       } as unknown as SceneNode,
       {} as unknown as SceneNode
     )
-    expect(noParentLayout).toEqual({})
+    expect(noParentLayout).toEqual({ width: 'max-content' })
 
     const parentless = inferResizingStyles({ height: '80px' }, {
       layoutSizingHorizontal: 'FIXED',
       layoutSizingVertical: 'HUG',
       layoutAlign: 'INHERIT'
     } as unknown as SceneNode)
-    expect(parentless).toEqual({})
+    expect(parentless).toEqual({ height: 'max-content' })
   })
 
   it('returns style unchanged when node does not expose auto-layout sizing fields', () => {
     const style = { width: '10px' }
     expect(inferResizingStyles(style, {} as SceneNode)).toEqual({ width: '10px' })
+  })
+
+  it.each([
+    ['HORIZONTAL', 'layoutSizingHorizontal', 'min-width'],
+    ['VERTICAL', 'layoutSizingVertical', 'min-height']
+  ])('lets main-axis FILL in %s flex shrink below intrinsic content', (mode, sizing, minimum) => {
+    const parent = { layoutMode: mode } as SceneNode
+    const child = { [sizing]: 'FILL' } as unknown as SceneNode
+    expect(inferResizingStyles({}, child, parent)).toEqual({ [minimum]: '0' })
+    const bound = { [minimum]: 'var(--minimum)' }
+    expect(inferResizingStyles({ ...bound }, child, parent)).toEqual(bound)
+    const absolute = { ...child, layoutPositioning: 'ABSOLUTE' } as SceneNode
+    expect(inferResizingStyles({}, absolute, parent)).toEqual({})
+  })
+
+  it('bounds only truncating hug text within the flow and respects authored limits', () => {
+    const parent = { layoutMode: 'VERTICAL' } as SceneNode
+    const text = { type: 'TEXT', layoutSizingHorizontal: 'HUG' } as SceneNode
+    const ellipsis = { 'text-overflow': 'ellipsis' }
+    const clamp = { '-webkit-line-clamp': '2' }
+    expect(inferResizingStyles({ ...ellipsis }, text, parent)).toEqual({
+      ...ellipsis,
+      width: 'max-content',
+      'max-width': '100%'
+    })
+    expect(inferResizingStyles({ ...clamp }, text, parent)['max-width']).toBe('100%')
+    expect(inferResizingStyles({ ...clamp, 'max-width': '12em' }, text, parent)['max-width']).toBe(
+      '12em'
+    )
+    expect(inferResizingStyles({}, text, parent)).toEqual({ width: 'max-content' })
+    expect(inferResizingStyles({ ...ellipsis }, text)).toEqual({
+      ...ellipsis,
+      width: 'max-content'
+    })
+    expect(
+      inferResizingStyles({ ...clamp, position: 'absolute' }, text, parent)['max-width']
+    ).toBeUndefined()
+    const fixed = { type: 'TEXT', layoutSizingHorizontal: 'FIXED' } as SceneNode
+    expect(inferResizingStyles({ ...ellipsis }, fixed, parent)).toEqual(ellipsis)
   })
 
   it('handles missing layoutAlign and parent inferred mode NONE', () => {

@@ -1,12 +1,10 @@
 import type {
   ApplyCanvasResult,
-  GetAssetsResult,
   GetCodeReadResult,
   GetDesignSystemResult,
   GetScreenshotResult,
   GetScreenshotReadResult,
   GetStructureResult,
-  GetTokenDefsResult,
   UploadAssetResult,
   NodeReadBatchResult
 } from './tools'
@@ -38,6 +36,42 @@ export function utf8Bytes(value: unknown): number {
 
 export function measureCallToolResultBytes(result: ToolResponseLike): number {
   return utf8Bytes(result)
+}
+
+// These notices are part of the released Hub contract, including on older Hubs.
+export const PENDING_CANVAS_NOTICE =
+  'An earlier canvas operation may still be executing. Reads are provisional and cannot release its execution block. Reconnect the original Figma environment or inspect --runtime-status; do not replay the write.'
+export const CANVAS_READBACK_NOTICE =
+  'Canvas writes still require readback. Read a surviving node with get_structure or get_code, or an exact page with get_structure. For a resumed task, include its taskId and current taskEpoch. Empty selections and failed node reads do not clear this requirement.'
+
+export function jsonTextToolResult(result: ToolResponseLike) {
+  const { structuredContent, content = [], ...rest } = result
+  const retained = content.filter(
+    (block) =>
+      block.type !== 'text' ||
+      block.text === PENDING_CANVAS_NOTICE ||
+      block.text === CANVAS_READBACK_NOTICE
+  )
+  let payload = structuredContent
+  if (payload === undefined) {
+    const text = content
+      .filter((block) => block.type === 'text' && !retained.includes(block))
+      .map((block) => block.text)
+      .join('\n')
+    try {
+      payload = JSON.parse(text)
+    } catch {
+      payload = { message: text }
+    }
+  }
+  return { ...rest, content: [{ type: 'text', text: JSON.stringify(payload) }, ...retained] }
+}
+
+export function measureToolResultBudgetBytes(result: ToolResponseLike): number {
+  return Math.max(
+    measureCallToolResultBytes(result),
+    measureCallToolResultBytes(jsonTextToolResult(result))
+  )
 }
 
 export function buildGetCodeToolResult(payload: GetCodeReadResult): ToolResponseLike {
@@ -149,9 +183,11 @@ export function buildGetStructureToolResult(payload: GetStructureResult): ToolRe
     roots === 0
       ? 'No structure nodes were returned.'
       : `Returned ${payload.truncated ? 'a truncated structure outline' : 'structure outline'} with ${formatCount(roots, 'root')} and ${formatCount(nodeCount, 'node')}.`
-  const guidance = payload.truncated
-    ? 'The outline is partial because the response safety cap was reached; narrow the selection or depth before treating it as complete.'
-    : 'Read structuredContent for the full outline payload.'
+  const guidance = payload.nextChildPage
+    ? 'For the next direct children pass nextChildPage to get_structure with the same session or task. The first root repeats the parent.'
+    : payload.truncated
+      ? 'The outline is partial. Read one parent at depth 1 to enumerate its direct children.'
+      : 'Read structuredContent for the full outline payload.'
 
   const page = payload.page
     ? ` Page "${payload.page.name}" (${payload.page.id}) is ${payload.page.active ? 'active' : 'not active'} with ${formatCount(payload.page.childCount, 'child', 'children')}.`
@@ -168,19 +204,6 @@ export function buildGetStructureToolResult(payload: GetStructureResult): ToolRe
       ? { isError: true }
       : {})
   }
-}
-
-export function buildGetTokenDefsToolResult(payload: GetTokenDefsResult): ToolResponseLike {
-  const count = Object.keys(payload).length
-  const summary =
-    count === 0
-      ? 'No token definitions were resolved.'
-      : `Resolved ${formatCount(count, 'token definition')}.`
-
-  return buildTextToolResult(
-    `${summary}\nRead structuredContent for token values and aliases.`,
-    payload
-  )
 }
 
 export function buildGetScreenshotToolResult(payload: GetScreenshotReadResult): ToolResponseLike {
@@ -234,21 +257,6 @@ function buildNodeReadBatchToolResult<T>(
     structuredContent: payload,
     ...(failures && failures === payload.results.length && !remaining ? { isError: true } : {})
   }
-}
-
-export function buildGetAssetsToolResult(payload: GetAssetsResult): ToolResponseLike {
-  const summary: string[] = []
-  summary.push(
-    payload.assets.length
-      ? `Resolved ${formatCount(payload.assets.length, 'asset')}.`
-      : 'No assets were resolved for the requested hashes.'
-  )
-  if (payload.missing.length) {
-    summary.push(`Missing: ${payload.missing.join(', ')}`)
-  }
-  summary.push('Use asset.localPath directly when present; otherwise download asset.url.')
-
-  return buildTextToolResult(summary.join('\n'), payload)
 }
 
 export function buildUploadAssetToolResult(payload: UploadAssetResult): ToolResponseLike {

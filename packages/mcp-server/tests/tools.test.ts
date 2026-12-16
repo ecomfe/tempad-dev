@@ -5,7 +5,6 @@ import { describe, expect, it } from 'vitest'
 
 import {
   TOOL_DEFS,
-  coercePayloadToToolResponse,
   createApplyCanvasToolResponse,
   createCodeToolResponse,
   createDesignSystemToolResponse,
@@ -15,7 +14,8 @@ import {
   createScreenshotToolResponse,
   createStructureToolResponse,
   createToolErrorResponse,
-  createUploadAssetToolResponse
+  createUploadAssetToolResponse,
+  presentClientToolResult
 } from '../src/tools'
 
 const codePayload: ToolResultMap['get_code'] = {
@@ -39,6 +39,89 @@ function textContent(block: unknown): string {
 }
 
 describe('tools response helpers', () => {
+  it('delivers code to the text adapter and plugins in released OpenCode clients', () => {
+    const modern = { name: 'opencode', version: '1.19.6' }
+    const older = { name: 'opencode', version: '1.1.51' }
+    const result = createCodeToolResponse(codePayload)
+    const current = presentClientToolResult('get_code', modern, result)
+    expect(current.content).toEqual([])
+    expect(current.structuredContent).toEqual(codePayload)
+    const legacy = presentClientToolResult('get_code', older, result)
+    expect(JSON.parse(textContent(legacy.content.at(-1)))).toEqual(codePayload)
+    expect(legacy.structuredContent).toEqual(codePayload)
+    expect(presentClientToolResult('get_code', { ...modern, name: 'other' }, result)).toBe(result)
+  })
+
+  it('preserves readback notices, resources, errors and the final UTF-8 budget', () => {
+    const client = { name: 'opencode', version: '1.17.12' }
+    const result = createCodeToolResponse(codePayload)
+    const notice = { type: 'text' as const, text: 'Read the original target before writing.' }
+    const provisional = { ...result, content: [notice, ...result.content] }
+    expect(presentClientToolResult('get_code', client, provisional, true).content[0]).toEqual(
+      notice
+    )
+    const large = createCodeToolResponse({ ...codePayload, code: '设'.repeat(16_000) })
+    for (const version of ['dev', '2.0.0']) {
+      const limited = presentClientToolResult('get_code', { ...client, version }, large)
+      expect(limited.structuredContent).toEqual(large.structuredContent)
+      expect(textContent(limited.content.at(-1))).toContain('smaller nodeId')
+    }
+    expect(presentClientToolResult('get_code', client, large).structuredContent).toEqual(
+      large.structuredContent
+    )
+    for (const name of ['get_screenshot', 'apply_canvas'] as const) {
+      expect(presentClientToolResult(name, client, result)).toBe(result)
+    }
+    const failed = { ...result, isError: true }
+    expect(presentClientToolResult('get_structure', client, failed)).toBe(failed)
+  })
+
+  it('shows committed canvas identities in OpenCode text without hiding warnings or replaying writes', () => {
+    const base: ToolResultMap['apply_canvas'] = {
+      rootNodeId: '2:1',
+      nodeIdsByKey: { root: '2:1', caption: '2:2' },
+      createdNodeIds: ['2:2'],
+      updatedNodeIds: [],
+      removedNodeIds: [],
+      mutationCount: 1,
+      verification: {
+        status: 'warning',
+        nodesChecked: 2,
+        referencesChecked: 0,
+        warnings: [
+          { code: 'layout-affecting-visibility-property', key: 'caption', message: 'Check layout.' }
+        ]
+      }
+    }
+    const result = createApplyCanvasToolResponse(base)
+    const notice = { type: 'text' as const, text: 'Read the original target before writing.' }
+    result.content.unshift(notice)
+    for (const version of ['1.1.51', '1.19.6']) {
+      const presented = presentClientToolResult(
+        'apply_canvas',
+        { name: 'opencode', version },
+        result,
+        true
+      )
+      expect(presented.content.slice(0, -1)).toEqual(result.content)
+      expect(JSON.parse(textContent(presented.content.at(-1)))).toEqual({
+        nodeIdsByKey: base.nodeIdsByKey
+      })
+      expect(presented.structuredContent).toBe(result.structuredContent)
+    }
+    const large = createApplyCanvasToolResponse({
+      ...base,
+      nodeIdsByKey: { ['设'.repeat(14500)]: '2:2' }
+    })
+    const fallback = presentClientToolResult(
+      'apply_canvas',
+      { name: 'opencode', version: '1.19.6' },
+      large
+    )
+    expect(textContent(fallback.content.at(-1))).toContain('Do not replay')
+    expect(fallback.structuredContent).toBe(large.structuredContent)
+  })
+
   it('formats independent code results, failures, and exact continuation', () => {
     const payload: ToolResultMap['get_code'] = {
       results: [
@@ -164,12 +247,34 @@ describe('tools response helpers', () => {
     expect(getStructure?.description).toContain('exact page id/key')
     expect(getStructure?.description).toContain('page-query roots are page-relative')
     expect(designSystem?.parameters.parse({})).toEqual({})
-    expect(
-      applyCanvas?.parameters.parse({
-        mode: 'create',
-        markup: '<div data-key="root" class="w-[100px] h-[100px]"></div>'
-      })
-    ).not.toHaveProperty('catalogId')
+    const input = {
+      mode: 'create',
+      markup: '<div data-key="root" class="w-[100px] h-[100px]"></div>',
+      native: {
+        root: {
+          figma: {
+            effects: [
+              {
+                type: 'NOISE',
+                noiseType: 'MONOTONE',
+                color: { r: 0, g: 0, b: 0, a: 1 },
+                noiseSize: 2,
+                noiseSizeVector: { x: 2, y: 3 },
+                density: 0.5
+              },
+              {
+                type: 'TEXTURE',
+                noiseSize: 1,
+                noiseSizeVector: { x: 1, y: 2 },
+                radius: 4,
+                clipToShape: true
+              }
+            ]
+          }
+        }
+      }
+    }
+    expect(applyCanvas?.parameters.parse(input)).toEqual(input)
   })
 
   it('declares read and write behavior for every tool', () => {
@@ -299,6 +404,31 @@ describe('tools response helpers', () => {
     const structureResult = createStructureToolResponse(structurePayload)
     expect(structureResult.structuredContent).toEqual(structurePayload)
     expect(textContent(structureResult.content[0])).toContain('Returned structure outline')
+  })
+
+  it('preserves sparse native 3D readback without filling ordinary nodes through the Hub formatter', () => {
+    const payload: ToolResultMap['get_structure'] = {
+      roots: [
+        {
+          id: 'scene',
+          name: 'Scene',
+          type: 'FRAME',
+          x: 0,
+          y: 0,
+          width: 160,
+          height: 80,
+          native: {
+            transform3d: { type: 'FREEFORM', backfaceVisible: false, visible: false },
+            transformOrigin: { x: { unit: 'PERCENT', value: 0 }, y: { unit: 'PIXELS', value: 20 } },
+            scene3d: { perspective: 800, preserve3d: true, visible: false }
+          }
+        },
+        { id: 'plain', name: 'Plain', type: 'FRAME', x: 180, y: 0, width: 160, height: 80 }
+      ]
+    }
+    const result = createStructureToolResponse(payload)
+    expect(result.structuredContent).toEqual(payload)
+    expect(result.structuredContent).not.toHaveProperty('roots.1.native')
   })
 
   it('formats design-system discovery and canvas apply responses', () => {
@@ -436,35 +566,33 @@ describe('tools response helpers', () => {
     expect(result.content).toHaveLength(2)
   })
 
-  it('formats inline budget errors with retry guidance', () => {
-    const result = createInlineBudgetExceededToolResponse('get_token_defs', 70000)
+  it.each([
+    ['get_structure', 'Page key "review" does not exist.'],
+    ['get_code', 'Node "4:2" is hidden.']
+  ])('does not suggest a different selection for a missing %s target', (tool, message) => {
+    const error = createToolErrorResponse(tool, {
+      code: TEMPAD_MCP_ERROR_CODES.NODE_NOT_VISIBLE,
+      message
+    })
+    const text = textContent(error.content[0])
+    expect(text).toContain(message)
+    expect(text).not.toContain('Tip: Select')
+  })
+
+  it('formats inline budget errors with recovery guidance', () => {
+    const result = createInlineBudgetExceededToolResponse('get_structure', 70000)
     expect(result.isError).toBe(true)
     expect(textContent(result.content[0])).toContain('64 KiB inline budget')
-    expect(textContent(result.content[0])).toContain('split them into smaller batches')
+    expect(textContent(result.content[0])).toContain('smaller depth')
 
-    expect(
-      textContent(createInlineBudgetExceededToolResponse('apply_canvas', 70000).content[0])
-    ).toContain('smaller desired subtree')
+    const writeError = textContent(
+      createInlineBudgetExceededToolResponse('apply_canvas', 70000).content[0]
+    )
+    expect(writeError).toContain('Read the original target')
+    expect(writeError).toContain('do not replay the write')
     expect(
       textContent(createInlineBudgetExceededToolResponse('get_design_system', 70000).content[0])
     ).toContain('catalog cursor')
-  })
-
-  it('coerces payloads to MCP CallToolResult', () => {
-    const passthrough = { content: [{ type: 'text' as const, text: 'ok' }] }
-    expect(coercePayloadToToolResponse(passthrough)).toBe(passthrough)
-
-    expect(coercePayloadToToolResponse('plain')).toEqual({
-      content: [{ type: 'text', text: 'plain' }]
-    })
-
-    expect(coercePayloadToToolResponse({ a: 1 })).toEqual({
-      content: [{ type: 'text', text: '{\n  "a": 1\n}' }]
-    })
-
-    expect(coercePayloadToToolResponse(undefined)).toEqual({
-      content: [{ type: 'text', text: undefined }]
-    })
   })
 
   it('formats tool errors with troubleshooting hints', () => {
@@ -485,7 +613,7 @@ describe('tools response helpers', () => {
     expect(textContent(connectivityError.content[0])).toContain('Exact sessionId reads')
     expect(textContent(connectivityError.content[0])).toContain('reports a protocol mismatch')
     expect(textContent(connectivityError.content[0])).toContain(
-      'update TemPad Dev and its agent plugin'
+      'update to TemPad Dev extension 1.0 or later and update its agent plugin'
     )
     expect(textContent(connectivityError.content[0])).toContain('confirm the intended session')
 
@@ -523,30 +651,45 @@ describe('tools response helpers', () => {
       message: 'Verification failed for "root": direct effect 0 does not match.'
     })
     expect(textContent(verificationError.content[0])).toContain(
-      'TemPad rolls verification failures back'
+      'TemPad attempts to roll verification failures back'
     )
+    expect(textContent(verificationError.content[0])).toContain('preserves unrelated design intent')
     expect(textContent(verificationError.content[0])).toContain(
-      'preserving unrelated design intent'
+      'Do not repeat the failed write unchanged'
     )
+    expect(textContent(verificationError.content[0])).not.toContain('before retrying')
+    for (const code of [
+      TEMPAD_MCP_ERROR_CODES.CANVAS_APPLY_ABORTED,
+      TEMPAD_MCP_ERROR_CODES.CANVAS_APPLY_FAILED
+    ]) {
+      expect(
+        textContent(
+          createToolErrorResponse('apply_canvas', {
+            code,
+            message: 'Verification failed: geometry does not match.'
+          }).content[0]
+        )
+      ).toContain('Check the reported rollback outcome')
+    }
 
-    const unknownError = createToolErrorResponse('get_assets', 42)
+    const unknownError = createToolErrorResponse('upload_asset', 42)
     expect(unknownError.isError).toBe(true)
     expect(textContent(unknownError.content[0])).toBe(
-      'Tool "get_assets" failed: Unknown error occurred.'
+      'Tool "upload_asset" failed: Unknown error occurred.'
     )
 
-    const missingCode = createToolErrorResponse('get_assets', { cause: { code: 123 } })
+    const missingCode = createToolErrorResponse('upload_asset', { cause: { code: 123 } })
     expect(textContent(missingCode.content[0])).toBe(
-      'Tool "get_assets" failed: Unknown error occurred.'
+      'Tool "upload_asset" failed: Unknown error occurred.'
     )
 
-    const unknownCode = createToolErrorResponse('get_assets', {
+    const unknownCode = createToolErrorResponse('upload_asset', {
       code: 'NOT_A_TEMPAD_ERROR',
       message: 'failed'
     })
-    expect(textContent(unknownCode.content[0])).toBe('Tool "get_assets" failed: failed')
+    expect(textContent(unknownCode.content[0])).toBe('Tool "upload_asset" failed: failed')
 
-    const nonObjectCause = createToolErrorResponse('get_assets', {
+    const nonObjectCause = createToolErrorResponse('upload_asset', {
       cause: 'timeout',
       message: 'websocket connection failed'
     })
@@ -560,14 +703,43 @@ describe('tools response helpers', () => {
     expect(textContent(stableKeyError.content[0])).toContain('Canvas key "websocket"')
     expect(textContent(stableKeyError.content[0])).not.toContain('Troubleshooting:')
 
-    const emptyErrorMessage = createToolErrorResponse('get_assets', new Error(''))
+    const emptyErrorMessage = createToolErrorResponse('upload_asset', new Error(''))
     expect(textContent(emptyErrorMessage.content[0])).toBe(
-      'Tool "get_assets" failed: Unknown error occurred.'
+      'Tool "upload_asset" failed: Unknown error occurred.'
     )
 
-    const stringError = createToolErrorResponse('get_assets', 'asset server url is not configured')
+    const stringError = createToolErrorResponse(
+      'upload_asset',
+      'asset server url is not configured'
+    )
     expect(textContent(stringError.content[0])).toContain('asset server url is not configured')
     expect(textContent(stringError.content[0])).toContain('Troubleshooting:')
+  })
+
+  it('exposes only valid recovery generation metadata on task recovery errors', () => {
+    const recoveryGeneration = '00000000-0000-4000-8000-000000000001'
+    const error = {
+      code: TEMPAD_MCP_ERROR_CODES.DESIGN_TASK_INACTIVE,
+      message: 'Task storage was recovered.',
+      recoveryGeneration
+    }
+    expect(createToolErrorResponse('manage_design_task', error)).toMatchObject({
+      isError: true,
+      _meta: error
+    })
+    expect(createToolErrorResponse('manage_design_task', error).structuredContent).toBeUndefined()
+    for (const value of [undefined, 'not-a-uuid', 42]) {
+      expect(
+        createToolErrorResponse('manage_design_task', { ...error, recoveryGeneration: value })._meta
+      ).toBeUndefined()
+    }
+    expect(createToolErrorResponse('get_code', error)._meta).toBeUndefined()
+    expect(
+      createToolErrorResponse('manage_design_task', {
+        ...error,
+        code: TEMPAD_MCP_ERROR_CODES.DESIGN_TASK_BUSY
+      })._meta
+    ).toBeUndefined()
   })
 
   it('throws when payload shape is invalid', () => {

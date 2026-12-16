@@ -22,17 +22,20 @@ const osMocks = vi.hoisted(() => ({
 }))
 
 const pinoMocks = vi.hoisted(() => {
-  const transport = vi.fn(() => ({ mockTransport: true }))
+  const end = vi.fn()
+  const transport = vi.fn(() => ({ mockTransport: true, end }))
   const logger = { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() }
   const pino = Object.assign(
     vi.fn(() => logger),
     { transport }
   )
-  return { pino, transport, logger }
+  return { pino, transport, logger, end }
 })
 
 const pruneExpiredLogs = vi.hoisted(() => vi.fn())
 vi.mock('../src/log-retention', () => ({ pruneExpiredLogs }))
+const ensurePrivateDirectory = vi.hoisted(() => vi.fn())
+vi.mock('../src/runtime-platform', () => ({ ensurePrivateDirectory }))
 
 vi.mock('node:fs', () => ({
   mkdirSync: fsMocks.mkdirSync,
@@ -81,6 +84,24 @@ afterEach(() => {
 })
 
 describe('mcp-server/shared', () => {
+  it.each([false, true])(
+    'limits Windows recovery to the default root (custom logs: %s)',
+    async (customLogs) => {
+      vi.stubGlobal('process', {
+        ...process,
+        platform: 'win32',
+        env: customLogs ? { TEMPAD_MCP_LOG_DIR: '/custom' } : {}
+      })
+      await importShared()
+      const recovery = ensurePrivateDirectory.mock.calls.filter(
+        ([, options]) => options?.recoverLegacyRoot
+      )
+      expect(recovery).toEqual(
+        customLogs ? [] : [['/tmp/tempad-unit/tempad-dev', { recoverLegacyRoot: true }]]
+      )
+    }
+  )
+
   it('refuses shared-writable or symlink runtime directories', async () => {
     const shared = await importShared()
     fsMocks.lstatSync.mockReturnValueOnce({
@@ -157,6 +178,9 @@ describe('mcp-server/shared', () => {
         })
       })
     )
+    expect(pinoMocks.end).not.toHaveBeenCalled()
+    shared.endLogging()
+    expect(pinoMocks.end).toHaveBeenCalledOnce()
   })
 
   it('falls back to tmpdir defaults and info level when env is unset', async () => {

@@ -2,24 +2,62 @@ name: build
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'ci/**']
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        node: ['22.x', '24.x']
+concurrency:
+  group: build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.code == 'true' }}
+      runtime: ${{ github.event_name == 'workflow_dispatch' || steps.filter.outputs.runtime == 'true' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dorny/paths-filter@v4
+        id: filter
+        if: github.event_name != 'workflow_dispatch'
+        with:
+          base: ${{ github.event_name != 'pull_request' && (startsWith(github.ref, 'refs/heads/ci/') && 'main' || github.ref) || '' }}
+          predicate-quantifier: every
+          filters: |
+            code:
+              - '**'
+              - '!docs/**'
+              - '!**/AGENTS.md'
+              - '!TESTING.md'
+            runtime:
+              - '**'
+              - '!docs/**'
+              - '!**/AGENTS.md'
+              - '!TESTING.md'
+              - '!**/README.md'
+              - '!**/README.zh-Hans.md'
+              - '!**/CHANGELOG.md'
+              - '!packages/extension/**'
+              - '!packages/plugins/**'
+              - '!packages/site/**'
+
+  quality:
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
@@ -27,15 +65,17 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: ${{ matrix.node }}
+          node-version: '26.x'
           cache: 'pnpm'
           cache-dependency-path: pnpm-lock.yaml
 
+      - name: Check agent plugin version
+        env:
+          PLUGIN_VERSION_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci/')) && 'origin/main' || github.event.before }}
+        run: node scripts/check-agent-plugin-version.mjs
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-
-      - name: Install browser runtime
-        run: pnpm --filter @tempad-dev/extension test:setup
 
       - name: Check agent plugins
         run: >-
@@ -47,46 +87,91 @@ jobs:
           .claude-plugin/marketplace.json)"
 
       - name: Check plugin installer compatibility
-        if: matrix.node == '24.x'
         run: pnpm agent-plugin:check-installer
 
       - name: Type check
         run: pnpm typecheck
 
       - name: Lint
-        if: matrix.node == '24.x'
         run: pnpm lint
 
-      - name: Build project
-        run: pnpm build
-
-      - name: Test the built project
-        run: |
-          pnpm -r --filter '!@tempad-dev/extension' --if-present test:run
-          pnpm --filter @tempad-dev/extension test:built
-
-      - name: Check packaged logging worker
-        run: pnpm --filter @tempad-dev/mcp check:logging
-
-      - name: Check coverage
-        if: matrix.node == '24.x'
-        run: pnpm test:coverage
-
       - name: Format check
-        if: matrix.node == '24.x'
         run: pnpm format:check
 
-      - name: Check bridge compatibility
+      - name: Check MCP on Node 26
+        if: needs.changes.outputs.runtime == 'true'
         run: pnpm mcp:check-bridge
 
-  typescript-compatibility:
+  build:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { node: '22.x', suite: node }
+          - { node: '24.x', suite: coverage }
+          - { node: '24.x', suite: browser }
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
-          node-version: '24.x'
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install browser runtime
+        if: matrix.suite == 'browser'
+        run: pnpm --filter @tempad-dev/extension test:setup
+
+      - name: Build project
+        if: matrix.suite != 'browser'
+        run: pnpm build
+
+      - name: Build extension and its workspace dependencies
+        if: matrix.suite == 'browser'
+        run: pnpm --filter @tempad-dev/extension... build
+
+      - name: Test Node behavior on the minimum supported major
+        if: matrix.suite == 'node'
+        run: pnpm exec vitest run
+
+      - name: Test with coverage
+        if: matrix.suite == 'coverage'
+        run: pnpm test:coverage
+
+      - name: Test browsers and built extension
+        if: matrix.suite == 'browser'
+        run: |
+          pnpm -r --if-present test:browser
+          pnpm --filter @tempad-dev/extension test:integration
+          pnpm --filter @tempad-dev/extension check:worker-sandbox
+          pnpm --filter @tempad-dev/extension check:built-runtime
+
+      - name: Preserve failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: validation-failures-node-${{ matrix.node }}-${{ matrix.suite }}
+          path: |
+            packages/*/.vitest/attachments/**
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 14
+
+  typescript-compatibility:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26.x'
           cache: 'pnpm'
       - run: pnpm install --frozen-lockfile
       - name: Check sources and declarations with official TypeScript
@@ -95,14 +180,54 @@ jobs:
         run: |
           tools=$(mktemp -d)
           trap 'rm -rf "$tools"' EXIT
-          pnpm --dir "$tools" --ignore-workspace add --ignore-scripts typescript@6.0.3 vue-tsc@3.3.12
-          node -e 'const p = require(process.argv[1]); if (p.name !== "typescript" || p.version !== "6.0.3") throw new Error("Expected official TypeScript 6.0.3")' "$tools/node_modules/typescript/package.json"
+          ts_version=$(node -p "require(process.env.GITHUB_WORKSPACE + '/node_modules/typescript').version")
+          vue_version=$(node -p "require(process.env.GITHUB_WORKSPACE + '/packages/extension/node_modules/vue-tsc/package.json').version")
+          pnpm --dir "$tools" --ignore-workspace add --ignore-scripts "typescript@$ts_version" "vue-tsc@$vue_version"
           tsc="$tools/node_modules/typescript/bin/tsc"
           vue_tsc="$tools/node_modules/vue-tsc/bin/vue-tsc.js"
+          node "$GITHUB_WORKSPACE/scripts/check-declarations.mjs" "$tsc"
           node "$tsc" -p "$GITHUB_WORKSPACE/tsconfig.configs.json"
           for package in shared plugins mcp-server; do
             node "$tsc" -p "$GITHUB_WORKSPACE/packages/$package/tsconfig.json" --noEmit
           done
           node "$vue_tsc" -p "$GITHUB_WORKSPACE/packages/extension/tsconfig.json" --noEmit
           node "$vue_tsc" --build "$GITHUB_WORKSPACE/packages/site/tsconfig.json"
-          node "$GITHUB_WORKSPACE/scripts/check-declarations.mjs" "$tsc"
+
+  runtime:
+    needs: changes
+    if: needs.changes.outputs.runtime == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    uses: ./.github/workflows/runtime.yml
+    with:
+      os: ${{ matrix.os }}
+
+  # A stable required check also succeeds when unrelated jobs are skipped.
+  ci:
+    if: always()
+    needs: [changes, quality, build, typescript-compatibility, runtime]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all selected checks to pass
+        env:
+          CHECKS: ${{ toJSON(needs) }}
+        run: |
+          node <<'NODE'
+          const checks = JSON.parse(process.env.CHECKS)
+          const { code, runtime } = checks.changes.outputs
+          const expected = {
+            changes: 'success',
+            quality: 'success',
+            build: code === 'false' ? 'skipped' : 'success',
+            'typescript-compatibility': code === 'false' ? 'skipped' : 'success',
+            runtime: runtime === 'false' ? 'skipped' : 'success'
+          }
+          for (const [name, result] of Object.entries(expected)) {
+            if (checks[name].result !== result) {
+              console.error(`${name} was ${checks[name].result}, expected ${result}`)
+              process.exitCode = 1
+            }
+          }
+          NODE

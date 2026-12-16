@@ -1,9 +1,11 @@
 import type { FigmaLookupReaders } from './figma-style/types'
 
 import { CANVAS_COUNTER_AXIS_SYNC_NAME, CANVAS_KEY_NAMESPACE } from './canvas-metadata'
-import { normalizeCustomPropertyName, replaceVarFunctions } from './css'
+import { normalizeCustomPropertyName, replaceVarFunctions, transformCssValue } from './css'
 import {
   collectNodeVariableIds,
+  disambiguateVariableNames,
+  getNodeBindings,
   getSingleVariableId,
   getVariableCodeSyntax,
   getVariableCssExpr,
@@ -20,13 +22,13 @@ const DEFAULT_READERS: FigmaLookupReaders = {
 }
 
 type VariableFormatter = (variable: Variable) => string | null
-type VariableStyleOptions = { preserveInlineFallbacks?: boolean }
+type VariableStyleOptions = { preserveInlineFallbacks?: boolean; syntaxOnly?: boolean }
 type VariableProjectionContext = {
   variablesById: Map<string, Variable>
   variablesByCodeSyntax: Map<string, Variable>
-  variableSyntax?: Record<string, string>
+  names: ReadonlyMap<string, string>
 }
-type CodeSyntaxReplacement = { syntax: string; value: string; pattern: RegExp | null }
+type CodeSyntaxReplacement = { value: string; pattern: RegExp | null }
 
 export type FormattedStyle = {
   style: Record<string, string>
@@ -39,10 +41,14 @@ export function formatNodeStyleForUi(
   readers: FigmaLookupReaders = DEFAULT_READERS
 ): FormattedStyle {
   const context = buildVariableProjectionContext(node, readers)
-
+  const variableSyntax: Record<string, string> = {}
+  for (const variable of context.variablesById.values()) {
+    const syntax = getVariableCodeSyntax(variable)
+    if (syntax) variableSyntax[getVariableCssName(variable, context.names)] = syntax
+  }
   return {
-    style: applyVariableStyle(style, node, context, getCssExprForCodeSyntaxVariable, readers),
-    ...(context.variableSyntax ? { variableSyntax: context.variableSyntax } : {})
+    style: applyVariableStyle(style, node, context, readers, { syntaxOnly: true }),
+    ...(Object.keys(variableSyntax).length ? { variableSyntax } : {})
   }
 }
 
@@ -53,7 +59,7 @@ export function formatNodeStyleForMcp(
   nodeVariableIds?: ReadonlySet<string>
 ): Record<string, string> {
   const context = buildVariableProjectionContext(node, readers, nodeVariableIds)
-  return applyVariableStyle(style, node, context, getVariableCssExpr, readers)
+  return applyVariableStyle(style, node, context, readers)
 }
 
 export function formatNodeStyleForPluginVariables(
@@ -62,7 +68,7 @@ export function formatNodeStyleForPluginVariables(
   readers: FigmaLookupReaders = DEFAULT_READERS
 ): Record<string, string> {
   const context = buildVariableProjectionContext(node, readers)
-  return applyVariableStyle(style, node, context, getVariableCssExpr, readers, {
+  return applyVariableStyle(style, node, context, readers, {
     preserveInlineFallbacks: true
   })
 }
@@ -71,10 +77,13 @@ function applyVariableStyle(
   style: Record<string, string>,
   node: SceneNode,
   context: VariableProjectionContext,
-  format: VariableFormatter,
   readers: FigmaLookupReaders,
   options: VariableStyleOptions = {}
 ): Record<string, string> {
+  const format = (variable: Variable) =>
+    options.syntaxOnly && !getVariableCodeSyntax(variable)
+      ? null
+      : getVariableCssExpr(variable, context.names)
   const next = { ...style }
   const replacements = buildReplacementMap(context, format)
 
@@ -89,10 +98,6 @@ function applyVariableStyle(
   return next
 }
 
-function getCssExprForCodeSyntaxVariable(variable: Variable): string | null {
-  return getVariableCodeSyntax(variable) ? getVariableCssExpr(variable) : null
-}
-
 function buildVariableProjectionContext(
   node: SceneNode,
   readers: FigmaLookupReaders,
@@ -100,8 +105,7 @@ function buildVariableProjectionContext(
 ): VariableProjectionContext {
   const variablesById = new Map<string, Variable>()
   const variablesByCodeSyntax = new Map<string, Variable>()
-  const variableSyntax: Record<string, string> = {}
-
+  const ambiguousSyntax = new Set<string>()
   for (const id of nodeVariableIds ?? collectNodeVariableIds(node, readers)) {
     const variable = resolveVariableById(id, readers)
     if (!variable) continue
@@ -111,20 +115,22 @@ function buildVariableProjectionContext(
     if (!value) continue
 
     const syntax = value.trim()
-    if (syntax && !variablesByCodeSyntax.has(syntax)) {
-      variablesByCodeSyntax.set(syntax, variable)
-    }
-
-    const name = getVariableCssName(variable)
-    if (!(name in variableSyntax)) {
-      variableSyntax[name] = value
+    if (syntax && !ambiguousSyntax.has(syntax)) {
+      if (variablesByCodeSyntax.has(syntax)) {
+        variablesByCodeSyntax.delete(syntax)
+        ambiguousSyntax.add(syntax)
+      } else {
+        variablesByCodeSyntax.set(syntax, variable)
+      }
     }
   }
 
   return {
     variablesById,
     variablesByCodeSyntax,
-    ...(Object.keys(variableSyntax).length ? { variableSyntax } : {})
+    names:
+      readers.variableNames ??
+      disambiguateVariableNames(variablesById, (id) => variablesById.get(id))
   }
 }
 
@@ -173,23 +179,22 @@ function rewriteKnownCodeSyntaxValues(
   let tokenReplacements: CodeSyntaxReplacement[] | undefined
   for (const [key, value] of Object.entries(style)) {
     if (!value) continue
-    const exact = replacements.find((entry) => value.trim() === entry.syntax)
-    if (exact) {
-      style[key] = exact.value
-      continue
-    }
+    style[key] = transformCssValue(value, (value) => {
+      const exact = replacements.find((entry) => value.trim() === entry.syntax)
+      if (exact) return exact.value
 
-    tokenReplacements ??= replacements.map(({ syntax, value }) => ({
-      syntax,
-      value,
-      pattern: /\s/.test(syntax)
-        ? null
-        : new RegExp(
-            `(^|[^A-Za-z0-9_-])(${syntax.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})(?=[^A-Za-z0-9_-]|$)`,
-            'g'
-          )
-    }))
-    style[key] = replaceKnownCodeSyntaxTokens(value, tokenReplacements)
+      tokenReplacements ??= replacements.map(({ syntax, value }) => ({
+        value,
+        // NUL-delimited literal/var placeholders must stay opaque even to numeric syntax.
+        pattern: /\s/.test(syntax)
+          ? null
+          : new RegExp(
+              `(^|[^A-Za-z0-9_\0-])(${syntax.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})(?=[^A-Za-z0-9_\0-]|$)`,
+              'g'
+            )
+      }))
+      return replaceKnownCodeSyntaxTokens(value, tokenReplacements)
+    })
   }
 }
 
@@ -198,8 +203,10 @@ function replaceKnownCodeSyntaxTokens(
   replacements: CodeSyntaxReplacement[]
 ): string {
   const placeholders: string[] = []
+  let delimiter = '\0'
+  while (value.includes(delimiter)) delimiter += '\0'
   let out = replaceVarFunctions(value, ({ full }) => {
-    const token = `__VAR_${placeholders.length}__`
+    const token = `${delimiter}${placeholders.length}${delimiter}`
     placeholders.push(full)
     return token
   })
@@ -209,9 +216,9 @@ function replaceKnownCodeSyntaxTokens(
     out = out.replace(pattern, (_match, prefix: string) => `${prefix}${replacement}`)
   }
 
-  return placeholders.reduce(
-    (next, placeholder, index) => next.replace(`__VAR_${index}__`, placeholder),
-    out
+  return out.replace(
+    new RegExp(`${delimiter}(\\d+)${delimiter}`, 'g'),
+    (_match, index: string) => placeholders[Number(index)]!
   )
 }
 
@@ -244,7 +251,7 @@ function applyBoundFields(
   format: VariableFormatter,
   readers: FigmaLookupReaders
 ): void {
-  const bindings = (node as { boundVariables?: Record<string, unknown> }).boundVariables
+  const bindings: Record<string, unknown> | undefined = getNodeBindings(node, readers)
   if (!bindings) return
 
   for (const [field, props] of Object.entries(fields)) {

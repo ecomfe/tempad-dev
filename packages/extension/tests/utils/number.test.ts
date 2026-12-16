@@ -17,5 +17,9 @@ describe('utils/number', () => {
     expect(toDecimalPlace('1.23456', 2)).toBe(1.23)
     expect(toDecimalPlace('bad')).toBe(0)
     expect(toDecimalPlace('', 4)).toBe(0)
+    for (const n of [-0, 0, -171, 2 ** 53, 1e21, 1.005, -0.00001]) {
+      expect(toDecimalPlace(n)).toBe(Number(n.toFixed(3)))
+    }
+    expect(() => toDecimalPlace(3, -1)).toThrow(RangeError)
   })
 })

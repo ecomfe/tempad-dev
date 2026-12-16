@@ -57,6 +57,7 @@ function fixture(
     parent: { id: 'page-a', type: 'PAGE', parent: null }
   }
   const anchor = shallowRef<SceneNode | null>(null)
+  const reviewAnchors = shallowRef<ReadonlyMap<string, string | null>>()
   const restored = shallowRef(false)
   const stop = vi.fn()
   const done = vi.fn()
@@ -66,6 +67,7 @@ function fixture(
         h(DesignTaskStatus, {
           task: task.value,
           anchor: anchor.value,
+          reviewAnchors: reviewAnchors.value,
           sessionId: 'tab-a',
           restored: restored.value,
           sendFeedback,
@@ -92,6 +94,7 @@ function fixture(
     initial,
     restored,
     anchor,
+    reviewAnchors,
     node,
     stop,
     done,
@@ -104,6 +107,12 @@ function fixture(
 function overlayVisible() {
   const overlay = document.querySelector<HTMLElement>('.tp-design-overlay')
   return !!overlay && getComputedStyle(overlay).display !== 'none'
+}
+
+function toolbarPosition() {
+  const bar = document.querySelector('.tp-design-feedback')!.getBoundingClientRect()
+  const clip = document.querySelector('.tp-design-overlay')!.getBoundingClientRect()
+  return { x: bar.left - clip.left, y: bar.top - clip.top }
 }
 
 function toolbarVisible() {
@@ -128,6 +137,58 @@ afterEach(() => {
 })
 
 describe('design task status and canvas overlay', () => {
+  it('keeps two pending tasks identifiable and routes each Stop to its own task', async () => {
+    const f = fixture()
+    const stop = vi.fn()
+    const tasks = [f.initial, { ...f.initial, taskId: 'task-b', title: 'Billing' }]
+    const host = mount(
+      defineComponent(
+        () => () =>
+          tasks.map((task) =>
+            h(DesignTaskStatus, {
+              key: task.taskId,
+              task,
+              reviewAnchors: new Map(),
+              sessionId: 'tab-a',
+              anchor: null,
+              onStop: () => stop(task.taskId)
+            })
+          )
+      )
+    )
+    await nextTick()
+    const rows = host.querySelectorAll<HTMLElement>('.tp-design-panel-status')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]!.textContent).toContain(f.initial.title)
+    expect(rows[1]!.textContent).toContain('Billing')
+    rows[1]!.querySelector<HTMLButtonElement>('.tp-design-stop')!.click()
+    expect(stop.mock.calls).toEqual([['task-b']])
+  })
+  it('keeps the live state visible beside long task titles on the canvas and in the panel', async () => {
+    const f = fixture()
+    const title = 'Gallery 57426bc2 '.repeat(5).trim()
+    f.task.value = { ...f.initial, title }
+    f.anchor.value = f.node as unknown as SceneNode
+    f.reviewAnchors.value = new Map([[f.node.id, f.initial.taskId]])
+    f.panel.style.width = '220px'
+    await nextTick()
+    const canvas = document.querySelector<HTMLElement>('.tp-design-label-text')!
+    const panel = f.panel.querySelector<HTMLElement>('.tp-design-locate > span')!
+    for (const label of [canvas, panel]) {
+      expect(label.textContent).toBe(`${title} · active`)
+      expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth)
+      const name = label.querySelector('.tp-design-title')!
+      expect(name.scrollWidth).toBeGreaterThan(name.clientWidth)
+    }
+    f.task.value = { ...f.task.value, operation: 'reading' }
+    await nextTick()
+    expect(canvas.textContent).toBe(`${title} · reading`)
+    f.task.value = { ...f.task.value, operation: null, status: 'completed' }
+    await nextTick()
+    expect(canvas.textContent).toBe(`${title} · completed`)
+    expect(canvas.scrollWidth).toBeLessThanOrEqual(canvas.clientWidth)
+  })
+
   it('stops immediately without confirmation and clears drafts after cancellation', async () => {
     const requestDrafts = vi
       .fn<NonNullable<InstanceType<typeof DesignTaskStatus>['$props']['requestDrafts']>>()
@@ -151,6 +212,105 @@ describe('design task status and canvas overlay', () => {
       .toBe(true)
     await expect.poll(() => f.done.mock.calls).toEqual([['task-a']])
   })
+
+  it.each([false, true])(
+    'requires an explicit retry after cancelled draft cleanup fails (anchor: %s)',
+    async (anchored) => {
+      await page.viewport(900, 700)
+      const pending: Array<{
+        resolve: (snapshot: { items: [] }) => void
+        reject: (error: Error) => void
+      }> = []
+      const requestDrafts = vi.fn<
+        NonNullable<InstanceType<typeof DesignTaskStatus>['$props']['requestDrafts']>
+      >(async (request) => {
+        if (request.operation !== 'clear') return { items: [] }
+        return new Promise((resolve, reject) => pending.push({ resolve, reject }))
+      })
+      const close = vi.fn()
+      const f = fixture(vi.fn(), requestDrafts, close)
+      f.task.value = {
+        ...f.initial,
+        client: { kind: 'codex', name: 'Codex', sessionId: 'thread-a' }
+      }
+      if (anchored) f.anchor.value = f.node as unknown as SceneNode
+      await nextTick()
+      document.querySelector<HTMLButtonElement>('.tp-design-stop')!.click()
+      expect(f.stop).toHaveBeenCalledOnce()
+      expect(document.querySelector('[role="dialog"]')).toBeNull()
+      f.task.value = { ...f.task.value, status: 'cancelled' }
+      await expect.poll(() => pending.length).toBe(1)
+      pending[0]!.reject(new Error('Comments are unavailable in this file.'))
+      await expect.poll(() => f.api.notify.mock.calls.length).toBe(1)
+      // Ordinary task refreshes must not turn the clear's busy transitions into retries.
+      f.task.value = { ...f.task.value, revision: 2 }
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(pending).toHaveLength(1)
+      expect(f.done).not.toHaveBeenCalled()
+      await expect.element(page.getByRole('button', { name: 'Done', exact: true })).toBeEnabled()
+      const button = document.querySelector<HTMLButtonElement>('.tp-design-done')!
+      button.focus()
+      expect(document.activeElement).toBe(button)
+      await page.getByRole('button', { name: 'Done', exact: true }).click()
+      await expect.poll(() => pending.length).toBe(2)
+      expect(button.isConnected).toBe(true)
+      expect(document.activeElement).toBe(button)
+      expect(button.matches(':disabled, [aria-disabled="true"]')).toBe(true)
+      expect(
+        getComputedStyle(
+          button.closest<HTMLElement>('.tp-design-overlay, .tp-design-panel-controls')!
+        ).display
+      ).not.toBe('none')
+      button.click()
+      await nextTick()
+      expect(pending).toHaveLength(2)
+      pending[1]!.reject(new Error('Comments are unavailable in this file.'))
+      await expect.poll(() => f.api.notify.mock.calls.length).toBe(2)
+      expect(document.activeElement).toBe(button)
+      expect(button.matches(':disabled, [aria-disabled="true"]')).toBe(false)
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(pending).toHaveLength(2)
+      await page.getByRole('button', { name: 'Done', exact: true }).click()
+      await expect.poll(() => pending.length).toBe(3)
+      pending[2]!.resolve({ items: [] })
+      await expect.poll(() => f.done.mock.calls).toEqual([['task-a']])
+      expect(f.api.notify).toHaveBeenCalledTimes(2)
+      expect(close).not.toHaveBeenCalled()
+      expect(document.querySelector('[role="dialog"]')).toBeNull()
+    }
+  )
+
+  it('keeps a replacement task independent of a cancelled cleanup failure', async () => {
+    let rejectClear!: (error: Error) => void
+    const requestDrafts = vi.fn<
+      NonNullable<InstanceType<typeof DesignTaskStatus>['$props']['requestDrafts']>
+    >(async (request) => {
+      if (request.operation === 'clear' && request.scope.taskId === 'task-a')
+        return new Promise((_resolve, reject) => {
+          rejectClear = reject
+        })
+      return { items: [] }
+    })
+    const f = fixture(vi.fn(), requestDrafts)
+    const client = { kind: 'codex' as const, name: 'Codex', sessionId: 'thread-a' }
+    f.task.value = { ...f.initial, client, status: 'cancelled' }
+    await expect.poll(() => rejectClear).toBeTypeOf('function')
+    f.task.value = { ...f.initial, client, taskId: 'task-b' }
+    await nextTick()
+    rejectClear(new Error('Old cleanup failed'))
+    await nextTick()
+    expect(f.api.notify).not.toHaveBeenCalled()
+    expect(document.querySelector('.tp-design-done')).toBeNull()
+    await expect.element(page.getByRole('button', { name: 'Stop design task' })).toBeEnabled()
+    f.task.value = { ...f.task.value, status: 'cancelled' }
+    await expect.poll(() => f.done.mock.calls).toEqual([['task-b']])
+    expect(
+      requestDrafts.mock.calls
+        .filter(([request]) => request.operation === 'clear')
+        .map(([request]) => request.scope.taskId)
+    ).toEqual(['task-a', 'task-b'])
+  })
+
   it('expands and collapses the panel entry in document flow with contextual text before an anchor exists', async () => {
     const f = fixture()
     const following = document.createElement('div')
@@ -283,6 +443,45 @@ describe('design task status and canvas overlay', () => {
     expect(f.api.viewport.scrollAndZoomIntoView).toHaveBeenCalledExactlyOnceWith([target])
   })
 
+  it('describes local Stop without changing the button or requiring turn control', async () => {
+    const f = fixture()
+    const capabilities = { interrupt: true, queue: true, steer: true, continue: false }
+    f.task.value = { ...f.initial, capabilities }
+    await nextTick()
+    const stop = f.panel.querySelector<HTMLButtonElement>('.tp-design-stop')!
+    expect(stop.dataset.tooltip).toBe('Stop design task')
+    f.task.value = { ...f.initial, capabilities: { ...capabilities, interrupt: false } }
+    await nextTick()
+    expect(stop.dataset.tooltip).toBe('Stop editing in Figma')
+    expect(stop.textContent?.trim()).toBe('Stop')
+    stop.click()
+    expect(f.stop).toHaveBeenCalledOnce()
+    expect(f.api.notify).not.toHaveBeenCalled()
+  })
+
+  it('shows an active task between confirmed operations on queue-only connections', async () => {
+    const f = fixture()
+    f.anchor.value = f.node as unknown as SceneNode
+    f.task.value = {
+      ...f.initial,
+      client: { kind: 'codex-app', name: 'Codex' },
+      capabilities: { interrupt: false, queue: true, steer: false, continue: false }
+    }
+    await nextTick()
+    const label = document.querySelector('.tp-design-label-text')!
+    expect(label.textContent).toBe("Codex's design task is active")
+    expect(f.panel.textContent).toBe(label.textContent)
+    expect(document.querySelector('.tp-design-shimmer, .tp-logo-loading')).toBeNull()
+    expect(document.querySelector('.tp-design-stop')).not.toBeNull()
+    f.task.value = { ...f.task.value, operation: 'writing' }
+    await nextTick()
+    expect(label.textContent).toBe('Codex is updating the design')
+    expect(label.classList.contains('tp-design-shimmer')).toBe(true)
+    f.task.value = { ...f.task.value, operation: null, status: 'expired' }
+    await nextTick()
+    expect(label.textContent).toBe("Codex's design task is paused")
+  })
+
   it('uses the reported client name in one sentence for the existing activity signals', async () => {
     const f = fixture()
     f.anchor.value = f.node as unknown as SceneNode
@@ -292,8 +491,10 @@ describe('design task status and canvas overlay', () => {
       operation: 'writing'
     }
     await nextTick()
-    const label = () => document.querySelector('.tp-design-anchor-label')!.textContent
+    const label = () => document.querySelector('.tp-design-label-text')!.textContent
+    const liveLabel = () => document.querySelector('[role="status"]')!.textContent
     expect(label()).toBe('My Design Client is updating the design')
+    expect(liveLabel()).toBe('My Design Client is designing')
     const panelText = f.panel.querySelector<HTMLElement>('.tp-design-locate > span')!
     expect(panelText.textContent).toBe('My Design Client is designing')
     expect(getComputedStyle(panelText).animationIterationCount).toBe('infinite')
@@ -303,11 +504,17 @@ describe('design task status and canvas overlay', () => {
     f.task.value = { ...f.task.value, operation: 'reading' }
     await nextTick()
     expect(label()).toBe('My Design Client is reviewing the design')
+    expect(liveLabel()).toBe('My Design Client is designing')
     f.task.value = { ...f.task.value, operation: null }
     await nextTick()
     expect(label()).toBe('My Design Client is working on the design')
+    expect(liveLabel()).toBe('My Design Client is designing')
+    expect(document.querySelector('.tp-design-label-text')!.getAttribute('aria-hidden')).toBe(
+      'true'
+    )
     f.task.value = { ...f.task.value, status: 'paused' }
     await nextTick()
+    expect(liveLabel()).toBe("My Design Client's design task is paused")
     expect(getComputedStyle(panelText).animationName).toBe('none')
   })
 
@@ -390,21 +597,21 @@ describe('design task status and canvas overlay', () => {
     const saved = JSON.parse(window.sessionStorage.getItem('tempad-dev:design-status-position')!)
     expect(saved.x).toBeCloseTo(-40, 1)
     expect(saved.y).toBeCloseTo(50, 1)
-    const moved = { left: bar.style.left, top: bar.style.top }
+    const moved = toolbarPosition()
     for (const status of ['completed', 'active'] as const) {
       f.task.value = { ...f.initial, status, epoch: status === 'active' ? 1 : 0 }
       await nextTick()
       expect(toolbarVisible()).toBe(true)
-      expect({ left: bar.style.left, top: bar.style.top }).toEqual(moved)
+      expect(toolbarPosition()).toEqual(moved)
       expect(f.done).not.toHaveBeenCalled()
     }
     f.api.viewport.zoom = 1
     f.api.viewport.bounds.x = 0
     f.api.viewport.bounds.y = 0
-    await expect.poll(() => parseFloat(bar.style.left)).toBeCloseTo(-20, 1)
-    expect(bar.style.top).toBe('26px')
+    await expect.poll(() => toolbarPosition().x).toBeCloseTo(-20, 1)
+    expect(toolbarPosition().y).toBe(26)
     f.node.absoluteBoundingBox.x = 80
-    await expect.poll(() => parseFloat(bar.style.left)).toBeCloseTo(40, 1)
+    await expect.poll(() => toolbarPosition().x).toBeCloseTo(40, 1)
     unmountAll()
     const reopened = fixture()
     reopened.anchor.value = reopened.node as unknown as SceneNode
@@ -414,17 +621,9 @@ describe('design task status and canvas overlay', () => {
       target: { ...reopened.initial.target, sessionId: 'before-refresh' }
     }
     reopened.restored.value = true
-    await expect
-      .poll(() =>
-        parseFloat(document.querySelector<HTMLElement>('.tp-design-feedback')!.style.left)
-      )
-      .toBeCloseTo(160, 1)
-    expect(document.querySelector<HTMLElement>('.tp-design-feedback')?.style.top).toBe('216px')
+    await expect.poll(toolbarPosition).toEqual(moved)
     reopened.task.value = { ...reopened.initial, taskId: 'task-b' }
-    await expect
-      .poll(() => document.querySelector<HTMLElement>('.tp-design-feedback')?.style.left)
-      .toBe('240px')
-    expect(document.querySelector<HTMLElement>('.tp-design-feedback')?.style.top).toBe('116px')
+    await expect.poll(toolbarPosition).toEqual({ x: 240, y: 116 })
   })
 
   it.each(['capture transferred', 'release intercepted', 'Escape', 'pointercancel'] as const)(
@@ -487,11 +686,14 @@ describe('design task status and canvas overlay', () => {
     }
   )
 
-  it('resets with a double click without focusing the bar or stealing button actions', async () => {
+  it('resets only the double-clicked bar without stealing focus or button actions', async () => {
     await page.viewport(900, 700)
     window.sessionStorage.setItem(
       'tempad-dev:design-status-position',
-      JSON.stringify({ key: JSON.stringify(['file-a', 'task-a', 'node-a']), x: -40, y: 50 })
+      JSON.stringify([
+        { key: JSON.stringify(['file-a', 'task-a', 'node-a']), x: -40, y: 50 },
+        { key: JSON.stringify(['file-a', 'task-b', 'node-b']), x: -20, y: 10 }
+      ])
     )
     const f = fixture()
     f.anchor.value = f.node as unknown as SceneNode
@@ -499,20 +701,24 @@ describe('design task status and canvas overlay', () => {
     await expect.poll(toolbarVisible).toBe(true)
     const bar = document.querySelector<HTMLElement>('.tp-design-feedback')!
     bar.getAnimations().forEach((animation) => animation.finish())
-    expect(bar.style.left).toBe('160px')
-    expect(bar.style.top).toBe('216px')
+    expect(toolbarPosition()).toEqual({ x: 160, y: 216 })
     expect(bar.hasAttribute('tabindex')).toBe(false)
     expect(bar.hasAttribute('data-tooltip')).toBe(false)
     const label = bar.querySelector<HTMLElement>('.tp-design-anchor-label')!
     await userEvent.dblClick(label)
     expect(document.activeElement).not.toBe(bar)
     expect(bar.hasAttribute('data-tooltip')).toBe(false)
-    expect(bar.style.left).toBe('240px')
-    expect(bar.style.top).toBe('116px')
+    expect(toolbarPosition()).toEqual({ x: 240, y: 116 })
     await page.getByRole('button', { name: 'Stop design task', exact: true }).click()
     expect(f.stop).toHaveBeenCalledOnce()
-    expect(bar.style.left).toBe('240px')
+    expect(toolbarPosition()).toEqual({ x: 240, y: 116 })
     expect(f.api.viewport.scrollAndZoomIntoView).not.toHaveBeenCalled()
+    f.task.value = { ...f.initial, taskId: 'task-b' }
+    f.anchor.value = { ...f.node, id: 'node-b' } as unknown as SceneNode
+    await expect.poll(toolbarPosition).toEqual({ x: 200, y: 136 })
+    f.task.value = f.initial
+    f.anchor.value = f.node as unknown as SceneNode
+    await expect.poll(toolbarPosition).toEqual({ x: 240, y: 116 })
   })
 
   it('clips the toolbar at the canvas edges without changing its anchor offset or width', async () => {
@@ -524,8 +730,7 @@ describe('design task status and canvas overlay', () => {
     bar.getAnimations().forEach((animation) => animation.finish())
     f.api.viewport.bounds.x = 40
     f.api.viewport.bounds.y = 25
-    await expect.poll(() => bar.style.left).toBe('-40px')
-    expect(bar.style.top).toBe('-34px')
+    await expect.poll(toolbarPosition).toEqual({ x: -40, y: -34 })
     expect(toolbarVisible()).toBe(true)
     expect(bar.getBoundingClientRect().width).toBe(360)
     expect(bar.contains(document.elementFromPoint(60, 30))).toBe(false)
@@ -533,13 +738,12 @@ describe('design task status and canvas overlay', () => {
     await expect
       .poll(() => document.querySelector('.tp-design-overlay')!.getBoundingClientRect().width)
       .toBe(200)
-    expect(bar.style.left).toBe('-40px')
-    expect(bar.style.top).toBe('-34px')
+    expect(toolbarPosition()).toEqual({ x: -40, y: -34 })
     expect(bar.getBoundingClientRect().width).toBe(360)
     expect(bar.contains(document.elementFromPoint(300, 30))).toBe(false)
     f.api.viewport.bounds.y = 50
     await expect.poll(toolbarVisible).toBe(false)
-    expect(bar.style.top).toBe('-84px')
+    expect(toolbarPosition()).toEqual({ x: -40, y: -84 })
     expect(getComputedStyle(bar).display).not.toBe('none')
   })
 
@@ -627,8 +831,7 @@ describe('design task status and canvas overlay', () => {
     await expect.poll(overlayVisible).toBe(true)
     const bar = document.querySelector<HTMLElement>('.tp-design-feedback')!
     bar.getAnimations().forEach((animation) => animation.finish())
-    expect(bar.style.left).toBe('0px')
-    expect(bar.style.top).toBe('-64px')
+    expect(toolbarPosition()).toEqual({ x: 0, y: -64 })
     expect(toolbarVisible()).toBe(false)
     expect(f.panel.querySelector<HTMLButtonElement>('.tp-design-locate')!.disabled).toBe(false)
   })
@@ -806,7 +1009,15 @@ describe('design task status and canvas overlay', () => {
     f.anchor.value = f.node as unknown as SceneNode
     await expect.element(page.getByRole('button', { name: 'Review comments' })).toBeVisible()
     expect(f.panel.querySelector('.tp-feedback-toggle')).toBeNull()
+    // The trigger's box is stable while the toolbar's opening animation still clips it.
+    document
+      .querySelector('.tp-design-feedback')!
+      .getAnimations()
+      .forEach((animation) => animation.finish())
     await page.getByRole('button', { name: 'Review comments' }).click()
+    await expect
+      .element(page.getByRole('button', { name: 'Review comments' }))
+      .toHaveAttribute('aria-expanded', 'true')
     const comment = () => document.querySelector<HTMLTextAreaElement>('#tp-feedback-comment')
     await expect.poll(() => comment()?.value).toBe('Saved comment')
     await page.getByRole('textbox', { name: 'General comment' }).fill('Keep this revision')
@@ -833,7 +1044,9 @@ describe('design task status and canvas overlay', () => {
     await page.getByRole('button', { name: 'Keep reviewing' }).click()
     expect(f.done).not.toHaveBeenCalled()
     expect(requestDrafts.mock.calls.some(([request]) => request.operation === 'clear')).toBe(false)
-    expect(comment()?.value).toBe('Keep this revision')
+    await expect.poll(comment).toBeNull()
+    await page.getByRole('button', { name: 'Review comments' }).click()
+    await expect.poll(() => comment()?.value).toBe('Keep this revision')
     await page.getByRole('button', { name: 'Done' }).click()
     await page.getByRole('button', { name: 'Discard comments and finish' }).click()
     await expect.poll(() => f.done.mock.calls.length).toBe(1)
@@ -1008,6 +1221,17 @@ describe('design task status and canvas overlay', () => {
     f.anchor.value = f.node as unknown as SceneNode
     await nextTick()
     const svg = document.querySelector<SVGSVGElement>('.tp-design-logo')!
+    const brandIcon = await (await fetch('/icon.svg')).text()
+    const original = new DOMParser().parseFromString(brandIcon, 'image/svg+xml').documentElement
+    const geometry = (svg: Element) => ({
+      viewBox: svg.getAttribute('viewBox'),
+      group: svg.querySelector('g')?.getAttribute('transform'),
+      planes: [...svg.querySelectorAll('path')].map((path) => [
+        path.getAttribute('d'),
+        path.getAttribute('transform')
+      ])
+    })
+    expect(geometry(svg)).toEqual(geometry(original))
     const paths = [...svg.querySelectorAll<SVGPathElement>('.tp-logo-plane')]
     const animations = paths.map((path) => path.getAnimations()[0]!)
     expect(animations).toHaveLength(2)
@@ -1054,8 +1278,6 @@ describe('design task status and canvas overlay', () => {
     const thin = await pixelsAt(1000)
     expect(thick).toBeGreaterThan(thin * 1.35)
     expect(thin).toBeGreaterThan(0)
-    expect(paths[0]!.getAttribute('transform')).toBe('translate(-10 0)')
-    expect(paths[1]!.getAttribute('transform')).toBe('translate(10 0) rotate(180 256 320)')
     f.task.value = { ...f.initial, status: 'stopping' }
     await nextTick()
     expect(paths[0]!.getAnimations()).toHaveLength(1)

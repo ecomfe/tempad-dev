@@ -1,6 +1,22 @@
-import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  cpSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
+
+import { checkoutProfile } from '../agent-plugin/src/clients/shared/runtime-profile.mjs'
+import {
+  nativeFixtureServer,
+  readNativeRuntimeFixture,
+  shellQuote
+} from './native-runtime-fixture.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const srcRoot = join(root, 'agent-plugin/src')
@@ -10,6 +26,9 @@ const devName = 'tempad-dev-dev'
 const devMaxAssetStoreBytes = 1024 * 1024 * 1024
 const pluginSchema = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
 const mcpSchema = 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json'
+const { values } = parseArgs({ options: { 'runtime-fixture': { type: 'string' } } })
+const fixturePath = values['runtime-fixture']
+const fixture = fixturePath ? readNativeRuntimeFixture(fixturePath, root) : undefined
 
 const manifest = readJson(join(srcRoot, 'plugin.json'))
 const portableMcp = readJson(join(srcRoot, 'mcp.json'))
@@ -29,7 +48,7 @@ buildHost(join(targetRoot, 'plugins-cli'), (target) =>
   writeJson(join(target, '.plugin/plugin.json'), sharedManifestFields(manifest))
 )
 const codexMcp = hostMcpConfig(portableMcp)
-codexMcp.mcpServers[manifest.name].tool_timeout_sec = codexMcpSettings.tool_timeout_sec
+Object.assign(codexMcp.mcpServers[manifest.name], codexMcpSettings)
 buildHost(
   join(targetRoot, 'codex'),
   (target) => writeCodexManifest(target, manifest, codexInterface),
@@ -56,20 +75,8 @@ console.log(
 function buildStandard() {
   const target = join(targetRoot, 'standard')
   stageSharedContent(target)
-  // Old store extensions install this exact standalone skill name from main.
-  // Retain the alias for one store release cycle; native host packages use only current names.
-  const alias = join(target, 'skills/figma-canvas-authoring')
-  cpSync(join(target, 'skills/design-in-figma'), alias, { recursive: true })
-  const skillPath = join(alias, 'SKILL.md')
-  writeFileSync(
-    skillPath,
-    readFileSync(skillPath, 'utf8')
-      .replace(/^name: design-in-figma$/m, 'name: figma-canvas-authoring')
-      .replace(
-        /^description: >-\n/m,
-        'description: >-\n  Legacy compatibility entry. Use only when design-in-figma is not installed; otherwise use design-in-figma.\n'
-      )
-  )
+  // Old setup commands select both standalone names; a partial match silently skips the other.
+  cpSync(join(srcRoot, 'standalone'), join(target, 'skills'), { recursive: true })
   writeJson(join(target, 'plugin.json'), manifest)
   writeJson(join(target, 'mcp.json'), portableMcp)
 }
@@ -123,18 +130,46 @@ function buildDev(marketplaces) {
     },
     {
       mcpServers: {
-        [devName]: {
-          command: 'node',
-          args: [join(root, 'packages/mcp-server/dist/cli.mjs')],
-          tool_timeout_sec: codexMcpSettings.tool_timeout_sec,
-          env: {
-            TEMPAD_MCP_DEV_CHECKOUT: root,
-            TEMPAD_MCP_MAX_ASSET_STORE_BYTES: String(devMaxAssetStoreBytes)
-          }
-        }
+        [devName]: fixture
+          ? {
+              ...nativeFixtureServer(fixture, codexMcpSettings.tool_timeout_sec),
+              ...codexMcpSettings
+            }
+          : {
+              command: 'node',
+              args: [join(root, 'packages/mcp-server/dist/cli.mjs')],
+              ...codexMcpSettings,
+              env: {
+                TEMPAD_MCP_DEV_CHECKOUT: root,
+                TEMPAD_MCP_MAX_ASSET_STORE_BYTES: String(devMaxAssetStoreBytes)
+              }
+            }
       }
     }
   )
+
+  if (fixture) writeJson(join(devRoot, 'runtime-fixture.json'), { descriptor: fixturePath })
+  else {
+    const checkout = realpathSync(root)
+    writeJson(join(devRoot, 'clients/shared/runtime-profile.json'), {
+      checkout,
+      id: checkoutProfile(checkout).id,
+      serverName: devName
+    })
+  }
+  const hooks = readJson(join(devRoot, 'clients/claude/hooks.json'))
+  for (const entries of Object.values(hooks.hooks)) {
+    for (const entry of entries) {
+      for (const hook of entry.hooks) {
+        if (fixture)
+          hook.command = `TEMPAD_MCP_RUNTIME_DIR=${shellQuote(fixture.env.TEMPAD_MCP_RUNTIME_DIR)} ${hook.command}`
+        else
+          hook.command +=
+            ' --runtime-profile "${CLAUDE_PLUGIN_ROOT}/clients/shared/runtime-profile.json"'
+      }
+    }
+  }
+  writeJson(join(devRoot, 'clients/claude/hooks.json'), hooks)
 
   const codexMarketplace = structuredClone(marketplaces.codex)
   codexMarketplace.name = devName

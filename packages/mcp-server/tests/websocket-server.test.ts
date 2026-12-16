@@ -1,6 +1,9 @@
+import { TEMPAD_MCP_BRIDGE_SUBPROTOCOL } from '@tempad-dev/shared'
+import { once } from 'node:events'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket, WebSocketServer } from 'ws'
 
+import { getMcpServerConfig } from '../src/config'
 import { createExtensionOriginPolicy } from '../src/security'
 import { startExtensionWebSocketServer } from '../src/websocket-server'
 
@@ -8,31 +11,66 @@ const STORE_ORIGIN = 'chrome-extension://lgoeakbaikpkihoiphamaeopmliaimpc'
 const servers: WebSocketServer[] = []
 
 afterEach(async () => {
+  vi.unstubAllEnvs()
   await Promise.all(servers.splice(0).map(closeServer))
 })
 
 describe('extension WebSocket server', () => {
-  it('rejects unknown subprotocols before registering a connection', async () => {
+  it('accepts payloads at the configured byte limit and closes above it', async () => {
+    vi.stubEnv('TEMPAD_MCP_MAX_PAYLOAD_BYTES', '64')
     const started = await startExtensionWebSocketServer({
-      maxConnections: 2,
-      maxPayloadBytes: 1024,
+      maxConnections: 1,
+      maxPayloadBytes: getMcpServerConfig().maxPayloadBytes,
       originPolicy: createExtensionOriginPolicy(STORE_ORIGIN),
       portCandidates: [0]
     })
     servers.push(started.server)
-    const connection = vi.fn()
-    started.server.on('connection', connection)
-    const socket = new WebSocket(`ws://127.0.0.1:${started.port}/`, 'unknown', {
+    const connected = once(started.server, 'connection')
+    const socket = new WebSocket(`ws://127.0.0.1:${started.port}/`, TEMPAD_MCP_BRIDGE_SUBPROTOCOL, {
       origin: STORE_ORIGIN
     })
-    await expect(
-      new Promise((resolve, reject) => {
-        socket.once('open', resolve)
-        socket.once('error', reject)
-      })
-    ).rejects.toThrow('401')
-    expect(connection).not.toHaveBeenCalled()
+    try {
+      await waitForOpen(socket)
+      const [peer] = (await connected) as [WebSocket]
+      for (const payload of ['x'.repeat(63), 'é'.repeat(32)]) {
+        const message = once(peer, 'message')
+        socket.send(payload)
+        expect((await message)[0].toString()).toBe(payload)
+      }
+      const error = once(peer, 'error')
+      const closed = once(socket, 'close')
+      socket.send('é'.repeat(32) + 'x')
+      expect((await error)[0]).toMatchObject({ code: 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH' })
+      expect((await closed)[0]).toBe(1009)
+    } finally {
+      socket.terminate()
+    }
   })
+
+  it.each(['', 'unknown'])(
+    'rejects unsupported protocol offers before registration (%j)',
+    async (protocol) => {
+      const started = await startExtensionWebSocketServer({
+        maxConnections: 2,
+        maxPayloadBytes: 1024,
+        originPolicy: createExtensionOriginPolicy(STORE_ORIGIN),
+        portCandidates: [0]
+      })
+      servers.push(started.server)
+      const connection = vi.fn()
+      started.server.on('connection', connection)
+      const socket = new WebSocket(`ws://127.0.0.1:${started.port}/`, protocol ? [protocol] : [], {
+        origin: STORE_ORIGIN
+      })
+      await expect(
+        new Promise((resolve, reject) => {
+          socket.once('open', resolve)
+          socket.once('error', reject)
+        })
+      ).rejects.toThrow('401')
+      expect(connection).not.toHaveBeenCalled()
+    }
+  )
   it('accepts the configured extension Origin and rejects web Origins and query paths', async () => {
     const onRejectedHandshake = vi.fn()
     const started = await startExtensionWebSocketServer({
@@ -44,9 +82,13 @@ describe('extension WebSocket server', () => {
     })
     servers.push(started.server)
 
-    const accepted = new WebSocket(`ws://127.0.0.1:${started.port}/`, {
-      origin: STORE_ORIGIN
-    })
+    const accepted = new WebSocket(
+      `ws://127.0.0.1:${started.port}/`,
+      TEMPAD_MCP_BRIDGE_SUBPROTOCOL,
+      {
+        origin: STORE_ORIGIN
+      }
+    )
     await waitForOpen(accepted)
     accepted.close()
     await waitForClose(accepted)
@@ -94,7 +136,9 @@ describe('extension WebSocket server', () => {
     })
     servers.push(started.server)
 
-    const first = new WebSocket(`ws://127.0.0.1:${started.port}/`, { origin: STORE_ORIGIN })
+    const first = new WebSocket(`ws://127.0.0.1:${started.port}/`, TEMPAD_MCP_BRIDGE_SUBPROTOCOL, {
+      origin: STORE_ORIGIN
+    })
     await waitForOpen(first)
     await expect(rejectionStatus(`ws://127.0.0.1:${started.port}/`, STORE_ORIGIN)).resolves.toBe(
       401
@@ -103,9 +147,13 @@ describe('extension WebSocket server', () => {
 
     first.close()
     await waitForClose(first)
-    const replacement = new WebSocket(`ws://127.0.0.1:${started.port}/`, {
-      origin: STORE_ORIGIN
-    })
+    const replacement = new WebSocket(
+      `ws://127.0.0.1:${started.port}/`,
+      TEMPAD_MCP_BRIDGE_SUBPROTOCOL,
+      {
+        origin: STORE_ORIGIN
+      }
+    )
     await waitForOpen(replacement)
     replacement.close()
     await waitForClose(replacement)
@@ -150,7 +198,7 @@ function waitForClose(socket: WebSocket): Promise<void> {
 
 function rejectionStatus(url: string, origin: string): Promise<number | undefined> {
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(url, { origin })
+    const socket = new WebSocket(url, TEMPAD_MCP_BRIDGE_SUBPROTOCOL, { origin })
     socket.once('open', () => {
       socket.close()
       reject(new Error('Expected WebSocket handshake rejection.'))

@@ -5,6 +5,8 @@ import type {
   CanvasVariableValue
 } from '@tempad-dev/shared'
 
+import { readFigmaFileKey } from '../figma-session'
+
 export type CatalogComponentProperty = {
   name: string
   type: 'boolean' | 'instance' | 'text' | 'variant'
@@ -87,15 +89,24 @@ export type CatalogEntry =
 export type DesignSystemCatalog = {
   componentReferences: Map<string, CanvasDesignReference>
   id: string
-  fileKey?: string
+  scope: CatalogScope
   entries: Map<string, CatalogEntry>
   orderedEntries: CatalogEntry[]
+  positions: Map<CatalogEntry['kind'], number[]>
   tags: Map<string, CatalogComponent>
   warnings: string[]
 }
 
 const catalogs = new Map<string, DesignSystemCatalog>()
 const MAX_CATALOGS = 8
+
+type CatalogScope = string | object | undefined
+
+export function readCatalogScope(): CatalogScope {
+  if (typeof figma === 'undefined') return undefined
+  // Root IDs are only unique within a file. Compare the live document object instead.
+  return readFigmaFileKey(figma) ?? figma.root ?? figma
+}
 
 function resourceSlug(name: string): string {
   return name
@@ -144,14 +155,24 @@ function withResourceAliases(entries: CatalogEntry[]): CatalogEntry[] {
 
 export function registerDesignSystemCatalog(
   entries: CatalogEntry[],
-  fileKey?: string,
-  orderedRefs = entries.filter((entry) => entry.kind !== 'mode').map((entry) => entry.ref),
-  warnings: string[] = []
+  {
+    orderedRefs = entries.filter((entry) => entry.kind !== 'mode').map((entry) => entry.ref),
+    warnings = []
+  }: { orderedRefs?: string[]; warnings?: string[] } = {}
 ): DesignSystemCatalog {
   entries = withResourceAliases(entries)
   const id = `ds_${crypto.randomUUID()}`
   const components = entries.filter((entry) => entry.kind === 'component')
   const entriesByRef = new Map(entries.map((entry) => [entry.ref, entry]))
+  // A cursor can start anywhere, including at a position no previous page returned.
+  const positions = new Map<CatalogEntry['kind'], number[]>()
+  const orderedEntries = orderedRefs.map((ref, index) => {
+    const entry = entriesByRef.get(ref)!
+    const offsets = positions.get(entry.kind)
+    if (offsets) offsets.push(index)
+    else positions.set(entry.kind, [index])
+    return entry
+  })
   const catalog = {
     componentReferences: new Map(
       components
@@ -163,9 +184,10 @@ export function registerDesignSystemCatalog(
         )
     ),
     id,
-    ...(fileKey ? { fileKey } : {}),
+    scope: readCatalogScope(),
     entries: entriesByRef,
-    orderedEntries: orderedRefs.map((ref) => entriesByRef.get(ref)!),
+    orderedEntries,
+    positions,
     tags: new Map(components.map((entry) => [entry.tag, entry])),
     warnings: [...warnings]
   }
@@ -176,12 +198,9 @@ export function registerDesignSystemCatalog(
   return catalog
 }
 
-export function requireDesignSystemCatalog(
-  id: string,
-  fileKey?: string | null
-): DesignSystemCatalog {
+export function requireDesignSystemCatalog(id: string): DesignSystemCatalog {
   const catalog = catalogs.get(id)
-  if (!catalog || (catalog.fileKey && catalog.fileKey !== fileKey)) {
+  if (!catalog || catalog.scope !== readCatalogScope()) {
     throw new Error(`Unknown or expired design-system catalog: ${id}`)
   }
   catalogs.delete(id)

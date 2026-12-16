@@ -1,7 +1,8 @@
 import { createConfig } from './eslint.shared'
 
 export default [
-  ...createConfig(import.meta.url),
+  // Vue file discovery runs before ESLint applies ignores. Keep local runtime fixtures out of it.
+  ...createConfig(import.meta.url, './packages/'),
   // Generated agent plugin targets are verbatim copies; lint agent-plugin/src/ instead.
   { ignores: ['agent-plugin/targets/**'] },
   {

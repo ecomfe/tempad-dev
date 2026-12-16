@@ -37,9 +37,8 @@ export class PluginSandboxClient {
   readonly #pending = new Map<number, PendingRequest>()
 
   #connectPromise: Promise<MessagePort> | null = null
-  #iframe: HTMLIFrameElement | null = null
+  #frame: { element: HTMLIFrameElement; dispose: (error: Error) => void } | null = null
   #nextId = 0
-  #port: MessagePort | null = null
 
   constructor(sandboxUrl: string) {
     const url = new URL(sandboxUrl)
@@ -60,7 +59,12 @@ export class PluginSandboxClient {
       )
     }
 
-    const port = await this.#connect()
+    if (this.#frame && !this.#frame.element.isConnected) this.#disconnect()
+    const connection = (this.#connectPromise ??= this.#createConnection())
+    const port = await connection
+    if (connection !== this.#connectPromise) {
+      throw new Error('Plugin sandbox connection was reset before sending the request.')
+    }
     const id = this.#nextId
     this.#nextId += 1
 
@@ -97,16 +101,8 @@ export class PluginSandboxClient {
     this.#reset(new Error('Plugin sandbox client was disposed.'))
   }
 
-  async #connect(): Promise<MessagePort> {
-    if (this.#port) return this.#port
-    if (this.#connectPromise) return await this.#connectPromise
-
-    this.#connectPromise = this.#createConnection()
-    try {
-      return await this.#connectPromise
-    } finally {
-      this.#connectPromise = null
-    }
+  #disconnect(): void {
+    this.#reset(new PluginSandboxError('worker-message-error', 'Plugin sandbox was disconnected.'))
   }
 
   #createConnection(): Promise<MessagePort> {
@@ -121,32 +117,24 @@ export class PluginSandboxClient {
         iframe.src = this.#sandboxUrl
       }
       iframe.setAttribute('aria-hidden', 'true')
-      this.#iframe = iframe
 
       let port: MessagePort | null = null
-      let settled = false
-      const cleanup = () => {
+      const cleanupHandshake = () => {
         clearTimeout(timer)
         window.removeEventListener('message', onReady)
       }
-      const fail = (error: Error) => {
-        if (settled) return
-        settled = true
-        cleanup()
-        port?.close()
-        iframe.remove()
-        if (this.#iframe === iframe) this.#iframe = null
-        reject(error)
-      }
       const timer = setTimeout(
-        () => fail(new Error(`Plugin sandbox connection timed out after ${CONNECT_TIMEOUT_MS}ms.`)),
+        () =>
+          this.#reset(
+            new Error(`Plugin sandbox connection timed out after ${CONNECT_TIMEOUT_MS}ms.`)
+          ),
         CONNECT_TIMEOUT_MS
       )
       const onReady = (event: MessageEvent) => {
-        if (event.source !== iframe.contentWindow || event.origin !== 'null') return
+        if (port || event.source !== iframe.contentWindow || event.origin !== 'null') return
         if (event.data?.type !== PLUGIN_SANDBOX_MESSAGE.ready) return
         if (event.data?.version !== PLUGIN_SANDBOX_PROTOCOL_VERSION) {
-          fail(new Error('Plugin sandbox protocol version mismatch.'))
+          this.#reset(new Error('Plugin sandbox protocol version mismatch.'))
           return
         }
 
@@ -154,16 +142,8 @@ export class PluginSandboxClient {
         port = channel.port1
         port.onmessage = ({ data }: MessageEvent<unknown>) => {
           if (isConnectedMessage(data)) {
-            if (settled) return
-            const connectedPort = port
-            if (!connectedPort) {
-              fail(new Error('Plugin sandbox connection port is unavailable.'))
-              return
-            }
-            settled = true
-            cleanup()
-            this.#port = connectedPort
-            resolve(connectedPort)
+            cleanupHandshake()
+            resolve(channel.port1)
             return
           }
           this.#handleResponse(data)
@@ -184,7 +164,36 @@ export class PluginSandboxClient {
         )
       }
 
+      // A port can silently lose its peer when the iframe is removed or navigates.
+      const observer = new MutationObserver(() => {
+        if (!iframe.isConnected) return this.#disconnect()
+        // Even an empty srcdoc overrides the extension URL and its broker.
+        if (iframe.hasAttribute('srcdoc')) {
+          this.#reset(
+            new PluginSandboxError('protocol-error', 'Plugin sandbox document was replaced.')
+          )
+        }
+      })
+      iframe.onload = () => {
+        iframe.onload = () => this.#disconnect()
+      }
+      this.#frame = {
+        element: iframe,
+        dispose: (error) => {
+          observer.disconnect()
+          iframe.onload = null
+          cleanupHandshake()
+          if (port) {
+            port.onmessage = port.onmessageerror = null
+            port.close()
+          }
+          iframe.remove()
+          reject(error)
+        }
+      }
       window.addEventListener('message', onReady)
+      observer.observe(document.documentElement, { childList: true })
+      observer.observe(iframe, { attributeFilter: ['srcdoc'] })
       document.documentElement.append(iframe)
     })
   }
@@ -209,10 +218,8 @@ export class PluginSandboxClient {
   }
 
   #reset(error: Error): void {
-    this.#port?.close()
-    this.#port = null
-    this.#iframe?.remove()
-    this.#iframe = null
+    this.#frame?.dispose(error)
+    this.#frame = null
     this.#connectPromise = null
 
     for (const pending of this.#pending.values()) {

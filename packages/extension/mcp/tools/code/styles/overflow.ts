@@ -1,49 +1,63 @@
 import { isVectorLikeNode } from '@/mcp/semantic-tree'
 import { toDecimalPlace } from '@/utils/number'
 
-import type { LayoutBounds, OverflowDirection, StyleMap } from './types'
+import type { GetCodeCacheContext } from '../cache'
+import type { LayoutBounds, StyleMap } from './types'
 
-export function applyOverflowStyles(
-  style: StyleMap,
-  node?: SceneNode,
-  cachedOverflow?: OverflowInfo
-): StyleMap {
-  if (!node || !('overflowDirection' in node)) return style
-  if (isVectorLikeNode(node)) return style
+export function applyOverflowStyles(style: StyleMap, node?: SceneNode): StyleMap {
+  if (!node || isVectorLikeNode(node)) return style
 
-  const dir = getOverflowDirection(node)
-  const next = style
-  const hasOverflow = (prop: 'overflow' | 'overflow-x' | 'overflow-y') => !!next[prop]
-  const overflowInfo = cachedOverflow ?? computeChildOverflow(node)
-
-  // Explicit scroll settings take precedence.
-  if (dir && dir !== 'NONE') {
-    if (dir === 'HORIZONTAL') {
-      if (!hasOverflow('overflow-x')) next['overflow-x'] = 'auto'
-      if (hasClipsContent(node) && overflowInfo.y) {
-        if (!hasOverflow('overflow-y')) next['overflow-y'] = 'hidden'
-      }
-    } else if (dir === 'VERTICAL') {
-      if (!hasOverflow('overflow-y')) next['overflow-y'] = 'auto'
-      if (hasClipsContent(node) && overflowInfo.x) {
-        if (!hasOverflow('overflow-x')) next['overflow-x'] = 'hidden'
-      }
-    } else {
-      if (!hasOverflow('overflow')) next.overflow = 'auto'
-      // clipsContent is satisfied by scrolling on both axes.
-    }
-    return next
+  const dir = 'overflowDirection' in node ? node.overflowDirection : undefined
+  if (dir === 'BOTH') {
+    style.overflow ||= 'auto'
+    return style
   }
+  // A full-size child can paint across a rounded corner or cast a shadow outside its box.
+  const clip = clipsChildren(node)
 
-  // No explicit scroll; only add hidden when clipsContent is on AND children overflow.
-  if (hasClipsContent(node) && (overflowInfo.x || overflowInfo.y)) {
-    if (!hasOverflow('overflow')) next.overflow = 'hidden'
+  // Explicit scrolling takes precedence over clipping on that axis.
+  if (dir === 'HORIZONTAL') {
+    style['overflow-x'] ||= 'auto'
+    if (clip) style['overflow-y'] ||= 'hidden'
+  } else if (dir === 'VERTICAL') {
+    style['overflow-y'] ||= 'auto'
+    if (clip) style['overflow-x'] ||= 'hidden'
+  } else if (clip) {
+    style.overflow ||= 'hidden'
   }
-
-  return next
+  return style
 }
 
 type OverflowInfo = { x: boolean; y: boolean }
+
+// Each transformed edge contributes independently to an axis. The minimum
+// corner includes just the negative contributions, the maximum the positive.
+function axisMin(u: number, v: number, offset: number): number {
+  return Math.min(0, u) + Math.min(0, v) + offset
+}
+
+function axisMax(u: number, v: number, offset: number): number {
+  return Math.max(0, u) + Math.max(0, v) + offset
+}
+
+function axisOverflows(u: number, v: number, offset: number, size: number): boolean {
+  return axisMin(u, v, offset) < -0.5 || axisMax(u, v, offset) > size + 0.5
+}
+
+export function getChildOverflow(
+  node: SceneNode,
+  cache?: GetCodeCacheContext,
+  checkpoint = cache?.checkpoint
+): OverflowInfo {
+  checkpoint?.()
+  const cached = cache?.childOverflow.get(node)
+  if (cached) return cached
+  const overflow = hasClipsContent(node)
+    ? computeChildOverflow(node, checkpoint)
+    : { x: false, y: false }
+  cache?.childOverflow.set(node, overflow)
+  return overflow
+}
 
 export function computeChildOverflow(node: SceneNode, checkpoint?: () => void): OverflowInfo {
   checkpoint?.()
@@ -64,17 +78,10 @@ export function computeChildOverflow(node: SceneNode, checkpoint?: () => void): 
       // child; only geometry work can stop until that choice is established.
       if (overflow.x && overflow.y) continue
       const [[a, c, x], [b, d, y]] = transform
-      for (const [u, v] of [
-        [0, 0],
-        [child.width, 0],
-        [0, child.height],
-        [child.width, child.height]
-      ]) {
-        const left = a * u + c * v + x
-        const top = b * u + d * v + y
-        overflow.x ||= left < -0.5 || left > width + 0.5
-        overflow.y ||= top < -0.5 || top > height + 0.5
-      }
+      const w = child.width
+      const h = child.height
+      overflow.x ||= axisOverflows(a * w, c * h, x, width)
+      overflow.y ||= axisOverflows(b * w, d * h, y, height)
     }
     checkpoint?.()
     return overflow
@@ -141,18 +148,11 @@ function getLayoutBounds(node: SceneNode): LayoutBounds | null {
     if ('width' in node && 'height' in node) {
       const width = node.width
       const height = node.height
-      const points = [
-        applyTransform(transform, 0, 0),
-        applyTransform(transform, width, 0),
-        applyTransform(transform, 0, height),
-        applyTransform(transform, width, height)
-      ]
-      const xs = points.map((p) => p[0])
-      const ys = points.map((p) => p[1])
-      const minX = Math.min(...xs)
-      const maxX = Math.max(...xs)
-      const minY = Math.min(...ys)
-      const maxY = Math.max(...ys)
+      const [[a, c, x], [b, d, y]] = transform
+      const minX = axisMin(a * width, c * height, x)
+      const maxX = axisMax(a * width, c * height, x)
+      const minY = axisMin(b * width, d * height, y)
+      const maxY = axisMax(b * width, d * height, y)
       return {
         x: toDecimalPlace(minX),
         y: toDecimalPlace(minY),
@@ -165,26 +165,14 @@ function getLayoutBounds(node: SceneNode): LayoutBounds | null {
   return null
 }
 
-function getOverflowDirection(
-  node: SceneNode & { overflowDirection: unknown }
-): OverflowDirection | undefined {
-  const direction = node.overflowDirection
-  if (
-    direction === 'NONE' ||
-    direction === 'HORIZONTAL' ||
-    direction === 'VERTICAL' ||
-    direction === 'BOTH'
-  ) {
-    return direction
-  }
-  return undefined
+function clipsChildren(node: SceneNode): boolean {
+  if (!hasClipsContent(node) || !('children' in node) || !node.children.length) return false
+  const { width, height } = node
+  if (Number.isFinite(width) && Number.isFinite(height)) return width > 0 && height > 0
+  const bounds = getLayoutBounds(node)
+  return !!bounds && bounds.width > 0 && bounds.height > 0
 }
 
 function hasClipsContent(node: SceneNode): boolean {
   return 'clipsContent' in node && node.clipsContent === true
-}
-
-function applyTransform(transform: Transform, x: number, y: number): [number, number] {
-  const [[a, c, e], [b, d, f]] = transform
-  return [a * x + c * y + e, b * x + d * y + f]
 }

@@ -40,7 +40,9 @@ watch(
 )
 
 onScopeDispose(() => clearTimeout(settleTimer))
+</script>
 
+<script lang="ts">
 // The source is two 240 × 300 rectangles in a y-sheared coordinate system.
 // Their (120, 150) offset leaves an L after intersection removal. Preserve the
 // source's five rounded corner runs, then move their vertices with the rectangle
@@ -76,7 +78,7 @@ function pathAt(inset: number): string {
     .join(' ')
 }
 
-const restingPath = pathAt(0)
+const restingPath = cornerRuns.join(' ')
 // The visible L arms range from 90 to 150 source units (120 at rest): ±25%.
 // Move the outer plane and its cutout in opposite directions to expose the
 // overlap change even at the 20px status-bar size.

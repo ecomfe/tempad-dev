@@ -24,6 +24,7 @@ import {
   type CanvasOverlayFrame
 } from '@/mcp/canvas-overlay'
 import { getContainingPage } from '@/mcp/local-resources'
+import { readTabRecords, saveTabRecords } from '@/mcp/tab-records'
 import { getCanvas } from '@/utils/figma'
 
 const props = defineProps<{
@@ -31,6 +32,7 @@ const props = defineProps<{
   anchor: SceneNode | null
   sessionId: string
   restored?: boolean
+  reviewAnchors?: ReadonlyMap<string, string | null>
   actionResult?: DesignActionResult | null
   sendFeedback?: (feedback: DesignFeedback) => Promise<DesignActionResult>
   closeReview?: (taskId: string) => Promise<void>
@@ -45,6 +47,7 @@ const stoppable = computed(
 const dismissBlocked = shallowRef(false)
 const feedbackComponent = shallowRef<InstanceType<typeof DesignTaskFeedback> | null>(null)
 const finishing = shallowRef(false)
+const cancelledCleanupFailed = shallowRef(false)
 const confirmationOpen = shallowRef(false)
 
 function requestStop() {
@@ -74,6 +77,7 @@ const dismissed = shallowRef(false)
 let exitTimer: ReturnType<typeof setTimeout> | undefined
 
 async function done(confirmed = false) {
+  if (finishing.value) return
   if (
     !confirmed &&
     props.task?.status === 'completed' &&
@@ -83,21 +87,25 @@ async function done(confirmed = false) {
     return
   }
   const taskId = props.task?.taskId
-  if (!taskId || stoppable.value || dismissBlocked.value || exitPhase.value || finishing.value)
-    return
+  if (!taskId || stoppable.value || dismissBlocked.value || exitPhase.value) return
   finishing.value = true
+  let cleared = false
   try {
     const completed = props.task?.status === 'completed'
     const close = completed && props.closeReview ? () => props.closeReview!(taskId) : undefined
     if (feedbackComponent.value) {
       if ((await feedbackComponent.value.prepareDismiss(close)) === false) return
     } else await close?.()
+    cleared = true
     if (props.task?.taskId !== taskId || stoppable.value || dismissBlocked.value) return
   } catch (error) {
     showError(error instanceof Error ? error.message : 'Could not close this review.')
     return
   } finally {
-    if (props.task?.taskId === taskId) finishing.value = false
+    if (props.task?.taskId === taskId) {
+      cancelledCleanupFailed.value = props.task.status === 'cancelled' && !cleared
+      finishing.value = false
+    }
   }
   const finish = () => {
     dismissed.value = true
@@ -123,6 +131,7 @@ watch(
       exitPhase.value = null
       dismissed.value = false
       finishing.value = false
+      cancelledCleanupFailed.value = false
       confirmationOpen.value = false
       retainedAnchor.value = null
     }
@@ -134,15 +143,29 @@ watch(
 const active = computed(() => props.task?.status === 'active' || props.task?.status === 'stopping')
 const local = computed(() => props.restored || props.task?.target.sessionId === props.sessionId)
 const taskAnchor = computed(() => props.anchor ?? retainedAnchor.value)
+const commentAnchors = computed(() => {
+  if (props.reviewAnchors) return props.reviewAnchors
+  const anchor = taskAnchor.value
+  return new Map(anchor && !anchor.removed && props.task ? [[anchor.id, props.task.taskId]] : [])
+})
 const hasAnchor = shallowRef(false)
 const visible = computed(
   () =>
     !!props.task &&
     !dismissed.value &&
     sameFile.value &&
-    (active.value || (local.value && (props.task.status !== 'cancelled' || hasAnchor.value)))
+    (active.value ||
+      (local.value &&
+        (props.task.status !== 'cancelled' || hasAnchor.value || cancelledCleanupFailed.value)))
 )
 const executing = computed(() => active.value && !!props.task?.operation)
+const showProgress = computed(() => {
+  if (!active.value) return false
+  const capabilities = props.task?.capabilities
+  if (!feedbackSupported.value || !capabilities) return true
+  // The queue alone cannot tell us whether the desktop turn is still running.
+  return executing.value || capabilities.steer || capabilities.interrupt
+})
 const canLocate = computed(() => visible.value && local.value && hasAnchor.value)
 function locate() {
   if (!canLocate.value) return
@@ -184,22 +207,32 @@ function locate() {
   }
 }
 
-const label = computed(() => {
+const activity = computed(() => {
   const name = props.task?.client?.name || 'The agent'
   if (props.task?.status === 'cancelled') return `${name}'s design task has stopped`
   if (props.task?.status === 'stopping') return `${name}'s design task is stopping…`
   if (props.task?.status === 'completed') return `${name} finished the design task`
   if (props.task && ['paused', 'expired', 'interrupted'].includes(props.task.status))
     return `${name}'s design task is paused`
+  if (!showProgress.value) return `${name}'s design task is active`
   if (!local.value) return `${name} is working in another tab`
   if (props.task?.operation === 'writing') return `${name} is updating the design`
   if (props.task?.operation === 'reading') return `${name} is reviewing the design`
   return `${name} is working on the design`
 })
 
-const panelDesigning = computed(() => props.task?.status === 'active' && local.value)
+const canvasState = computed(() =>
+  props.task?.status === 'active' ? (props.task.operation ?? 'active') : props.task?.status
+)
+const panelDesigning = computed(
+  () => showProgress.value && props.task?.status === 'active' && local.value
+)
 const panelLabel = computed(() =>
-  panelDesigning.value ? `${props.task?.client?.name || 'The agent'} is designing` : label.value
+  props.reviewAnchors
+    ? `${props.task?.title} · ${props.task?.status}`
+    : panelDesigning.value
+      ? `${props.task?.client?.name || 'The agent'} is designing`
+      : activity.value
 )
 
 onMounted(() => {
@@ -208,19 +241,26 @@ onMounted(() => {
     async () => {
       // Let the feedback child report restored drafts and pending edits before closing.
       await nextTick()
-      if (props.task?.status === 'cancelled' && local.value && !dismissed.value) void done()
+      // A failed clear needs an explicit retry, not its own busy-state transition.
+      if (
+        props.task?.status === 'cancelled' &&
+        local.value &&
+        !dismissed.value &&
+        !cancelledCleanupFailed.value
+      )
+        void done()
     },
     { immediate: true, flush: 'post' }
   )
 })
 
 const projection = shallowRef<{
-  clip: ReturnType<typeof canvasClipStyle>
-  anchor: { transform: string; width: string; height: string }
-  feedback: { left: string; top: string }
+  canvas: CanvasOverlayFrame['canvas']
+  anchor: CanvasOverlayFrame['bounds']
+  x: number
+  y: number
 } | null>(null)
 let stopObserving: (() => void) | undefined
-let previous = ''
 let lastFrame: CanvasOverlayFrame | null = null
 const positionStorageKey = 'tempad-dev:design-status-position'
 const positionKey = computed(() =>
@@ -242,16 +282,19 @@ useDraggable(toolbar, {
   onEnd: (_, event) => endDrag(event)
 })
 
+function savedPositions() {
+  return readTabRecords(positionStorageKey).filter(
+    (item): item is { key: string; x: number; y: number } =>
+      typeof item.key === 'string' && Number.isFinite(item.x) && Number.isFinite(item.y)
+  )
+}
+
 function savePosition() {
-  if (!positionKey.value) return
-  try {
-    window.sessionStorage.setItem(
-      positionStorageKey,
-      JSON.stringify({ key: positionKey.value, ...offset })
-    )
-  } catch {
-    // Moving the bar still works when tab storage is unavailable.
-  }
+  const key = positionKey.value
+  if (!key) return
+  const positions = savedPositions().filter((item) => item.key !== key)
+  if (offset.x || offset.y) positions.push({ key, ...offset })
+  saveTabRecords(positionStorageKey, positions.slice(-256))
 }
 
 function finishDrag(commit: boolean) {
@@ -287,8 +330,8 @@ function moveDrag(position: { x: number; y: number }, event: PointerEvent) {
   const element = toolbar.value
   if (!current || event.pointerId !== current.pointerId || !frame || !projected || !element) return
   if (event.buttons === 0) return finishDrag(true)
-  const originX = parseFloat(projected.feedback.left) - offset.x * frame.zoom
-  const originY = parseFloat(projected.feedback.top) - offset.y * frame.zoom
+  const originX = projected.anchor.x
+  const originY = projected.anchor.y - toolbarOffset
   // Clamp only the drag gesture; normal pan/zoom still follows the design anchor.
   const width = parseFloat(getComputedStyle(element).getPropertyValue('--tp-toolbar-width'))
   const left = Math.max(
@@ -345,41 +388,38 @@ function updateProjection(frame: CanvasOverlayFrame | null) {
     // Native nodes may disappear while the task is still running.
   }
   hasAnchor.value = !!projected
-  const next =
-    visible.value && local.value && frame && projected && pageId === frame.pageId
-      ? {
-          clip: canvasClipStyle(frame.canvas),
-          feedback: {
-            left: `${projected.x + offset.x * frame.zoom}px`,
-            top: `${projected.y - toolbarOffset + offset.y * frame.zoom}px`
-          },
-          anchor: {
-            transform: `translate(${projected.x}px, ${projected.y}px)`,
-            width: `${projected.width}px`,
-            height: `${projected.height}px`
-          }
-        }
-      : null
-  if (!next && drag) finishDrag(false)
-  const serialized = JSON.stringify(next)
-  if (serialized !== previous) {
-    previous = serialized
-    projection.value = next
+  if (!visible.value || !local.value || !frame || !projected || pageId !== frame.pageId) {
+    if (drag) finishDrag(false)
+    projection.value = null
+    return
   }
+  const { canvas, zoom } = frame
+  const x = projected.x + offset.x * zoom
+  const y = projected.y - toolbarOffset + offset.y * zoom
+  const last = projection.value
+  if (
+    last &&
+    last.x === x &&
+    last.y === y &&
+    last.anchor.x === projected.x &&
+    last.anchor.y === projected.y &&
+    last.anchor.width === projected.width &&
+    last.anchor.height === projected.height &&
+    last.canvas.left === canvas.left &&
+    last.canvas.top === canvas.top &&
+    last.canvas.width === canvas.width &&
+    last.canvas.height === canvas.height
+  )
+    return
+  projection.value = { canvas, anchor: projected, x, y }
 }
 
 watch(
   positionKey,
   (key) => {
     finishDrag(false)
-    offset = { x: 0, y: 0 }
-    try {
-      const saved = JSON.parse(window.sessionStorage.getItem(positionStorageKey) ?? 'null')
-      if (key && saved?.key === key && Number.isFinite(saved.x) && Number.isFinite(saved.y))
-        offset = { x: saved.x, y: saved.y }
-    } catch {
-      // Ignore an unavailable or malformed saved position.
-    }
+    const saved = key && savedPositions().find((item) => item.key === key)
+    offset = saved ? { x: saved.x, y: saved.y } : { x: 0, y: 0 }
     updateProjection(lastFrame)
   },
   { immediate: true }
@@ -393,7 +433,6 @@ watch(
   () => {
     stopObserving?.()
     stopObserving = undefined
-    previous = ''
     // Observe independently of visibility so an unavailable anchor can recover.
     if (!dismissed.value && local.value && (active.value || taskAnchor.value)) {
       stopObserving = observeCanvasOverlay(updateProjection)
@@ -424,7 +463,12 @@ onScopeDispose(() => {
         :disabled="!canLocate"
         @click.stop="locate"
       >
-        <span :class="{ 'tp-design-shimmer': panelDesigning }">{{ panelLabel }}</span>
+        <span :class="{ 'tp-design-shimmer': panelDesigning }">
+          <template v-if="reviewAnchors"
+            ><span class="tp-design-title">{{ task.title }}</span> · {{ task.status }}</template
+          >
+          <template v-else>{{ panelLabel }}</template>
+        </span>
       </button>
       <div ref="panelControls" class="tp-design-panel-actions" />
     </div>
@@ -434,13 +478,17 @@ onScopeDispose(() => {
       v-if="task && local && !dismissed"
       v-show="visible && (hasAnchor ? projection : !!panelControls)"
       :class="hasAnchor ? 'tp-design-overlay' : 'tp-design-panel-controls'"
-      :style="hasAnchor ? projection?.clip : undefined"
+      :style="projection ? canvasClipStyle(projection.canvas) : undefined"
     >
       <div
         v-if="active && projection?.anchor"
         class="tp-design-anchor"
         :class="{ 'tp-design-anchor-working': executing }"
-        :style="projection.anchor"
+        :style="{
+          translate: `${projection.anchor.x}px ${projection.anchor.y}px`,
+          width: `${projection.anchor.width}px`,
+          height: `${projection.anchor.height}px`
+        }"
         aria-hidden="true"
       />
       <div
@@ -452,25 +500,36 @@ onScopeDispose(() => {
           'tp-design-collapsing': exitPhase === 'collapsing',
           'tp-design-exiting': exitPhase === 'exiting'
         }"
-        :style="projection?.feedback"
+        :style="projection ? { translate: `${projection.x}px ${projection.y}px` } : undefined"
         @dblclick="resetPosition"
       >
         <TemPadLogo
           v-if="hasAnchor"
           class="tp-design-logo"
-          :loading="active && hasAnchor"
+          :loading="showProgress"
           aria-hidden="true"
         />
         <div class="tp-design-feedback-content" :inert="!!exitPhase">
-          <span v-if="hasAnchor" class="tp-design-anchor-label" role="status" aria-live="polite">
-            <span class="tp-design-label-text" :class="{ 'tp-design-shimmer': active }">{{
-              label
+          <span v-if="hasAnchor" class="tp-design-anchor-label">
+            <span
+              class="tp-design-label-text"
+              :class="{ 'tp-design-shimmer': showProgress }"
+              aria-hidden="true"
+            >
+              <template v-if="reviewAnchors"
+                ><span class="tp-design-title">{{ task.title }}</span> · {{ canvasState }}</template
+              >
+              <template v-else>{{ activity }}</template>
+            </span>
+            <span class="tp-design-live-label" role="status" aria-live="polite">{{
+              panelLabel
             }}</span>
           </span>
           <DesignTaskFeedback
             v-if="!exitPhase && feedbackSupported"
             ref="feedbackComponent"
             :canvas-enabled="visible && hasAnchor"
+            :review-anchors="commentAnchors"
             :task="task"
             :session-id="sessionId"
             :restored="restored"
@@ -483,7 +542,9 @@ onScopeDispose(() => {
             v-if="stoppable"
             class="tp-design-stop"
             :aria-label="task.status === 'stopping' ? 'Stopping design task' : 'Stop design task'"
-            data-tooltip="Stop design task"
+            :data-tooltip="
+              task.capabilities?.interrupt === false ? 'Stop editing in Figma' : 'Stop design task'
+            "
             data-tooltip-type="text"
             :disabled="task.status === 'stopping'"
             @pointerdown.stop
@@ -492,9 +553,10 @@ onScopeDispose(() => {
             Stop
           </Button>
           <Button
-            v-else-if="task.status === 'completed'"
+            v-else-if="task.status === 'completed' || cancelledCleanupFailed"
             class="tp-design-done"
-            :disabled="dismissBlocked || finishing || !!exitPhase"
+            :disabled="!finishing && (dismissBlocked || !!exitPhase)"
+            :aria-disabled="finishing || undefined"
             :data-tooltip="
               dismissBlocked ? 'Wait for comments to finish' : 'Finish task and clear comments'
             "
@@ -625,6 +687,8 @@ onScopeDispose(() => {
   pointer-events: auto;
 }
 .tp-design-anchored {
+  left: 0;
+  top: 0;
   cursor: default;
   touch-action: none;
   user-select: none;
@@ -664,6 +728,24 @@ onScopeDispose(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   font-weight: 500;
+}
+.tp-design-label-text:has(> .tp-design-title),
+.tp-design-locate > span:has(> .tp-design-title) {
+  display: flex;
+  white-space: pre;
+}
+.tp-design-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tp-design-live-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .tp-design-stop,
 .tp-design-done {

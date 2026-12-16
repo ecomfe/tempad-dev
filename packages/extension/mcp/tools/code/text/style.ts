@@ -27,22 +27,19 @@ export function resolveRunAttrs(
   fills: ResolvedFill[]
 ): Record<string, string> {
   const style: Record<string, string> = {}
-  let visibleSolid: Extract<ResolvedFill, { type: 'SOLID' }> | undefined
-  let hasVisiblePaint = false
-  for (const fill of fills) {
-    if (!isRenderablePaint(fill.raw)) continue
-    hasVisiblePaint = true
-    if (fill.type === 'SOLID') {
-      visibleSolid = fill
-      break
-    }
-  }
+  const visible = fills.filter((fill) => isRenderablePaint(fill.raw))
+  const front = visible.at(-1)
+  const composited =
+    front &&
+    visible.length > 1 &&
+    ((front.raw.opacity ?? 1) < 1 ||
+      (front.raw.blendMode !== undefined && front.raw.blendMode !== 'NORMAL'))
 
-  if (visibleSolid) {
-    const val = formatHexAlpha(visibleSolid.raw.color, visibleSolid.raw.opacity ?? 1)
-    const colorValue = constructCssVar(visibleSolid.token, val)
+  if (front?.type === 'SOLID' && !composited) {
+    const val = formatHexAlpha(front.raw.color, front.raw.opacity ?? 1)
+    const colorValue = constructCssVar(front.token, val)
     if (colorValue) style.color = colorValue
-  } else if (fills.length === 0 || !hasVisiblePaint) {
+  } else if (!front) {
     style.color = 'transparent'
   }
 
@@ -102,7 +99,7 @@ export function resolveTokens(
       field,
       readers
     )
-    const token = variableToTokenRef(variable)
+    const token = variableToTokenRef(variable, readers)
     if (token) typography[field] = token
   })
 
@@ -110,7 +107,8 @@ export function resolveTokens(
   const fills: ResolvedFill[] = fillRaw.map((paint) => {
     if (paint.type === 'SOLID') {
       const colorToken = variableToTokenRef(
-        resolveVariableAlias(paint.boundVariables?.color, readers)
+        resolveVariableAlias(paint.boundVariables?.color, readers),
+        readers
       )
       return { type: 'SOLID', token: colorToken, raw: paint }
     }
@@ -225,8 +223,13 @@ function constructCssVar(token?: TokenRef | null, fallback?: string): string | u
   return fallback?.trim() || undefined
 }
 
-function variableToTokenRef(variable: Variable | null): TokenRef | null {
-  return variable ? { id: variable.id, name: variable.name } : null
+function variableToTokenRef(
+  variable: Variable | null,
+  readers?: FigmaLookupReaders
+): TokenRef | null {
+  return variable
+    ? { id: variable.id, name: readers?.variableNames?.get(variable.id) ?? variable.name }
+    : null
 }
 
 function formatLineHeightValue(lineHeight?: LineHeight): string | undefined {

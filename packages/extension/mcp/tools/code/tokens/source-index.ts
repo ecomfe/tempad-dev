@@ -1,4 +1,4 @@
-import { canonicalizeVarName, normalizeFigmaVarName } from '@/utils/css'
+import { getVariableCssName, variableSyntaxNames } from '@/utils/figma-variables'
 
 import { getVariableByIdCached } from '../../token/cache'
 
@@ -6,7 +6,8 @@ export function buildSourceNameIndex(
   candidateIds: Set<string>,
   cache: Map<string, Variable | null>,
   onAmbiguous?: (name: string) => void,
-  checkpoint?: () => void
+  checkpoint?: () => void,
+  variableNames?: ReadonlyMap<string, string>
 ): Map<string, string> {
   const index = new Map<string, string>()
   const ambiguous = new Set<string>()
@@ -31,23 +32,14 @@ export function buildSourceNameIndex(
 
     const cs = v.codeSyntax?.WEB?.trim()
     if (cs) {
-      let canonical = canonicalizeVarName(cs)
-      if (!canonical) {
-        const trimmed = cs.replace(/^[$@]/, '').trim()
-        if (/^[A-Za-z0-9 _-]+$/.test(trimmed)) {
-          const raw = trimmed.startsWith('--') ? trimmed.slice(2) : trimmed
-          canonical = normalizeFigmaVarName(raw)
-        }
-      }
-      if (canonical) addName(canonical, id)
-      // Match the normalized name that may appear in var(--...) outputs.
-      addName(normalizeFigmaVarName(cs), id)
-      // Non-var codeSyntax should also be matched (for example, rounded-2xl).
-      addName(cs, id)
+      // Literal codeSyntax can coincide with unrelated colors, lengths or classes.
+      // Per-node projection has already converted bound values to CSS references.
+      for (const name of variableSyntaxNames(cs)) addName(name, id)
     }
 
-    const figmaName = normalizeFigmaVarName(v.name ?? '')
-    addName(figmaName, id)
+    addName(getVariableCssName(v), id)
+    const distinct = variableNames?.get(id)
+    if (distinct) addName(distinct, id)
   }
 
   checkpoint?.()

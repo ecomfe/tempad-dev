@@ -35,6 +35,12 @@
       "allowedVersions": "<7"
     },
     {
+      "description": "Typecheck the MCP server against its minimum supported Node version.",
+      "matchFileNames": ["packages/mcp-server/package.json"],
+      "matchPackageNames": ["@types/node"],
+      "allowedVersions": "22.x"
+    },
+    {
       "description": "Vitest and its providers must use the same version.",
       "matchPackageNames": ["vitest", "@vitest/*"],
       "groupName": "vitest",

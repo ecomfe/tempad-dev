@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto'
-import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { request } from 'node:http'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { AssetStore } from '../src/asset-store'
 
 import { createAssetHttpServer } from '../src/asset-http-server'
+import { buildAssetFilename } from '../src/asset-utils'
 import { ASSET_DIR } from '../src/shared'
 
 type StoreMock = {
@@ -15,6 +17,7 @@ type StoreMock = {
 function createStoreMock(): AssetStore & StoreMock {
   return {
     list: vi.fn(() => []),
+    storedBytes: vi.fn(() => 0),
     has: vi.fn(() => false),
     get: vi.fn(),
     upsert: vi.fn(),
@@ -46,38 +49,107 @@ afterEach(() => {
 })
 
 describe('asset-http-server', () => {
-  it('accepts short hashes only on the legacy capability and refuses full-content collisions', async () => {
+  it('reuses the exact port and capability, and refuses a conflicting listener', async () => {
+    const store = createStoreMock()
+    const options = { accessToken: 'a'.repeat(64) }
+    const first = createAssetHttpServer(store, options)
+    await first.start()
+    const base = first.getBaseUrl()
+    const port = Number(new URL(base).port)
+    const conflict = createAssetHttpServer(store, { ...options, port })
+    await expect(conflict.start()).rejects.toMatchObject({ code: 'EADDRINUSE' })
+    first.stop()
+    const second = createAssetHttpServer(store, { ...options, port })
+    await second.start()
+    try {
+      expect(second.getBaseUrl()).toBe(base)
+      expect((await fetch(assetUrl(base))).status).toBe(404)
+      expect(
+        (await fetch(assetUrl(base), { headers: { Origin: 'https://other.invalid' } })).status
+      ).toBe(403)
+    } finally {
+      second.stop()
+    }
+  })
+
+  it('fences new transfers during recovery without affecting authentication or admitted uploads', async () => {
+    const store = createStoreMock()
+    let admit = true
+    const body = Buffer.from('admitted asset')
+    const hash = createHash('sha256').update(body).digest('hex')
+    const filename = `${hash}.png`
+    const server = createAssetHttpServer(store, { admit: () => admit })
+    await server.start()
+    createdPaths.push(join(ASSET_DIR, filename))
+    const url = `${server.getBaseUrl()}/assets/${filename}`
+    const upload = request(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'image/png', 'Content-Length': body.length }
+    })
+    const uploaded = new Promise<number | undefined>((resolve, reject) => {
+      upload.once('error', reject)
+      upload.once('response', (response) => {
+        response.resume()
+        resolve(response.statusCode)
+      })
+    })
+    void uploaded.catch(() => {})
+    try {
+      expect(server.pendingTransfers).toBe(0)
+      upload.write(body.subarray(0, 1))
+      await vi.waitFor(() => expect(server.pendingTransfers).toBe(1))
+      store.get.mockClear()
+      admit = false
+      expect((await fetch(url)).status).toBe(503)
+      expect(
+        (await fetch(url, { method: 'POST', headers: { 'Content-Type': 'image/png' }, body }))
+          .status
+      ).toBe(503)
+      expect(store.get).not.toHaveBeenCalled()
+      upload.end(body.subarray(1))
+      expect(await uploaded).toBe(201)
+      await vi.waitFor(() => expect(server.pendingTransfers).toBe(0))
+      admit = true
+      expect((await fetch(url)).status).toBe(404)
+      expect(store.get).toHaveBeenCalledWith(hash)
+    } finally {
+      upload.destroy()
+      server.stop()
+    }
+  })
+
+  it('uploads and downloads an image subtype with a hyphen through its generated filename', async () => {
     const store = createStoreMock()
     const records = new Map<string, ReturnType<AssetStore['get']>>()
     store.get.mockImplementation((hash) => records.get(hash))
     store.upsert.mockImplementation((record) => records.set(record.hash, record))
-    const server = createAssetHttpServer(store)
+    const body = Buffer.from('icon bytes')
+    const hash = createHash('sha256').update(body).digest('hex')
+    const filename = buildAssetFilename(hash, 'image/x-icon')
+    const activity = vi.fn()
+    const server = createAssetHttpServer(store, { onActivity: activity })
     await server.start()
-    const hash = '55acb7b6'
-    const body = 'legacy-collision-59924'
-    const collidingBody = 'legacy-collision-69327'
-    const url = `${server.getBaseUrl(true)}/assets/${hash}`
-    createdPaths.push(join(ASSET_DIR, `${hash}.png`))
-    const upload = (text: string, target = url) =>
-      fetch(target, {
-        method: 'POST',
-        headers: { 'Content-Type': 'image/png' },
-        body: text
-      })
+    const url = `${server.getBaseUrl()}/assets/${filename}`
+    createdPaths.push(join(ASSET_DIR, filename))
     try {
-      expect(server.getBaseUrl(true)).not.toBe(server.getBaseUrl())
-      expect((await upload(body, `${server.getBaseUrl()}/assets/${hash}`)).status).toBe(400)
-      expect((await upload('wrong digest')).status).toBe(400)
-      expect((await upload(body)).status).toBe(201)
-      expect((await upload(body)).status).toBe(200)
-      expect((await upload(collidingBody)).status).toBe(409)
-      expect((await upload('wrong digest')).status).toBe(400)
-      expect(await (await fetch(url)).text()).toBe(body)
-      expect(readFileSync(join(ASSET_DIR, `${hash}.png`), 'utf8')).toBe(body)
+      const uploaded = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'image/x-icon' },
+        body
+      })
+      expect(uploaded.status).toBe(201)
+      expect(store.list).not.toHaveBeenCalled()
+      await vi.waitFor(() => expect(activity).toHaveBeenCalledTimes(2))
+      const downloaded = await fetch(url)
+      expect(downloaded.status).toBe(200)
+      expect(downloaded.headers.get('content-type')).toBe('image/x-icon')
+      expect(Buffer.from(await downloaded.arrayBuffer())).toEqual(body)
+      await vi.waitFor(() => expect(activity).toHaveBeenCalledTimes(4))
     } finally {
       server.stop()
     }
   })
+
   it('starts/stops and handles routing errors', async () => {
     const store = createStoreMock()
     const server = createAssetHttpServer(store)
@@ -289,6 +361,55 @@ describe('asset-http-server', () => {
     server.stop()
   })
 
+  it('preserves one asset path when concurrent uploads finish with different MIME types', async () => {
+    const store = createStoreMock()
+    const records = new Map<string, ReturnType<AssetStore['get']>>()
+    store.get.mockImplementation((hash) => records.get(hash))
+    store.upsert.mockImplementation((record) => records.set(record.hash, record))
+    const body = Buffer.from('concurrent image bytes')
+    const hash = createHash('sha256').update(body).digest('hex')
+    const firstPath = join(ASSET_DIR, `${hash}.png`)
+    createdPaths.push(firstPath, join(ASSET_DIR, `${hash}.jpg`))
+    const server = createAssetHttpServer(store)
+    await server.start()
+    const upload = (mimeType: string) => {
+      const uploading = request(`${server.getBaseUrl()}/assets/${hash}`, {
+        method: 'POST',
+        headers: { 'Content-Type': mimeType, 'Content-Length': body.length }
+      })
+      const completed = new Promise<number | undefined>((resolve, reject) => {
+        uploading.on('error', reject)
+        uploading.on('response', (response) => {
+          response.resume()
+          response.on('end', () => resolve(response.statusCode))
+        })
+      })
+      uploading.flushHeaders()
+      return { uploading, completed }
+    }
+    const first = upload('image/png')
+    const second = upload('image/jpeg')
+    try {
+      // Both bodies reserve a new upload before either asset exists.
+      await vi.waitFor(() => expect(store.get).toHaveBeenCalledTimes(2))
+      first.uploading.end(body)
+      expect(await first.completed).toBe(201)
+      second.uploading.end(body)
+      expect.soft(await second.completed).toBe(200)
+      expect.soft(records.get(hash)?.filePath).toBe(firstPath)
+      expect.soft(records.get(hash)?.mimeType).toBe('image/jpeg')
+      expect(readdirSync(ASSET_DIR).filter((name) => name.startsWith(hash))).toEqual([
+        `${hash}.png`
+      ])
+      expect(readFileSync(firstPath)).toEqual(body)
+    } finally {
+      first.uploading.destroy()
+      second.uploading.destroy()
+      await Promise.allSettled([first.completed, second.completed])
+      server.stop()
+    }
+  })
+
   it('returns hash mismatch and handles successful uploads', async () => {
     const store = createStoreMock()
     const server = createAssetHttpServer(store)
@@ -348,6 +469,7 @@ describe('asset-http-server', () => {
 
   it('rejects uploads that would exceed the aggregate asset quota', async () => {
     const store = createStoreMock()
+    store.storedBytes.mockReturnValue(5)
     store.list.mockReturnValue([
       {
         hash: '1111111111111111111111111111111111111111111111111111111111111111',
@@ -355,7 +477,7 @@ describe('asset-http-server', () => {
         mimeType: 'image/png',
         size: 5,
         uploadedAt: 1,
-        lastAccess: 1
+        lastAccess: Date.now()
       }
     ])
     const server = createAssetHttpServer(store, { maxAssetStoreBytes: 8 })
@@ -371,9 +493,83 @@ describe('asset-http-server', () => {
 
     expect(res.status).toBe(507)
     expect((await res.json()) as { error: string }).toEqual({
-      error: 'Asset Store Quota Exceeded'
+      error: 'Asset Store Quota Exceeded',
+      storedBytes: 5,
+      reservedBytes: 0,
+      incomingBytes: 4,
+      limitBytes: 8
     })
     expect(store.upsert).not.toHaveBeenCalled()
+    await expect(
+      server.importImage('data:image/png;base64,Zm91cg==', new AbortController().signal)
+    ).rejects.toThrow('Quota Exceeded')
     server.stop()
+  })
+
+  it('reclaims only expired assets under quota pressure when TTL cleanup is enabled', async () => {
+    const store = createStoreMock()
+    const old = {
+      hash: '1'.repeat(64),
+      size: 5,
+      lastAccess: 1,
+      uploadedAt: 1,
+      filePath: join(ASSET_DIR, 'expired.png'),
+      mimeType: 'image/png'
+    }
+    const current = { ...old, hash: '2'.repeat(64), lastAccess: Date.now() }
+    const other = { ...old, hash: '3'.repeat(64) }
+    const records = new Map([current, old, other].map((record) => [record.hash, record]))
+    store.list.mockImplementation(() => [...records.values()])
+    store.storedBytes.mockImplementation(() => records.size * old.size)
+    store.has.mockImplementation((hash) => records.has(hash))
+    store.remove.mockImplementation((hash) => records.delete(hash))
+    const bytes = Buffer.from('quota')
+    const hash = createHash('sha256').update(bytes).digest('hex')
+    createdPaths.push(join(ASSET_DIR, `${hash}.png`))
+    const dataUrl = `data:image/png;base64,${bytes.toString('base64')}`
+    const importImage = () =>
+      createAssetHttpServer(store, { maxAssetStoreBytes: 15 }).importImage(
+        dataUrl,
+        new AbortController().signal
+      )
+    try {
+      vi.stubEnv('TEMPAD_MCP_ASSET_TTL_MS', '0')
+      await expect(importImage()).rejects.toThrow('Quota Exceeded')
+      expect(store.remove).not.toHaveBeenCalled()
+      vi.stubEnv('TEMPAD_MCP_ASSET_TTL_MS', '60000')
+      await expect(importImage()).resolves.toMatchObject({ assetHash: hash })
+      expect(store.remove).toHaveBeenCalledExactlyOnceWith(old.hash)
+      expect([...records.keys()]).toEqual([current.hash, other.hash])
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('shares import admission, atomic storage and cancellation with HTTP uploads', async () => {
+    const body = Buffer.from('local import contract')
+    const hash = createHash('sha256').update(body).digest('hex')
+    const dataUrl = `data:image/png;base64,${body.toString('base64')}`
+    const path = join(ASSET_DIR, `${hash}.png`)
+    createdPaths.push(path)
+    const store = createStoreMock()
+    let admit = false
+    const server = createAssetHttpServer(store, { admit: () => admit })
+    const controller = new AbortController()
+    await expect(server.importImage(dataUrl, controller.signal)).rejects.toThrow('not admitted')
+    admit = true
+    const interrupted = server.importImage(dataUrl, controller.signal)
+    expect(server.pendingTransfers).toBe(1)
+    controller.abort()
+    await expect(interrupted).rejects.toThrow()
+    expect(store.upsert).not.toHaveBeenCalled()
+    expect(readdirSync(ASSET_DIR).filter((file) => file.startsWith(hash))).toEqual([])
+    await expect(server.importImage(dataUrl, new AbortController().signal)).resolves.toEqual({
+      assetHash: hash,
+      mimeType: 'image/png',
+      size: body.length
+    })
+    expect(readFileSync(path)).toEqual(body)
+    expect(server.pendingTransfers).toBe(0)
+    expect(store.upsert).toHaveBeenCalledOnce()
   })
 })

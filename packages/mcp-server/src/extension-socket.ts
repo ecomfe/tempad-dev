@@ -1,17 +1,22 @@
-import type { DesignAction, TempadMcpErrorPayload } from '@tempad-dev/shared'
-import type { RawData, WebSocket } from 'ws'
+import type { DesignAction, TempadMcpErrorPayload, ToolCompletionMessage } from '@tempad-dev/shared'
 
 import {
   MessageFromExtensionSchema,
-  LegacyMessageFromExtensionSchema,
-  TEMPAD_MCP_BRIDGE_SUBPROTOCOL,
   TEMPAD_MCP_BRIDGE_PROTOCOL_VERSION,
   TEMPAD_MCP_BRIDGE_SUPPORTED_PROTOCOL_VERSIONS,
+  sameRuntimeProfile,
+  type RuntimeProfile,
   type RegisteredMessage
 } from '@tempad-dev/shared'
+import { WebSocket, type RawData } from 'ws'
 
 import type { ExtensionRegistry } from './extension-registry'
 import type { ExtensionConnection } from './types'
+
+import { getRecordProperty } from './shared'
+
+const HANDSHAKE_TIMEOUT_MS = 5000
+const BRIDGE_UPGRADE_MESSAGE = 'Update to TemPad Dev extension 1.0 or later and reload Figma.'
 
 type ExtensionProtocolWarning =
   | { extensionId: string; kind: 'binary' }
@@ -20,7 +25,11 @@ type ExtensionProtocolWarning =
 type AttachExtensionSocketOptions = {
   createId: () => string
   origin: string
+  assetServerUrl: string
   registry: ExtensionRegistry
+  runtimeProfile?: RuntimeProfile
+  terminalReceiptGeneration?: string
+  onToolCompletion?: (message: ToolCompletionMessage, extension: ExtensionConnection) => boolean
   onActivationRejected?: (extensionId: string, activeExtensionId: string) => void
   onActivated?: (extensionId: string) => void
   onAutoActivated?: (extensionId: string) => void
@@ -44,23 +53,43 @@ export function attachExtensionSocket(
     id: options.createId(),
     origin: options.origin.toLowerCase(),
     connectedAt: new Date().toISOString(),
-    legacy: ws.protocol !== TEMPAD_MCP_BRIDGE_SUBPROTOCOL,
     ws
   }
-  options.registry.add(extension)
-  options.onConnected?.(extension.id)
+  const checkout = options.runtimeProfile?.kind === 'checkout'
+  const handshakeTimer = setTimeout(
+    () => ws.close(1008, 'Runtime handshake timed out.'),
+    HANDSHAKE_TIMEOUT_MS
+  )
+  handshakeTimer.unref()
 
   const registered: RegisteredMessage = {
     id: extension.id,
     protocolVersion: TEMPAD_MCP_BRIDGE_PROTOCOL_VERSION,
     supportedProtocolVersions: [...TEMPAD_MCP_BRIDGE_SUPPORTED_PROTOCOL_VERSIONS],
+    ...(checkout ? { runtimeProfile: options.runtimeProfile } : {}),
+    ...(options.terminalReceiptGeneration
+      ? {
+          terminalReceiptGeneration: options.terminalReceiptGeneration,
+          durableTerminalReceipts: true
+        }
+      : {}),
     type: 'registered'
   }
-  ws.send(JSON.stringify(extension.legacy ? { type: 'registered', id: extension.id } : registered))
-  options.onStateChange()
-  scheduleAutoActivation(options)
+  ws.send(JSON.stringify(registered))
+  if (!checkout) {
+    // Release brokers wait for state before hello and require the URL to stay fixed.
+    ws.send(
+      JSON.stringify({
+        type: 'state',
+        activeId: null,
+        assetServerUrl: options.assetServerUrl
+      })
+    )
+  }
 
   ws.on('message', (raw: RawData, isBinary: boolean) => {
+    // Policy rejection starts a closing handshake; queued frames may still arrive.
+    if (ws.readyState !== WebSocket.OPEN) return
     if (isBinary) {
       options.onProtocolWarning?.({ extensionId: extension.id, kind: 'binary' })
       return
@@ -74,19 +103,16 @@ export function attachExtensionSocket(
       return
     }
 
-    const parseResult = (
-      extension.legacy ? LegacyMessageFromExtensionSchema : MessageFromExtensionSchema
-    ).safeParse(parsedJson)
+    const parseResult = MessageFromExtensionSchema.safeParse(parsedJson)
     if (!parseResult.success) {
-      if (
-        parsedJson &&
-        typeof parsedJson === 'object' &&
-        'type' in parsedJson &&
-        parsedJson.type === 'toolResult' &&
-        'id' in parsedJson &&
-        typeof parsedJson.id === 'string'
-      )
-        options.onToolError(parsedJson.id, extension.id, {
+      const type = getRecordProperty(parsedJson, 'type')
+      if (type === 'runtimeHello') {
+        ws.close(1008, `Invalid runtime handshake. ${BRIDGE_UPGRADE_MESSAGE}`)
+        return
+      }
+      const requestId = getRecordProperty(parsedJson, 'id')
+      if (type === 'toolResult' && typeof requestId === 'string')
+        options.onToolError(requestId, extension.id, {
           code: 'EXTENSION_DISCONNECTED',
           message:
             'The extension returned an invalid result. A canvas write may have completed; inspect the canvas before retrying.'
@@ -100,85 +126,128 @@ export function attachExtensionSocket(
     }
 
     const message = parseResult.data
-    if (
-      !extension.legacy &&
-      !extension.runtime &&
-      (message.type === 'sessions' || message.type === 'designAction')
-    ) {
+    if (!extension.runtime && message.type !== 'runtimeHello') {
       ws.close(1008, 'Runtime handshake required.')
       return
     }
-    switch (message.type) {
-      case 'sessions':
-        if (
-          options.registry
-            .list()
-            .some(
-              (peer) =>
-                peer.id !== extension.id &&
-                peer.sessions?.sessions.some((session) =>
-                  message.sessions.some((incoming) => incoming.sessionId === session.sessionId)
-                )
-            )
-        ) {
-          ws.close(1008, 'Figma session is already registered.')
-          return
-        }
-        extension.sessions = message
-        options.onSessions?.(extension)
-        break
-      case 'designAction':
-        options.onDesignAction?.(extension, message.sessionId, message.action)
-        break
-      case 'activate':
-        if (options.registry.activate(extension.id)) {
-          options.onActivated?.(extension.id)
-          options.onStateChange()
-          scheduleAutoActivation(options)
-        } else {
-          const activeExtensionId = options.registry.getActiveId()
-          if (activeExtensionId) {
-            options.onActivationRejected?.(extension.id, activeExtensionId)
+    try {
+      switch (message.type) {
+        case 'toolCompletion': {
+          if (!extension.runtime?.terminalReceipts) {
+            ws.close(1008, 'Terminal receipts were not negotiated.')
+            return
           }
-        }
-        break
-      case 'toolResult':
-        if (message.error !== undefined) {
-          options.onToolError(message.id, extension.id, message.error)
-        } else {
-          options.onToolResult(message.id, extension.id, message.payload)
-        }
-        break
-      case 'runtimeHello': {
-        const protocolVersion = message.protocolVersion ?? 13
-        if (!TEMPAD_MCP_BRIDGE_SUPPORTED_PROTOCOL_VERSIONS.includes(protocolVersion)) {
-          ws.close(1008, 'Unsupported extension bridge protocol.')
+          const accepted = options.onToolCompletion?.(message, extension) ?? false
+          try {
+            ws.send(JSON.stringify({ ...message, type: 'toolCompletionAck', accepted }))
+          } catch (error) {
+            options.onSocketError?.(
+              extension.id,
+              error instanceof Error ? error : new Error(String(error))
+            )
+          }
           break
         }
-        if (
-          extension.runtime &&
-          (extension.runtime.version !== message.extensionVersion ||
-            extension.runtime.fingerprint !== message.extensionRuntimeFingerprint ||
-            extension.runtime.protocolVersion !== protocolVersion)
-        ) {
-          options.onProtocolWarning?.({
-            error: new Error('Extension changed runtime identity on an open connection.'),
-            extensionId: extension.id,
-            kind: 'schema'
-          })
-          ws.close(1008, 'Extension changed runtime identity.')
+        case 'sessions':
+          if (
+            options.registry
+              .list()
+              .some(
+                (peer) =>
+                  peer.id !== extension.id &&
+                  peer.sessions?.sessions.some((session) =>
+                    message.sessions.some((incoming) => incoming.sessionId === session.sessionId)
+                  )
+              )
+          ) {
+            ws.close(1008, 'Figma session is already registered.')
+            return
+          }
+          extension.sessions = message
+          options.onSessions?.(extension)
+          break
+        case 'designAction':
+          options.onDesignAction?.(extension, message.sessionId, message.action)
+          break
+        case 'activate':
+          if (options.registry.activate(extension.id)) {
+            options.onActivated?.(extension.id)
+            options.onStateChange()
+            scheduleAutoActivation(options)
+          } else {
+            const activeExtensionId = options.registry.getActiveId()
+            if (activeExtensionId) {
+              options.onActivationRejected?.(extension.id, activeExtensionId)
+            }
+          }
+          break
+        case 'toolResult':
+          if (message.error !== undefined) {
+            options.onToolError(message.id, extension.id, message.error)
+          } else {
+            options.onToolResult(message.id, extension.id, message.payload)
+          }
+          break
+        case 'runtimeHello': {
+          if (!sameRuntimeProfile(options.runtimeProfile, message.runtimeProfile)) {
+            ws.close(1008, 'Runtime profile mismatch.')
+            return
+          }
+          if (message.terminalReceipts && !options.terminalReceiptGeneration) {
+            ws.close(1008, 'Terminal receipts are unavailable.')
+            return
+          }
+          if (!TEMPAD_MCP_BRIDGE_SUPPORTED_PROTOCOL_VERSIONS.includes(message.protocolVersion)) {
+            ws.close(1008, `Unsupported protocol. ${BRIDGE_UPGRADE_MESSAGE}`)
+            break
+          }
+          if (
+            extension.runtime &&
+            (extension.protocolVersion !== message.protocolVersion ||
+              extension.runtime.version !== message.extensionVersion ||
+              extension.runtime.fingerprint !== message.extensionRuntimeFingerprint ||
+              extension.runtime.terminalReceipts !== message.terminalReceipts ||
+              extension.runtime.durableTerminalReceipts !== message.durableTerminalReceipts)
+          ) {
+            options.onProtocolWarning?.({
+              error: new Error('Extension changed runtime identity on an open connection.'),
+              extensionId: extension.id,
+              kind: 'schema'
+            })
+            ws.close(1008, 'Extension changed runtime identity.')
+            break
+          }
+          const firstHello = !extension.runtime
+          clearTimeout(handshakeTimer)
+          extension.protocolVersion = message.protocolVersion
+          extension.runtime = {
+            version: message.extensionVersion,
+            fingerprint: message.extensionRuntimeFingerprint,
+            ...(message.terminalReceipts ? { terminalReceipts: true as const } : {}),
+            ...(message.terminalReceipts && message.durableTerminalReceipts
+              ? { durableTerminalReceipts: true as const }
+              : {})
+          }
+          if (firstHello) {
+            options.registry.add(extension)
+            options.onConnected?.(extension.id)
+            options.onStateChange()
+            scheduleAutoActivation(options)
+          }
+          options.onRuntimeHello?.(extension)
           break
         }
-        extension.runtime = {
-          protocolVersion,
-          version: message.extensionVersion,
-          fingerprint: message.extensionRuntimeFingerprint
-        }
-        options.onRuntimeHello?.(extension)
-        break
+        case 'ping':
+          break
       }
-      case 'ping':
-        break
+    } catch (error) {
+      // A failed durable admission/completion must not crash the Hub or ack a
+      // receipt. Reconnection can retry against the retained exclusion.
+      options.onSocketError?.(
+        extension.id,
+        error instanceof Error ? error : new Error(String(error))
+      )
+      ws.close(1011, 'Could not commit runtime state.')
     }
   })
 
@@ -187,6 +256,7 @@ export function attachExtensionSocket(
   })
 
   ws.once('close', () => {
+    clearTimeout(handshakeTimer)
     const removed = options.registry.remove(extension.id)
     if (!removed) return
     options.onDisconnected?.(extension.id, removed.wasActive)
