@@ -253,7 +253,7 @@ it.each([false, true])(
     })
     const rejected = cancelled ? expect(connected).rejects.toThrow('cancelled') : undefined
     socket.emit('connect')
-    await vi.advanceTimersByTimeAsync(12_000)
+    await vi.advanceTimersByTimeAsync(21_000)
     expect(socket.write).not.toHaveBeenCalled()
     expect(socket.destroyed).toBe(false)
     if (cancelled) {
@@ -281,7 +281,7 @@ it('rejects incoming connections until delayed pipe protection completes', async
   server.emit('connection', early)
   expect(early.destroyed).toBe(true)
   expect(admitted).not.toHaveBeenCalled()
-  await vi.advanceTimersByTimeAsync(12_000)
+  await vi.advanceTimersByTimeAsync(21_000)
   finishHelper()
   await listening
   const trusted = pipeSocket()
@@ -289,6 +289,19 @@ it('rejects incoming connections until delayed pipe protection completes', async
   expect(trusted.destroyed).toBe(false)
   expect(admitted).toHaveBeenCalledExactlyOnceWith(trusted)
   expect(execFileSync).not.toHaveBeenCalled()
+})
+
+it('cancels stalled pipe protection without admitting a connection', async () => {
+  vi.useFakeTimers()
+  const { server, admitted } = pipeListener()
+  const rejected = expect(listenPrivate(server, '\\\\.\\pipe\\stalled')).rejects.toThrow(
+    'Runtime listener protection timed out.'
+  )
+  await vi.advanceTimersByTimeAsync(60_000)
+  await rejected
+  expect(helperSignal?.aborted).toBe(true)
+  expect(server.close).toHaveBeenCalledOnce()
+  expect(admitted).not.toHaveBeenCalled()
 })
 
 it('does not publish a listener for an owner that already closed', async () => {

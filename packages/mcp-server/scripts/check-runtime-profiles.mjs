@@ -194,7 +194,8 @@ async function checkProfiles(overrides) {
       }
     }
     for (const child of children) if (child.exitCode === null) child.kill('SIGTERM')
-    await rm(root, { recursive: true, force: true })
+    // A departing writer may still finish filesystem cleanup after removing its identity.
+    await rm(root, { recursive: true, force: true, maxRetries: 3 })
   }
 }
 
