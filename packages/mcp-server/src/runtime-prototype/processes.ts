@@ -10,6 +10,7 @@ import lockfile from 'proper-lockfile'
 
 import { hubEnvironment } from '../process-environment'
 import {
+  ACL_HELPER_TIMEOUT_MS,
   assertPrivateEndpointAsync,
   assertPrivatePath,
   ensurePrivateDirectory,
@@ -169,11 +170,10 @@ export function connectSocket(path: string, signal?: AbortSignal): Promise<Socke
     const connected = () => {
       if (settled) return
       if (isPipe(path)) {
-        // Connection acquisition and ACL inspection have separate bounds. The
-        // helper may take 15s, but must not block the Hub's 10s control lease.
+        // Give async ACL verification its own budget after connection acquisition.
         clearTimeout(timer)
-        deadline = performance.now() + 15_000
-        timer = setTimeout(timedOut, 15_000)
+        deadline = performance.now() + ACL_HELPER_TIMEOUT_MS
+        timer = setTimeout(timedOut, ACL_HELPER_TIMEOUT_MS)
       }
       // Keep the connection open while inspecting: a connected pipe cannot be replaced by
       // a different owner between this check and the caller's first authenticated frame.
@@ -371,7 +371,10 @@ export async function listenPrivate(server: Server, path: string, signal?: Abort
     try {
       server.listen(path, () => {
         clearTimeout(timer)
-        timer = setTimeout(() => fail(new Error('Runtime listener protection timed out.')), 15_000)
+        timer = setTimeout(
+          () => fail(new Error('Runtime listener protection timed out.')),
+          ACL_HELPER_TIMEOUT_MS
+        )
         void (async () => {
           // Reject connections until the real ACL is installed and verified.
           if (isPipe(path)) await protectPipeAsync(path, inspection.signal)

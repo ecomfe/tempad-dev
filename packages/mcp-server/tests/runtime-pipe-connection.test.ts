@@ -18,7 +18,10 @@ vi.mock('../src/runtime-platform', async (original) => ({
   runtimeEndpoint: () => '\\\\.\\pipe\\test'
 }))
 
-import { assertPrivateEndpointAsync as assertPrivateEndpoint } from '../src/runtime-platform'
+import {
+  ACL_HELPER_TIMEOUT_MS,
+  assertPrivateEndpointAsync as assertPrivateEndpoint
+} from '../src/runtime-platform'
 import {
   connectSocket,
   isSocketPending,
@@ -165,7 +168,7 @@ it.each(['EPIPEUNPROTECTED', 'EBUSY'])(
     })
     const rejected = expect(connectSocket('\\\\.\\pipe\\test')).rejects.toBe(error)
     socket.emit('connect')
-    await vi.advanceTimersByTimeAsync(15_000)
+    await vi.advanceTimersByTimeAsync(ACL_HELPER_TIMEOUT_MS)
     await rejected
     expect(assertPrivateEndpoint).toHaveBeenCalled()
     expect(socket.destroy).toHaveBeenCalled()
@@ -322,7 +325,7 @@ it.each([
             { root: '/unused' } as PrototypeConfig,
             AbortSignal.timeout(RECOVER_MS)
           )
-    await vi.advanceTimersByTimeAsync(16_000)
+    await vi.advanceTimersByTimeAsync(ACL_HELPER_TIMEOUT_MS + 1000)
     const connected = await connection
     expect(sockets).toHaveLength(2)
     expect(connected).toBe(sockets[1])

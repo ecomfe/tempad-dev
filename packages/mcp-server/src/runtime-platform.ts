@@ -198,9 +198,8 @@ export function windowsPowerShellEnvironment(env: NodeJS.ProcessEnv = process.en
 // Helper input is independent of host stdio and the Windows console's input code page.
 type SecurityAction = 'ensure' | 'inspect' | 'protect' | 'retire'
 
-// Covers Windows PowerShell's own startup, not only the ACL work. With the CPU saturated it took
-// 13–21 s just to run `-Command 1`, so a 15 s limit failed closed and the server exited.
-const ACL_HELPER_TIMEOUT_MS = 60_000
+// Include Windows PowerShell startup, which can exceed 15 seconds under load.
+export const ACL_HELPER_TIMEOUT_MS = 60_000
 
 function securityCommand(action: SecurityAction, path: string, kind: string) {
   const systemRoot = process.env.SystemRoot
