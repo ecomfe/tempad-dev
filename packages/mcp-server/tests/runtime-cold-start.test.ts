@@ -515,23 +515,42 @@ it.each([false, true])(
   }
 )
 
-it('moves a cold HTTP port that Windows excludes (EACCES) to a free one', async () => {
-  const saved = await saveHttpEndpoint(false)
+function failListen(port: number, code: string) {
   const listen = Server.prototype.listen
-  vi.spyOn(Server.prototype, 'listen').mockImplementation(function (
+  return vi.spyOn(Server.prototype, 'listen').mockImplementation(function (
     this: Server,
     ...args: unknown[]
   ) {
-    if (args[0] !== saved.httpPort) return Reflect.apply(listen, this, args) as Server
-    const error = Object.assign(new Error('listen EACCES: permission denied'), { code: 'EACCES' })
+    if (args[0] !== port) return Reflect.apply(listen, this, args) as Server
+    const error = Object.assign(new Error(`listen ${code}`), { code })
     process.nextTick(() => this.emit('error', error))
     return this
   })
+}
+
+it('moves an excluded cold HTTP port to an ephemeral port', async () => {
+  // Keep the port bound so the OS cannot return it again for listen(0).
+  const saved = await saveHttpEndpoint()
+  const listen = failListen(saved.httpPort, 'EACCES')
   await prepare(release('0.12.0', 'installed'))
+  expect(listen).toHaveBeenCalledWith(saved.httpPort, '127.0.0.1')
+  expect(listen).toHaveBeenCalledWith(0, '127.0.0.1')
   const next = readEndpoints(root)!
   expect(next.httpPort).not.toBe(saved.httpPort)
   expect({ ...next, httpPort: saved.httpPort }).toEqual(saved)
 })
+
+it.each(['EACCES', 'EIO'])(
+  'preserves the last WebSocket error (%s) and endpoints',
+  async (code) => {
+    const saved = await saveHttpEndpoint()
+    fake.ports = code === 'EACCES' ? [saved.wsPort] : [saved.wsPort, 0]
+    failListen(saved.wsPort, code)
+    await expect(prepare()).rejects.toMatchObject({ code })
+    expect(readEndpoints(root)).toEqual(saved)
+    expect(readdirSync(join(root, 'edges'))).toEqual([])
+  }
+)
 
 it.each(['preparing', 'old-stopped', 'candidate-ready'] as const)(
   'keeps endpoints fixed during an unfinished %s transaction',
