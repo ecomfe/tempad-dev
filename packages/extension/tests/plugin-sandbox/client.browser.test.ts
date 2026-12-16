@@ -24,6 +24,24 @@ const echoBroker = `<script>
   parent.postMessage({ type: message.ready, version }, '*')
 </script>`
 
+it('keeps the Firefox broker across page mutations and rejects a replaced srcdoc', async () => {
+  vi.stubGlobal('__TEMPAD_PLUGIN_SANDBOX_SRCDOC__', echoBroker)
+  const client = new PluginSandboxClient('moz-extension://fixture/plugin-sandbox.html')
+  try {
+    await expect(client.request(PLUGIN_SANDBOX_WORKER.codegen, 'ready')).resolves.toBe('ready')
+    document.documentElement.append(document.createComment('unrelated change'))
+    await expect(client.request(PLUGIN_SANDBOX_WORKER.codegen, 'next')).resolves.toBe('next')
+    const pending = client.request(PLUGIN_SANDBOX_WORKER.codegen, 'pending')
+    await client.request(PLUGIN_SANDBOX_WORKER.codegen, 'sent')
+    document.querySelector('iframe[srcdoc]')!.removeAttribute('srcdoc')
+    await expect(pending).rejects.toMatchObject({ code: 'protocol-error' })
+    await expect(client.request(PLUGIN_SANDBOX_WORKER.codegen, 'retry')).resolves.toBe('retry')
+  } finally {
+    client.dispose()
+    vi.unstubAllGlobals()
+  }
+})
+
 function createSandboxClient(html = echoBroker) {
   const frames: HTMLIFrameElement[] = []
   const append = document.documentElement.append.bind(document.documentElement)

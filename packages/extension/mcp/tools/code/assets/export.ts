@@ -13,6 +13,21 @@ import { analyzeVectorColorModel } from './vector-semantics'
 
 const VECTOR_EXPORT_CONCURRENCY = 2
 
+// Firefox before 142 lacks scheduler.postTask. MessageChannel still yields a
+// browser task without waiting for a throttled background timer.
+function yieldForExport(signal?: AbortSignal) {
+  if (typeof scheduler !== 'undefined') return scheduler.postTask(() => {}, { signal })
+  return new Promise<void>((resolve) => {
+    const { port1, port2 } = new MessageChannel()
+    port1.onmessage = () => {
+      port1.close()
+      port2.close()
+      resolve()
+    }
+    port2.postMessage(null)
+  })
+}
+
 export async function exportVectorAssets(
   tree: VisibleTree,
   plan: AssetPlan,
@@ -52,9 +67,8 @@ export async function exportVectorAssets(
   for (let index = 0; index < candidates.length; index += VECTOR_EXPORT_CONCURRENCY) {
     // Start a fresh task even for the first batch of a later root. Chained
     // native exports can stall until the next hidden-tab timer wake-up.
-    if (globalThis.document?.hidden)
-      await scheduler.postTask(assertActive, { signal: cache?.signal })
-    else assertActive()
+    if (globalThis.document?.hidden) await yieldForExport(cache?.signal)
+    assertActive()
     const batch = candidates.slice(index, index + VECTOR_EXPORT_CONCURRENCY)
     const results = await Promise.all(
       batch.map(async ({ id, node }) => {

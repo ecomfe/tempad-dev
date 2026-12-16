@@ -70,7 +70,8 @@ authentication are outside the current protocol; Origin checks must not be descr
 ### WebSocket hub
 
 - The listener binds to `127.0.0.1` and accepts only the root path without a query string.
-- The handshake requires a syntactically valid `chrome-extension://<32-character-id>` Origin.
+- The handshake requires a syntactically valid `chrome-extension://<32-character-id>` or
+  `moz-extension://<installation-uuid>` Origin.
 - The listener requires the `tempad-mcp` subprotocol. A connection must complete its
   protocol 15 runtime hello before it can become active, publish sessions or receive calls.
 - `TEMPAD_MCP_ALLOWED_EXTENSION_ORIGINS` can replace compatibility mode with an exact,
@@ -149,7 +150,7 @@ authentication are outside the current protocol; Origin checks must not be descr
 
 ## Residual risks
 
-1. **No mutual hub pairing.** Compatibility mode accepts any syntactically valid Chrome extension
+1. **No mutual hub pairing.** Compatibility mode accepts any syntactically valid Chrome or Firefox extension
    Origin. An installed malicious extension can race to become the first sole connection, and a
    hostile same-user process can spoof Origin while racing to bind a known hub port. Exact Origin
    configuration narrows the extension side but does not authenticate the hub process to the

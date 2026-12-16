@@ -15,6 +15,8 @@ const { placeholder = 'Select…', options = [] } = defineProps<{
 }>()
 
 const model = defineModel<T | null | undefined>()
+const customizable =
+  CSS.supports('appearance', 'base-select') && CSS.supports('selector(::picker(select))')
 const anchorName = `--tp-select-anchor-${useId()}`
 
 watch(
@@ -44,7 +46,16 @@ const selectedIndex = computed(() => {
 </script>
 
 <template>
-  <select ref="root" class="tp-select" :data-empty="isEmpty" v-model="model">
+  <select
+    v-if="!customizable"
+    class="tp-select tp-select-native"
+    :data-empty="isEmpty"
+    v-model="model"
+  >
+    <option v-if="isEmpty" disabled hidden :value="model">{{ placeholder }}</option>
+    <option v-for="{ label, value } in options" :key="value" :value="value">{{ label }}</option>
+  </select>
+  <select v-else class="tp-select" :data-empty="isEmpty" v-model="model">
     <button type="button" class="tp-select-trigger">
       <span class="tp-select-value">
         <span class="tp-select-placeholder">{{ placeholder }}</span>
@@ -88,6 +99,17 @@ const selectedIndex = computed(() => {
   box-sizing: border-box;
   padding: 0;
   overflow: hidden;
+}
+
+.tp-select-native {
+  appearance: auto;
+  display: block;
+  padding-inline-start: var(--tp-select-trigger-padding-left);
+  font: inherit;
+}
+
+.tp-select-native[data-empty='true'] {
+  color: var(--color-text-secondary);
 }
 
 .tp-select:focus-visible {

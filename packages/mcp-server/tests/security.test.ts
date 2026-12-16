@@ -10,6 +10,7 @@ import {
 
 const STORE_ORIGIN = 'chrome-extension://lgoeakbaikpkihoiphamaeopmliaimpc'
 const DEV_ORIGIN = 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+const FIREFOX_ORIGIN = 'moz-extension://936f620b-fc72-4063-89ad-f93228dbb22f'
 
 describe('mcp-server security', () => {
   it('creates unguessable URL-safe capability tokens', () => {
@@ -20,14 +21,34 @@ describe('mcp-server security', () => {
     expect(second).not.toBe(first)
   })
 
-  it('allows Chrome extension origins in compatibility mode and rejects web origins', () => {
+  it('allows Chrome and Firefox extension origins in compatibility mode and rejects web origins', () => {
     const policy = createExtensionOriginPolicy(undefined)
 
     expect(policy.mode).toBe('any-extension')
     expect(isAllowedExtensionOrigin(STORE_ORIGIN, policy)).toBe(true)
     expect(isAllowedExtensionOrigin(DEV_ORIGIN, policy)).toBe(true)
+    expect(isAllowedWebSocketRequest(FIREFOX_ORIGIN, '/', policy)).toBe(true)
     expect(isAllowedExtensionOrigin('https://www.figma.com', policy)).toBe(false)
     expect(isAllowedExtensionOrigin(undefined, policy)).toBe(false)
+  })
+
+  it('requires the installation UUID for Firefox and respects exact allowlists', () => {
+    const policy = createExtensionOriginPolicy(FIREFOX_ORIGIN)
+    expect(isAllowedExtensionOrigin(FIREFOX_ORIGIN, policy)).toBe(true)
+    expect(isAllowedExtensionOrigin(STORE_ORIGIN, policy)).toBe(false)
+    expect(
+      isAllowedExtensionOrigin(FIREFOX_ORIGIN, createExtensionOriginPolicy(STORE_ORIGIN))
+    ).toBe(false)
+    for (const origin of [
+      'moz-extension://example.com',
+      'moz-extension://',
+      FIREFOX_ORIGIN + '/',
+      FIREFOX_ORIGIN + ':443',
+      FIREFOX_ORIGIN + '.example.org'
+    ]) {
+      expect(isAllowedExtensionOrigin(origin, createExtensionOriginPolicy(undefined))).toBe(false)
+      expect(() => createExtensionOriginPolicy(origin)).toThrow('Invalid allowed extension Origin')
+    }
   })
 
   it('uses an exact allowlist when configured and fails closed on malformed entries', () => {

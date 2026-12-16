@@ -161,12 +161,17 @@ describe('asset-http-server', () => {
     const baseUrl = server.getBaseUrl()
 
     const extensionOrigin = 'chrome-extension://lgoeakbaikpkihoiphamaeopmliaimpc'
-    const optionsRes = await fetch(assetUrl(baseUrl), {
-      method: 'OPTIONS',
-      headers: { Origin: extensionOrigin }
-    })
-    expect(optionsRes.status).toBe(204)
-    expect(optionsRes.headers.get('access-control-allow-origin')).toBe(extensionOrigin)
+    for (const origin of [
+      extensionOrigin,
+      'moz-extension://936f620b-fc72-4063-89ad-f93228dbb22f'
+    ]) {
+      const optionsRes = await fetch(assetUrl(baseUrl), {
+        method: 'OPTIONS',
+        headers: { Origin: origin }
+      })
+      expect(optionsRes.status).toBe(204)
+      expect(optionsRes.headers.get('access-control-allow-origin')).toBe(origin)
+    }
 
     const unauthenticatedUrl = assetUrl(new URL(baseUrl).origin)
     expect((await fetch(unauthenticatedUrl)).status).toBe(404)

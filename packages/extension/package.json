@@ -32,6 +32,7 @@
     "test:node": "vitest run --config vitest.node.config.ts",
     "test:integration": "vitest run --config vitest.config.ts --project extension-integration",
     "test:browser": "vitest run --config vitest.browser.config.ts",
+    "test:firefox": "vitest run --config vitest.browser.config.ts --mode firefox --api.host=127.0.0.1",
     "test:browser:headed": "vitest run --config vitest.browser.config.ts --browser.headless=false",
     "test:setup": "pnpm exec playwright install chromium",
     "test:coverage": "vitest run --config vitest.node.config.ts --coverage",

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onClickOutside, unrefElement, useEventListener } from '@vueuse/core'
+import { onClickOutside, unrefElement, useEventListener, useTextareaAutosize } from '@vueuse/core'
 import { computed, shallowRef, watch } from 'vue'
 
 import Button from '@/components/Button.vue'
@@ -86,6 +86,10 @@ const batchButton = shallowRef<InstanceType<typeof Button> | null>(null)
 const batchTrigger = computed(() => unrefElement(batchButton))
 const batchElement = shallowRef<HTMLElement | null>(null)
 const commentInput = shallowRef<HTMLTextAreaElement | null>(null)
+if (!CSS.supports('field-sizing', 'content')) {
+  useTextareaAutosize({ element: editorInput, input: editorText })
+  useTextareaAutosize({ element: commentInput, input: commentText })
+}
 let focusBatch = false
 function toggleBatch(): void {
   if (!commentsEnabled.value || sending.value) return

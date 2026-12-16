@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { page } from 'vitest/browser'
+import { page, server } from 'vitest/browser'
 
 import type { SvgEntry } from '@/mcp/tools/code/assets/vector'
 
@@ -111,6 +111,10 @@ async function pipeline(root: SceneNode, svgs = new Map<string, SvgEntry>()) {
   apply(collected.styles)
   return { host, code, element, apply, styles: collected.styles, originalStyles, plan }
 }
+
+// Compositing half-transparent green over blue rounds the remaining blue
+// channel down one extra level in Firefox.
+const halfBlue = server.browser === 'firefox' ? 126 : 127
 
 async function screenshotPixels(element: HTMLElement, points: [number, number][]) {
   element.dataset.testid = 'paint-root'
@@ -377,7 +381,10 @@ it.each(['opacity', 'isolation'] as const)(
         [25, 25],
         [75, 25]
       ])
-    ).toEqual([[0, 0, 255, 255], compositing === 'opacity' ? [0, 64, 127, 255] : [0, 128, 0, 255]])
+    ).toEqual([
+      [0, 0, 255, 255],
+      compositing === 'opacity' ? [0, 64, halfBlue, 255] : [0, 128, 0, 255]
+    ])
   }
 )
 
@@ -421,7 +428,7 @@ it('preserves descendant blending and interleaved painting across opacity token 
       .soft(pixels)
       .toEqual([
         [0, 0, 255, 255],
-        alpha !== '.5' ? [0, 128, 0, 255] : [0, 64, 127, 255],
+        alpha !== '.5' ? [0, 128, 0, 255] : [0, 64, halfBlue, 255],
         alpha !== '.5' ? [0, 0, 0, 255] : [128, 0, 126, 255]
       ])
   }
@@ -476,7 +483,7 @@ it('retains pass-through blending across nested bound-opacity groups', async () 
       .soft(pixels)
       .toEqual([
         [0, 0, 255, 255],
-        alpha !== '.5' ? [0, 255, 0, 255] : [0, 128, 127, 255],
+        alpha !== '.5' ? [0, 255, 0, 255] : [0, 128, halfBlue, 255],
         alpha !== '.5' ? [255, 255, 0, 255] : [128, 128, 126, 255],
         alpha !== '.5' ? [0, 0, 0, 255] : [128, 0, 126, 255]
       ])

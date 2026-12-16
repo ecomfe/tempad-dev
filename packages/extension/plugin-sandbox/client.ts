@@ -1,3 +1,5 @@
+import { isExtensionUrl } from '@/utils/extension-url'
+
 import type { PluginSandboxErrorCode, PluginSandboxResponse, PluginSandboxWorker } from './protocol'
 
 import { inspectSandboxValue, PLUGIN_SANDBOX_LIMITS } from './limits'
@@ -33,7 +35,7 @@ export class PluginSandboxError extends Error {
 }
 
 export class PluginSandboxClient {
-  readonly #sandboxUrl: string
+  readonly #sandboxUrl: URL
   readonly #pending = new Map<number, PendingRequest>()
 
   #connectPromise: Promise<MessagePort> | null = null
@@ -41,11 +43,10 @@ export class PluginSandboxClient {
   #nextId = 0
 
   constructor(sandboxUrl: string) {
-    const url = new URL(sandboxUrl)
-    if (url.protocol !== 'chrome-extension:' && url.protocol !== 'moz-extension:') {
-      throw new Error('Plugin sandbox URL must use the chrome-extension protocol.')
+    this.#sandboxUrl = new URL(sandboxUrl)
+    if (!isExtensionUrl(this.#sandboxUrl)) {
+      throw new Error('Plugin sandbox URL must belong to a browser extension.')
     }
-    this.#sandboxUrl = url.href
   }
 
   async request<T, U>(worker: PluginSandboxWorker, payload: T): Promise<U> {
@@ -110,11 +111,12 @@ export class PluginSandboxClient {
       const iframe = document.createElement('iframe')
       iframe.hidden = true
       iframe.sandbox.add('allow-scripts')
-      const srcdoc = window.__TEMPAD_PLUGIN_SANDBOX_SRCDOC__
-      if (srcdoc) {
+      if (this.#sandboxUrl.protocol === 'moz-extension:') {
+        const srcdoc = window.__TEMPAD_PLUGIN_SANDBOX_SRCDOC__
+        if (!srcdoc) throw new Error('Firefox plugin sandbox document is missing.')
         iframe.srcdoc = srcdoc
       } else {
-        iframe.src = this.#sandboxUrl
+        iframe.src = this.#sandboxUrl.href
       }
       iframe.setAttribute('aria-hidden', 'true')
 
@@ -165,10 +167,10 @@ export class PluginSandboxClient {
       }
 
       // A port can silently lose its peer when the iframe is removed or navigates.
-      const observer = new MutationObserver(() => {
+      const observer = new MutationObserver((records) => {
         if (!iframe.isConnected) return this.#disconnect()
-        // Even an empty srcdoc overrides the extension URL and its broker.
-        if (iframe.hasAttribute('srcdoc')) {
+        // Initial srcdoc assignment precedes observation. Any later edit replaces the broker.
+        if (records.some((record) => record.attributeName === 'srcdoc')) {
           this.#reset(
             new PluginSandboxError('protocol-error', 'Plugin sandbox document was replaced.')
           )

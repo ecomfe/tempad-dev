@@ -14,6 +14,19 @@ const env = (command: ConfigEnv['command']): ConfigEnv => ({
 afterEach(() => vi.unstubAllEnvs())
 
 describe('WXT plugin sandbox configuration', () => {
+  it('keeps Chrome sandbox pages and Firefox metadata in separate manifests', async () => {
+    const manifest = config.manifest
+    if (typeof manifest !== 'function') throw new Error('Expected a browser-specific manifest')
+    const chrome = await manifest(env('build'))
+    const firefox = await manifest({ ...env('build'), browser: 'firefox' })
+    expect(chrome.minimum_chrome_version).toBe('119')
+    expect(chrome.content_security_policy).toEqual({ sandbox: getPluginSandboxCsp(false) })
+    expect(chrome.browser_specific_settings).toBeUndefined()
+    expect(firefox.minimum_chrome_version).toBeUndefined()
+    expect(firefox.content_security_policy).toBeUndefined()
+    expect(firefox.browser_specific_settings?.gecko?.strict_min_version).toBe('128.0')
+  })
+
   it.each([false, true])('only packages release profiles (checkout: %s)', async (checkout) => {
     vi.stubEnv(
       'TEMPAD_MCP_DEV_CHECKOUT',

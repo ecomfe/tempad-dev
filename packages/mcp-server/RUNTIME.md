@@ -108,17 +108,17 @@ renewal interval to fit.
 
 ### Extension connections and assets
 
-| Variable                                  |                           Default | Applies to                                                                                                                            |
-| ----------------------------------------- | --------------------------------: | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `TEMPAD_MCP_MAX_EXTENSION_CONNECTIONS`    |                              `16` | Simultaneous browser extension connections per Hub                                                                                    |
-| `TEMPAD_MCP_MAX_PAYLOAD_BYTES`            |                         `4194304` | Incoming extension WebSocket message size in bytes. Overrides can only lower the protocol ceiling. An invalid value uses the default. |
-| `TEMPAD_MCP_MAX_ASSET_BYTES`              |                         `8388608` | Size limit in bytes for captured assets and screenshots                                                                               |
-| `TEMPAD_MCP_MAX_ASSET_STORE_BYTES`        |                       `268435456` | Total local asset storage in bytes                                                                                                    |
-| `TEMPAD_MCP_MAX_CONCURRENT_ASSET_UPLOADS` |                               `4` | Simultaneous asset uploads                                                                                                            |
-| `TEMPAD_MCP_ASSET_TTL_MS`                 |                      `2592000000` | Cleanup age in milliseconds since last access. Set `0` to disable.                                                                    |
-| `TEMPAD_MCP_ALLOWED_EXTENSION_ORIGINS`    | Any valid Chrome extension origin | Comma-separated list of exact `chrome-extension://...` origins. Invalid values prevent startup.                                       |
+| Variable                                  |                                      Default | Applies to                                                                                                                            |
+| ----------------------------------------- | -------------------------------------------: | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `TEMPAD_MCP_MAX_EXTENSION_CONNECTIONS`    |                                         `16` | Simultaneous browser extension connections per Hub                                                                                    |
+| `TEMPAD_MCP_MAX_PAYLOAD_BYTES`            |                                    `4194304` | Incoming extension WebSocket message size in bytes. Overrides can only lower the protocol ceiling. An invalid value uses the default. |
+| `TEMPAD_MCP_MAX_ASSET_BYTES`              |                                    `8388608` | Size limit in bytes for captured assets and screenshots                                                                               |
+| `TEMPAD_MCP_MAX_ASSET_STORE_BYTES`        |                                  `268435456` | Total local asset storage in bytes                                                                                                    |
+| `TEMPAD_MCP_MAX_CONCURRENT_ASSET_UPLOADS` |                                          `4` | Simultaneous asset uploads                                                                                                            |
+| `TEMPAD_MCP_ASSET_TTL_MS`                 |                                 `2592000000` | Cleanup age in milliseconds since last access. Set `0` to disable.                                                                    |
+| `TEMPAD_MCP_ALLOWED_EXTENSION_ORIGINS`    | Any valid Chrome or Firefox extension origin | Comma-separated list of exact `chrome-extension://...` or `moz-extension://...` origins. Invalid values prevent startup.              |
 
-The Hub accepts WebSocket handshakes on the root path from Chrome extension origins. To restrict
+The Hub accepts WebSocket handshakes on the root path from Chrome and Firefox extension origins. To restrict
 access to your installation, set `TEMPAD_MCP_ALLOWED_EXTENSION_ORIGINS` to the TemPad Dev extension
 origin shown in the browser. Origin checks and per-process asset capabilities reduce cross-origin
 loopback abuse. For local-process risks, including another OS user binding the port first, see the

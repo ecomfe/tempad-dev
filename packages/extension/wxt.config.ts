@@ -88,18 +88,18 @@ export default defineConfig({
       ? {
           browser_specific_settings: {
             gecko: {
-              id: 'tempad-dev-firefox@n1k1tal0x',
+              id: 'tempad-dev@ecomfe.github.io',
               strict_min_version: '128.0',
               data_collection_permissions: { required: ['none'] }
             }
           }
         }
-      : { minimum_chrome_version: '119' }),
+      : {
+          minimum_chrome_version: '119',
+          content_security_policy: { sandbox: getPluginSandboxCsp(env.command === 'serve') }
+        }),
     name: 'TemPad Dev',
     version: packageJson.version,
-    content_security_policy: {
-      sandbox: getPluginSandboxCsp(env.command === 'serve')
-    },
     web_accessible_resources: [
       {
         resources: [

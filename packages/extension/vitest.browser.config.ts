@@ -8,7 +8,7 @@ import { workspaceSources } from './build/workspace-sources.ts'
 
 const rootDir = fileURLToPath(new URL('.', import.meta.url))
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [vue()],
   optimizeDeps: {
     include: ['vue/compiler-sfc', 'prismjs']
@@ -28,7 +28,7 @@ export default defineConfig({
       enabled: true,
       provider: playwright(),
       headless: true,
-      instances: [{ browser: 'chromium' }]
+      instances: [{ browser: mode === 'firefox' ? 'firefox' : 'chromium' }]
     }
   }
-})
+}))

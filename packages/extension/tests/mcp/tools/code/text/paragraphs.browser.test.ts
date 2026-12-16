@@ -325,6 +325,7 @@ it.each([
   const style = document.createElement('style')
   style.textContent = `
     p, ol, ul { margin: 0; padding: 0; }
+    li::marker { font: inherit; }
     .block { display: block; }
     .list-none { list-style-type: none; }
     .list-decimal { list-style-type: decimal; }
