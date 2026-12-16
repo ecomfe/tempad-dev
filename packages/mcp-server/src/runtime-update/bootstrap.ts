@@ -1,12 +1,13 @@
 import { ResultSchema } from '@modelcontextprotocol/sdk/types.js'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import lockfile from 'proper-lockfile'
 
 import { writeDurableJson } from '../durable-json'
+import { sameRuntimeDirectory } from '../runtime-platform'
 import { startPrototypeEdge } from '../runtime-prototype/edge'
 import {
   connectSocket,
@@ -100,21 +101,6 @@ async function confirmUpdate(version: string, identity: string) {
 }
 
 /** Enrollment changes policy, never the release namespace or the task/asset store. */
-// Windows hands some processes TEMP as an 8.3 short name (C:\Users\ABCDEF~1) and others the
-// long name, so one directory reaches here spelled two ways. realpathSync.native expands both
-// to the same path; a directory that cannot be resolved keeps its spelling.
-function sameDirectory(saved: string, current: string) {
-  if (saved === current) return true
-  const resolve = (path: string) => {
-    try {
-      return realpathSync.native(path)
-    } catch {
-      return path
-    }
-  }
-  return resolve(saved) === resolve(current)
-}
-
 export async function maybeManagedRuntime(args: string[], packageDir: string): Promise<boolean> {
   const manifestPath = join(packageDir, MANIFEST_PATH)
   const intent = updateIntent(
@@ -217,9 +203,9 @@ export async function maybeManagedRuntime(args: string[], packageDir: string): P
   if (
     !saved.release ||
     !saved.directories ||
-    !sameDirectory(saved.directories.runtime, RUNTIME_DIR) ||
-    !sameDirectory(saved.directories.state, resolveStateDir()) ||
-    !sameDirectory(saved.directories.assets, ASSET_DIR)
+    !sameRuntimeDirectory(saved.directories.runtime, RUNTIME_DIR) ||
+    !sameRuntimeDirectory(saved.directories.state, resolveStateDir()) ||
+    !sameRuntimeDirectory(saved.directories.assets, ASSET_DIR)
   )
     throw new Error(
       'Managed runtime directories differ from this launch. Keep one release namespace; stop its clients before changing directory overrides.'

@@ -8,7 +8,7 @@ vi.mock('node:child_process', () => ({ execFileSync: vi.fn() }))
 vi.mock('node:fs', () => ({
   lstatSync: vi.fn(),
   readFileSync: vi.fn(),
-  realpathSync: vi.fn(),
+  realpathSync: Object.assign(vi.fn(), { native: vi.fn() }),
   mkdirSync: vi.fn(),
   rmSync: vi.fn()
 }))
@@ -17,7 +17,8 @@ import {
   assertPrivateEndpoint,
   assertPrivatePath,
   ensurePrivateDirectory,
-  protectPipe
+  protectPipe,
+  sameRuntimeDirectory
 } from '../src/runtime-platform'
 import { readPrivateJson } from '../src/runtime-prototype/state'
 
@@ -50,6 +51,20 @@ beforeEach(() => {
   )
 })
 afterEach(() => vi.unstubAllGlobals())
+
+it('matches a Windows short name in either direction only for canonical paths', () => {
+  const short = resolve('PRIVAT~1')
+  vi.mocked(realpathSync.native).mockReturnValue(path)
+  expect(sameRuntimeDirectory(short, path)).toBe(true)
+  expect(sameRuntimeDirectory(path, short)).toBe(true)
+  vi.mocked(realpathSync).mockReturnValue(path)
+  expect(sameRuntimeDirectory(short, path)).toBe(false)
+  expect(sameRuntimeDirectory(path, short)).toBe(false)
+  vi.mocked(realpathSync).mockImplementation(() => {
+    throw new Error('missing')
+  })
+  expect(sameRuntimeDirectory(short, path)).toBe(false)
+})
 
 it('caches unchanged ACLs but rechecks a changed security descriptor', () => {
   assertPrivatePath(path, 'directory')

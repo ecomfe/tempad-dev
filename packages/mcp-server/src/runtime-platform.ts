@@ -37,6 +37,22 @@ function canonical(path: string) {
     : actual === path
 }
 
+// Windows launchers can disagree on the 8.3 spelling of TEMP. Reject links
+// with the storage check before expanding short names with the native API.
+export function sameRuntimeDirectory(saved: string, current: string) {
+  if (saved === current) return true
+  if (process.platform !== 'win32' || !isAbsolute(saved) || !isAbsolute(current)) return false
+  try {
+    return (
+      canonical(saved) &&
+      canonical(current) &&
+      realpathSync.native(saved) === realpathSync.native(current)
+    )
+  } catch {
+    return false
+  }
+}
+
 /** Check real Windows ACLs; chmod and stat.mode do not establish Windows privacy. */
 function inspectPath(path: string, kind: 'file' | 'directory') {
   if (!isAbsolute(path)) throw new Error('Runtime path must be absolute.')

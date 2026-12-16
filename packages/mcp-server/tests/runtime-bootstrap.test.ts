@@ -275,17 +275,19 @@ it('preserves corrupt metadata and refuses changed directories rather than start
   expect(fake.retain).toHaveBeenCalledOnce()
 })
 
-it('accepts a saved directory spelled differently when it resolves to the same place', async () => {
+it('rejects a saved junction even when it points to the current asset directory', async () => {
   await maybeManagedRuntime(['--runtime-updates=stable'], packageDir)
   const config = JSON.parse(readFileSync(configPath, 'utf8'))
-  // Stands in for a Windows 8.3 short name: another spelling of the same directory.
   const alias = join(resolveStateDir(), 'assets-alias')
   symlinkSync(ASSET_DIR, alias, 'junction')
   writeFileSync(
     configPath,
     JSON.stringify({ ...config, directories: { ...config.directories, assets: alias } })
   )
-  expect(await maybeManagedRuntime([], packageDir)).toBe(true)
+  await expect(maybeManagedRuntime([], packageDir)).rejects.toThrow(
+    'Managed runtime directories differ'
+  )
+  expect(fake.edge).toHaveBeenCalledOnce()
 })
 
 it('checks without activation and requires a terminal confirmation of the staged integrity', async () => {

@@ -36,6 +36,7 @@ import {
   isPipe,
   protectPipe,
   runtimeEndpoint,
+  sameRuntimeDirectory,
   windowsPowerShellEnvironment
 } from '../src/runtime-platform'
 import { HubControl, LeaseSchema } from '../src/runtime-prototype/hub-control'
@@ -100,6 +101,20 @@ describe.skipIf(process.platform === 'win32')('Unix storage', () => {
 })
 
 describe.skipIf(process.platform !== 'win32')('Windows ACLs', () => {
+  it('recognizes both spellings of a private directory with an 8.3 name', ({ skip }) => {
+    const directory = join(fixture(), 'Windows long directory name')
+    ensurePrivateDirectory(directory)
+    const short = execFileSync(
+      join(process.env.SystemRoot!, 'System32', 'cmd.exe'),
+      ['/d', '/u', '/c', 'for %I in (.) do @echo %~fsI'],
+      { cwd: directory, encoding: 'utf16le' }
+    ).trim()
+    if (!short.includes('~')) return skip('8.3 names disabled on this volume')
+    expect(sameRuntimeDirectory(short, directory)).toBe(true)
+    expect(sameRuntimeDirectory(directory, short)).toBe(true)
+    expect(() => assertPrivatePath(short, 'directory')).not.toThrow()
+  })
+
   it('keeps a real control lease alive during a native ACL check longer than the lease', async () => {
     const path = join(fixture(), 'heartbeat.json')
     writeFileSync(path, '{}')
