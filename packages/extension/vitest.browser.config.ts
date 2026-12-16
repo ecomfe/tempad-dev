@@ -23,6 +23,8 @@ export default defineConfig(({ mode }) => ({
   },
   test: {
     name: 'extension-browser',
+    // Concurrent tabs in Firefox 128 interrupt drag gestures and lose window focus.
+    maxWorkers: mode === 'firefox' ? 1 : undefined,
     include: ['tests/**/*.browser.test.ts'],
     setupFiles: ['./tests/setup.browser.ts'],
     browser: {

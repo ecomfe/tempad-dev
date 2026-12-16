@@ -592,6 +592,9 @@ describe('element feedback drafts', () => {
     expect(getComputedStyle(icon.querySelector('path')!).stroke).toBe('rgb(255, 255, 255)')
     expect(add.contains(hit(216))).toBe(true)
     await entry.click()
+    await expect
+      .element(page.getByRole('textbox', { name: 'Element comment', exact: true }))
+      .toBeVisible()
     const editor = document.querySelector<HTMLElement>('.tp-feedback-editor')!
     expect(getComputedStyle(editor).boxShadow).toBe('rgba(0, 0, 0, 0.2) 0px 2px 6px 0px')
     expect(nativeDown).toHaveBeenCalledTimes(2)
@@ -2122,7 +2125,9 @@ describe('element feedback drafts', () => {
     const input = document.querySelector<HTMLTextAreaElement>('#tp-feedback-comment')!
     expect(input.rows).toBe(1)
     expect(input.placeholder).toBe('Add a general comment…')
-    expect(getComputedStyle(input).getPropertyValue('field-sizing')).toBe('content')
+    if (CSS.supports('field-sizing', 'content')) {
+      expect(getComputedStyle(input).getPropertyValue('field-sizing')).toBe('content')
+    }
     expect(getComputedStyle(input).resize).toBe('none')
     const height = input.getBoundingClientRect().height
     expect(height).toBe(28)
