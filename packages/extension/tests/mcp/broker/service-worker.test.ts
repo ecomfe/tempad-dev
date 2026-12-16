@@ -1007,6 +1007,7 @@ function flushMicrotasks(): Promise<void> {
 
 afterEach(() => {
   vi.useRealTimers()
+  vi.unstubAllEnvs()
   vi.unstubAllGlobals()
 })
 
@@ -2649,6 +2650,28 @@ describe('mcp/broker/service-worker', () => {
     await expect(broker.handlePermissionMessage('mcp.permissions.request')).resolves.toEqual({
       granted: false
     })
+  })
+
+  it('requests Firefox access only from a direct extension action', async () => {
+    vi.stubEnv('FIREFOX', 'true')
+    const request = vi.fn().mockResolvedValue(true)
+    const onClick = vi.fn()
+    const onMessage = vi.fn()
+    vi.stubGlobal('browser', {
+      permissions: { contains: vi.fn().mockResolvedValue(false), request },
+      action: { onClicked: { addListener: onClick } },
+      runtime: {
+        onConnect: { addListener: vi.fn() },
+        onMessage: { addListener: onMessage }
+      }
+    })
+    new McpServiceWorkerBroker(createHubClient()).start()
+    const reply = vi.fn()
+    onMessage.mock.calls[0]![0](createMcpPermissionMessage('mcp.permissions.request'), {}, reply)
+    await vi.waitFor(() => expect(reply).toHaveBeenCalledWith({ granted: false }))
+    expect(request).not.toHaveBeenCalled()
+    onClick.mock.calls[0]![0]()
+    expect(request).toHaveBeenCalledWith({ origins: [MCP_LOCAL_HOST_ORIGIN] })
   })
 
   it('answers permission messages over sendResponse and keeps the channel open', async () => {

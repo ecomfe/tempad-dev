@@ -226,7 +226,13 @@ sender checks, session ownership, pending-call correlation, and payload limits.
 
 The extension-to-loopback boundary is separate. The hub rejects non-extension WebSocket Origins and
 non-root handshake paths. Deployments can configure an exact extension Origin allowlist; the default
-accepts syntactically valid Chrome extension IDs and Firefox extension UUIDs for compatibility. Active-route replacement
+accepts syntactically valid Chrome extension IDs and Firefox extension UUIDs for compatibility.
+The Firefox MV3 background policy permits HTTP and WebSocket connections to `127.0.0.1`
+without upgrading them to TLS. The optional host permission still gates connection setup.
+Firefox users grant it by clicking TemPad Dev in the Extensions menu. A page click
+forwarded to the background script loses user activation, so it can only check the grant.
+The plugin sandbox has a separate policy with network access disabled.
+Active-route replacement
 is partitioned by Origin without adding configuration. The asset capability is shared only over the
 hub connection, and every advertised endpoint is rejected if it is not an explicit IPv4 loopback
 URL. These controls defend against ordinary web origins, late cross-Origin takeover, and accidental

@@ -86,6 +86,12 @@ export default defineConfig({
   manifest: (env) => ({
     ...(env.browser === 'firefox'
       ? {
+          action: { default_title: 'Allow TemPad Dev to connect to the local MCP server' },
+          // Firefox MV3 otherwise upgrades the Hub's loopback HTTP and WS requests to TLS.
+          content_security_policy: {
+            extension_pages:
+              "script-src 'self'; object-src 'none'; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*"
+          },
           browser_specific_settings: {
             gecko: {
               id: 'tempad-dev@ecomfe.github.io',

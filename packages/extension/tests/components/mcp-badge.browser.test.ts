@@ -114,8 +114,18 @@ it('explains an unavailable selected tab while keeping manual activation availab
   await nextTick()
   expect(badge.dataset.tooltip).toBe('Active • 2 files')
 
+  const notify = vi.fn(() => ({ cancel: vi.fn() }))
+  vi.stubGlobal('figma', { notify })
   needsLocalHostPermission.value = true
   await nextTick()
+  if (import.meta.env.MODE === 'firefox') {
+    expect(badge.dataset.tooltip).toContain('Firefox Extensions menu')
+    expect(notify).toHaveBeenCalledWith(badge.dataset.tooltip)
+    badge.click()
+    expect(notify).toHaveBeenCalledTimes(2)
+    expect(mcp.requestLocalHostPermission).not.toHaveBeenCalled()
+    return
+  }
   expect(badge.dataset.tooltip).toBe('Local host permission is required. Click to grant access.')
   badge.click()
   expect(mcp.requestLocalHostPermission).toHaveBeenCalledOnce()

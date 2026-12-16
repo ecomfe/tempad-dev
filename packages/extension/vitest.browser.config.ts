@@ -10,6 +10,7 @@ const rootDir = fileURLToPath(new URL('.', import.meta.url))
 
 export default defineConfig(({ mode }) => ({
   plugins: [vue()],
+  define: { 'import.meta.env.FIREFOX': mode === 'firefox' },
   optimizeDeps: {
     include: ['vue/compiler-sfc', 'prismjs']
   },

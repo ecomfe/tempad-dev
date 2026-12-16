@@ -133,6 +133,12 @@ export class McpServiceWorkerBroker {
   }
 
   start(): void {
+    // Firefox does not carry user activation across runtime.sendMessage.
+    if (import.meta.env.FIREFOX) {
+      browser.action.onClicked.addListener(() => {
+        void this.handlePermissionMessage('mcp.permissions.request')
+      })
+    }
     browser.permissions?.onAdded?.addListener((permissions) => {
       if (!permissions.origins?.includes(MCP_LOCAL_HOST_ORIGIN)) return
       void this.restorePermission().catch(() => {
@@ -156,7 +162,8 @@ export class McpServiceWorkerBroker {
       if (!isMcpPermissionMessage(message)) return
       // Chromium discards a promise returned from onMessage; only a literal `true`
       // keeps the channel open until sendResponse runs.
-      void this.handlePermissionMessage(message.type).then(sendResponse)
+      const type = import.meta.env.FIREFOX ? 'mcp.permissions.contains' : message.type
+      void this.handlePermissionMessage(type).then(sendResponse)
       return true
     })
   }

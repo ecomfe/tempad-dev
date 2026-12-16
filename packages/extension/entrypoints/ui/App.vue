@@ -13,6 +13,7 @@ import ErrorSection from '@/components/sections/ErrorSection.vue'
 import MetaSection from '@/components/sections/MetaSection.vue'
 import PrefSection from '@/components/sections/PrefSection.vue'
 import { useFigmaAvailability, useKeyLock, useMcp, useSelection } from '@/composables'
+import { useToast } from '@/composables/toast'
 import { layoutReady, options, runtimeMode } from '@/ui/state'
 import { getCanvas } from '@/utils'
 
@@ -71,10 +72,19 @@ const mcpBadgeVariant = computed(() => {
   return 'solid'
 })
 
+const permissionHint = import.meta.env.FIREFOX
+  ? 'Click TemPad Dev in the Firefox Extensions menu to allow local MCP access.'
+  : 'Local host permission is required. Click to grant access.'
+const toast = useToast()
+
+if (import.meta.env.FIREFOX) {
+  watch(needsLocalHostPermission, (missing) => {
+    if (missing) toast.show(permissionHint)
+  })
+}
+
 const mcpBadgeTooltip = computed(() => {
-  if (needsLocalHostPermission.value) {
-    return 'Local host permission is required. Click to grant access.'
-  }
+  if (needsLocalHostPermission.value) return permissionHint
 
   if (!isMcpConnected.value) {
     return (
@@ -144,7 +154,8 @@ const showHint = computed(() => (idle.value || initialLock.value) && lowVisibili
 
 function activateMcp() {
   if (needsLocalHostPermission.value) {
-    requestLocalHostPermission()
+    if (import.meta.env.FIREFOX) toast.show(permissionHint)
+    else requestLocalHostPermission()
     return
   }
   if (isMcpConnected.value) {
