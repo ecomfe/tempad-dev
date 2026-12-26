@@ -24,7 +24,7 @@ async function loadUi(): Promise<void> {
   const sandboxUrl = new URL('/plugin-sandbox.html', entry).href
   const bootstrap = `Object.defineProperty(globalThis, "__TEMPAD_PLUGIN_SANDBOX_URL__", { value: ${JSON.stringify(sandboxUrl)}, configurable: false, enumerable: false, writable: false });\n`
 
-  script.textContent = `${bootstrap}${content}\n//# sourceURL=${location}\n`
+  script.textContent = `${bootstrap}${content}\n//# sourceURL=https://www.figma.com/tempad-ui.js\n`
   document.body.appendChild(script)
   script.remove()
 }

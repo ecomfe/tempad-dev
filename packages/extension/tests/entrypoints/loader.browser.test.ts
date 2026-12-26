@@ -37,5 +37,6 @@ it('executes the inline UI bundle and removes its script without waiting for a l
   expect(fetch).toHaveBeenCalledExactlyOnceWith(new URL(loader.dataset.entry))
   expect(result.sandbox).toBe('chrome-extension://loader-fixture/plugin-sandbox.html')
   expect(injected).toBeInstanceOf(HTMLScriptElement)
+  expect(injected?.textContent).toContain('\n//# sourceURL=https://www.figma.com/tempad-ui.js\n')
   expect(injected?.isConnected).toBe(false)
 })
