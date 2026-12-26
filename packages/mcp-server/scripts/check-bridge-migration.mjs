@@ -95,10 +95,14 @@ const asset = Buffer.from(
 const assetHash = createHash('sha256').update(asset).digest('hex')
 let storedAssetUrl
 async function assertStoredAsset(assetServerUrl) {
-  const url = `${assetServerUrl}/assets/${assetHash}`
+  const { httpPort, accessToken } = await readJson(join(runtime, 'endpoints.json'))
+  const base = `http://127.0.0.1:${httpPort}/${accessToken}`
+  assert.equal(assetServerUrl, base)
+  const url = `${base}/assets/${assetHash}`
   if (!storedAssetUrl) {
     const upload = await globalThis.fetch(url, {
       method: 'POST',
+      redirect: 'error',
       headers: { Origin: origin, 'Content-Type': 'image/png' },
       body: asset
     })
@@ -106,7 +110,7 @@ async function assertStoredAsset(assetServerUrl) {
     storedAssetUrl = url
   }
   assert.equal(url, storedAssetUrl)
-  const download = await globalThis.fetch(url)
+  const download = await globalThis.fetch(url, { redirect: 'error' })
   assert.equal(download.status, 200)
   assert.deepEqual(Buffer.from(await download.arrayBuffer()), asset)
 }
