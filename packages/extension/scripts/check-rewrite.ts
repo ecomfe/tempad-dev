@@ -92,7 +92,16 @@ export async function runCheck() {
     const notRewritten: string[] = []
 
     for (const script of scripts) {
-      if ('error' in script) throw script.error
+      if ('error' in script) {
+        if (
+          script.error instanceof Error &&
+          script.error.message.includes('response that was navigated away from')
+        ) {
+          logger.error(script.error.message)
+          return false
+        }
+        throw script.error
+      }
       const { url, content } = script
       const {
         changed,
