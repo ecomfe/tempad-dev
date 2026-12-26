@@ -148,6 +148,19 @@ it('propagates body failure to the main error path and closes the browser', asyn
   expect(fixture.close).toHaveBeenCalledOnce()
 })
 
+it('retries the check when navigation invalidates a script body', async () => {
+  const failure = new Error(
+    'Response body is not available for a response that was navigated away from.'
+  )
+  fixture.goto.mockImplementation(async (url: string) => {
+    if (url.includes('/design/')) emitScript(() => Promise.reject(failure))
+  })
+
+  expect(await runCheck()).toBe(false)
+  expect(fixture.error).toHaveBeenCalledWith(failure.message)
+  expect(fixture.close).toHaveBeenCalledOnce()
+})
+
 it('observes an outstanding body rejection when early navigation failure closes the browser', async () => {
   const body = Promise.withResolvers<string>()
   fixture.goto.mockImplementation(async () => {
