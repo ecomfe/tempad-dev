@@ -9,7 +9,7 @@ const devResourcesCache = reactive(new WeakMap<SceneNode, DevResourceWithNodeId[
 const inflightDevResources = new WeakMap<SceneNode, number>()
 
 const faviconCache = reactive<Map<string, string | null>>(new Map())
-const inflightFavicons = new Map<string, Promise<void>>()
+const inflightFavicons = new Set<string>()
 
 const FAVICON_PROXY_ENDPOINT = 'https://www.figma.com/api/favicon_for_url_proxy?url='
 
@@ -28,10 +28,17 @@ async function getFavicon(url: string) {
       return null
     }
     const { meta } = await response.json()
+    if (!Array.isArray(meta) || meta.length === 0) {
+      return null
+    }
     return `data:image/png;base64,${bytesToBase64(new Uint8Array(meta))}`
   } catch {
     return null
   }
+}
+
+export function markFaviconUnavailable(url: string) {
+  faviconCache.set(url, null)
 }
 
 export function useDevResourceLinks(nodeSource: MaybeRefOrGetter<SceneNode | null | undefined>) {
@@ -65,15 +72,8 @@ export function useDevResourceLinks(nodeSource: MaybeRefOrGetter<SceneNode | nul
   })
 
   watchEffect(() => {
-    const node = nodeRef.value
-    if (!node) {
-      return
-    }
-
     for (const { url } of links.value) {
-      if (url && !faviconCache.has(url)) {
-        ensureFavicon(url)
-      }
+      if (url) void ensureFavicon(url)
     }
   })
 
@@ -93,21 +93,14 @@ async function refreshDevResourceLinks(node: SceneNode, revision: number) {
   }
 }
 
-function ensureFavicon(url: string) {
-  if (faviconCache.has(url) || inflightFavicons.has(url)) {
-    return
+async function ensureFavicon(url: string) {
+  if (faviconCache.has(url) || inflightFavicons.has(url)) return
+  inflightFavicons.add(url)
+  try {
+    faviconCache.set(url, await getFavicon(url))
+  } finally {
+    inflightFavicons.delete(url)
   }
-
-  async function request() {
-    try {
-      const favicon = await getFavicon(url)
-      faviconCache.set(url, favicon)
-    } finally {
-      inflightFavicons.delete(url)
-    }
-  }
-
-  inflightFavicons.set(url, request())
 }
 
 function toLink(name: string, url: string, inherited: boolean = false): DevResourceLink {

@@ -256,6 +256,20 @@ describe('composables/dev-resources', () => {
     )
   })
 
+  it('shares a pending favicon request and keeps the link when the icon is empty', async () => {
+    const url = 'http://localhost:3000/#actions'
+    const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ meta: [] }) }))
+    vi.stubGlobal('fetch', fetchMock)
+    const node = ref(createNode({ documentationLinks: [{ uri: url }] }))
+    const links = devResources.useDevResourceLinks(node)
+    const other = devResources.useDevResourceLinks(node)
+    await flushEffects()
+
+    expect(links.value).toEqual([{ name: 'Documentation', url, favicon: null, inherited: false }])
+    expect(other.value).toEqual(links.value)
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
   it('falls back to empty resources on 403 errors', async () => {
     installBtoa()
     vi.stubGlobal(

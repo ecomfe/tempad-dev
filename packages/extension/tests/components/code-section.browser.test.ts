@@ -97,7 +97,7 @@ it('retains identical same-selection code and its text selection without loading
   await expect.poll(() => host.querySelector('.tp-section-enter-active')).toBeNull()
   const block = host.querySelector('.tp-code-code')!
   const code = block.querySelector('code')!
-  const measure = vi.spyOn(host.querySelector('.tp-code-content')!, 'getBoundingClientRect')
+  const measure = vi.spyOn(host.querySelector('.tp-code-section-content')!, 'getBoundingClientRect')
   const range = document.createRange()
   range.selectNodeContents(code)
   window.getSelection()!.removeAllRanges()
@@ -159,6 +159,10 @@ it('retains code and its text selection when plugin storage changes without chan
   await expect.poll(() => generate.mock.calls.length).toBe(2)
   expect(host.textContent).not.toContain('plugin-output')
   expect(generate.mock.lastCall?.[2]).toBe('changed-plugin-code')
+  const status = host.querySelector('[role="status"]')!
+  await expect.poll(() => status.textContent).toContain('Generating code')
+  expect(getComputedStyle(status).clipPath).toBe('inset(50%)')
+  expect(getComputedStyle(status).position).toBe('absolute')
   pending.resolve({
     codeBlocks: [{ name: 'css', title: 'CSS', lang: 'css', code: 'changed-output' }]
   })
@@ -238,6 +242,7 @@ it('keeps the Code surface while loading and retries without changing selection'
   await vi.advanceTimersByTimeAsync(1)
   const status = host.querySelector('[role="status"]')!
   expect(status.textContent).toContain('Generating code')
+  expect(getComputedStyle(status).clipPath).toBe('none')
   expect(status.closest('[aria-busy="true"]')).toBeNull()
   pending.reject(new Error('temporary failure'))
   await expect.poll(() => host.querySelector('[role="alert"]')).not.toBeNull()
@@ -285,13 +290,13 @@ it('keeps the previous content height without presenting stale code for the new 
   selection.value = [{ id: 'first' } as SceneNode]
   await expect.poll(() => host.textContent).toContain('old-selection-code')
   const section = host.querySelector('section')!
-  const height = host.querySelector('.tp-code-content')!.getBoundingClientRect().height
+  const height = host.querySelector('.tp-code-section-content')!.getBoundingClientRect().height
   selection.value = [{ id: 'second' } as SceneNode]
   await nextTick()
   expect(host.querySelector('section')).toBe(section)
   expect(host.textContent).not.toContain('old-selection-code')
   expect(
-    host.querySelector('.tp-code-content')!.getBoundingClientRect().height
+    host.querySelector('.tp-code-section-content')!.getBoundingClientRect().height
   ).toBeGreaterThanOrEqual(height)
   pending.resolve({
     codeBlocks: [{ name: 'css', title: 'CSS', lang: 'css', code: 'new-selection-code' }]

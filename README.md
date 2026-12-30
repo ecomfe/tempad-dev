@@ -117,7 +117,7 @@ See [runtime update controls](./packages/mcp-server/RUNTIME.md#runtime-update-co
 
 **Upgrading to MCP 2.2** changes how design tasks share a file. Disconnect all TemPad Dev MCP
 clients, wait for the Hub and supervisor to exit, then reconnect with the latest CLI.
-Update the extension to **1.2.0** and reload Figma. MCP 2.2 also supports extensions
+Update the extension to **1.2.0 or later** and reload Figma. MCP 2.2 also supports extensions
 **1.0.x and 1.1.x** with one task per file.
 See [upgrade and rollback details](./packages/mcp-server/RUNTIME.md#migrate-or-roll-back-a-managed-hub).
 

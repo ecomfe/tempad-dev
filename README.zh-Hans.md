@@ -111,7 +111,7 @@ Codex 和 Claude 的原生 marketplace 命令，以及 Cursor 和 VS Code 的可
 Hub 就会自动更新，客户端保持连接。各宿主的要求和关闭方式见[运行时更新控制](./packages/mcp-server/RUNTIME.zh-Hans.md#运行时更新控制)。
 
 **升级到 MCP 2.2** 时，设计任务共享文件的规则发生了变化。请先断开所有 TemPad Dev MCP
-客户端，等 Hub 和 supervisor 退出后，用最新版 CLI 重新连接。再将扩展更新到 **1.2.0**
+客户端，等 Hub 和 supervisor 退出后，用最新版 CLI 重新连接。再将扩展更新到 **1.2.0 或更高版本**
 并重新加载 Figma。MCP 2.2 仍支持 **1.0.x 和 1.1.x** 扩展，每个文件只能有一个任务。详见
 [升级与回退说明](./packages/mcp-server/RUNTIME.zh-Hans.md#迁移或回退托管-hub)。
 

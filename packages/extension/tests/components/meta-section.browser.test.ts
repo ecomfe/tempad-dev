@@ -92,6 +92,28 @@ it('keeps the count and whole-selection zoom without showing the first layer’s
   expect(host.querySelector('a, .tp-badge')).toBeNull()
 })
 
+it('shows a link icon for an undecodable favicon and preserves valid images', async () => {
+  const png =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  const bytes = Array.from(atob(png), (char) => char.charCodeAt(0))
+  const fetchMock = vi.fn(async (url: string) =>
+    Response.json({ meta: url.includes('Broken') ? [1, 2] : bytes })
+  )
+  vi.stubGlobal('fetch', fetchMock)
+  selection.value = [node(async () => [link('Broken'), link('Valid')])]
+  const host = mount(MetaSection, { tokens: { '--color-icondesignfilesecondary': '#80caff' } })
+  await expect.poll(() => host.querySelectorAll('a')).toHaveLength(2)
+  const links = host.querySelectorAll('a')
+  await expect.poll(() => links.item(1).querySelector('img')?.naturalWidth).toBe(1)
+  const broken = links.item(0)
+  await expect.poll(() => broken.querySelector('svg')).not.toBeNull()
+  const icon = broken.querySelector('svg')!
+  expect(icon.getBoundingClientRect()).toMatchObject({ width: 16, height: 16 })
+  expect(getComputedStyle(icon).color).toBe('rgb(128, 202, 255)')
+  expect(broken.querySelector('img')).toBeNull()
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+})
+
 it('reads added and removed links when reselecting a layer', async () => {
   const read = vi.fn<() => Promise<Resource[]>>().mockResolvedValue([])
   const selected = node(read)
