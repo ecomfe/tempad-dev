@@ -10,6 +10,7 @@ import type { DesignSystemCatalog } from '../design-system-catalog'
 import type { CheckCanvasWrite } from './claims'
 
 import { canvasAbortedError, coerceToolErrorPayload, createCodedError } from '../../errors'
+import { isDesignEditor } from '../../figma-session'
 import { errorMessage, formatSchemaError, specError } from './errors'
 import { parseCanvasMarkup } from './markup'
 import { collectUpdateNodeTypeHints, reconcileCanvas } from './reconcile'
@@ -27,7 +28,7 @@ function parseSpec<Result>(parse: () => Result, fallback = 'Canvas input is inva
 }
 
 function assertCanvasAvailable(): void {
-  if (typeof window === 'undefined' || window.INITIAL_OPTIONS?.editor_type !== 'design') {
+  if (!isDesignEditor()) {
     throw createCodedError(
       TEMPAD_MCP_ERROR_CODES.CANVAS_UNSUPPORTED_EDITOR,
       'Canvas authoring is available only when the current Figma editor type is design.'

@@ -318,6 +318,31 @@ describe('mcp/tools/canvas', () => {
     })
   })
 
+  it('rechecks the live Design editor before each write after in-app navigation', async () => {
+    createFixture()
+    const api = {
+      editorType: 'figma',
+      mode: 'default',
+      fileKey: 'file-a',
+      currentPage: figma.currentPage
+    }
+    const location = { pathname: '/design/file-a/Design', search: '' }
+    vi.stubGlobal('window', { INITIAL_OPTIONS: {}, figma: api })
+    vi.stubGlobal('location', location)
+    const input = {
+      mode: 'create' as const,
+      markup: '<div data-key="root" class="w-10 h-10"></div>'
+    }
+    await expect(applyCanvasFromTool(input)).resolves.toMatchObject({
+      verification: { status: 'passed' }
+    })
+    location.search = '?m=dev'
+    await expect(applyCanvasFromTool(input)).rejects.toMatchObject({
+      cause: { code: TEMPAD_MCP_ERROR_CODES.CANVAS_UNSUPPORTED_EDITOR }
+    })
+    expect(figma.createFrame).toHaveBeenCalledOnce()
+  })
+
   it('rejects unsupported and read-only editors before accepting a desired result', async () => {
     const fixture = createFixture()
     const input = {

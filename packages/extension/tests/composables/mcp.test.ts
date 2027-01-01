@@ -237,6 +237,42 @@ describe('composables/mcp', () => {
     vi.stubGlobal('location', { origin: ORIGIN })
   })
 
+  it('binds a Design task after same-document navigation from the file browser', () => {
+    vi.stubGlobal('location', { origin: ORIGIN, pathname: '/design/file-a/Design', search: '' })
+    Object.assign(mocks.window, {
+      INITIAL_OPTIONS: {},
+      figma: {
+        editorType: 'figma',
+        mode: 'default',
+        fileKey: 'file-a',
+        root: { name: 'Design' },
+        currentPage: { id: 'page-a' }
+      }
+    })
+    const { sessionId } = useMcp()
+    const state = bridgeState(sessionId, 'connected', null)
+    if (state.type === 'mcp.state') state.payload.gatewayId = 'gateway-a'
+    receive(state)
+    const task = {
+      taskId: 'task-a',
+      title: 'Settings',
+      status: 'active',
+      operation: null,
+      target: { sessionId, fileKey: 'file-a', fileName: 'Design', pageId: 'page-a' },
+      expiresAt: Date.now() + 300000,
+      revision: 1
+    }
+    receive({
+      type: 'mcp.toolCall',
+      source: TEMPAD_MCP_BROWSER_SOURCE,
+      version: TEMPAD_MCP_BROWSER_PROTOCOL_VERSION,
+      callId: 'begin',
+      route: { gatewayId: 'gateway-a', sessionId, fileKey: 'file-a' },
+      payload: { name: '__begin_design', args: task }
+    })
+    expect(getPostedMessage('mcp.toolResult')).toMatchObject({ payload: task })
+  })
+
   it('reports a lost result when a completed write cannot be transferred', async () => {
     Object.assign(mocks.window, {
       figma: { fileKey: 'file-a', root: { name: 'Design' }, currentPage: { id: 'page-a' } },

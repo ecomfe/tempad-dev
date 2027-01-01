@@ -979,8 +979,10 @@ of treating the apply request as proof that Figma retained the desired native pr
 
 - MCP access is disabled by default. While it is enabled, authoring is available in editable Figma
   Design files; Dev Mode and native read-only rejections fail with stable errors.
-- The extension requires `window.INITIAL_OPTIONS.editor_type === "design"` before parsing and
-  normalizes any remaining native read-only mutation rejection to `CANVAS_READ_ONLY`.
+- Task binding and canvas parsing share an editor check. When the file browser's bootstrap
+  omits `editor_type` after in-app navigation, require a live Figma editor in default mode
+  with a current page and a matching Design URL and file key. Exclude Dev Mode URLs from
+  this fallback. Native read-only mutation errors still map to `CANVAS_READ_ONLY`.
 - Only one apply may run per connected session.
 - Update cannot write outside `targetNodeId` or its explicitly declared resource/page scope.
 - Remote resources are imported or referenced, never edited or deleted.

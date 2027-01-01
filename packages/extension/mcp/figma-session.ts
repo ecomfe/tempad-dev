@@ -11,6 +11,24 @@ export function readFigmaFileKey(api: Pick<PluginAPI, 'fileKey'>): string | null
   )
 }
 
+export function isDesignEditor(): boolean {
+  if (typeof window === 'undefined' || !window.INITIAL_OPTIONS) return false
+  const type = window.INITIAL_OPTIONS.editor_type
+  if (type !== undefined) return type === 'design'
+
+  // Same-document navigation from Files leaves the file browser's bootstrap in place.
+  const api = window.figma
+  const location = globalThis.location
+  return (
+    api?.editorType === 'figma' &&
+    api.mode === 'default' &&
+    !!api.currentPage &&
+    !!api.fileKey &&
+    location?.pathname.match(/^\/design\/([^/]+)/)?.[1] === api.fileKey &&
+    new URLSearchParams(location.search).get('m') !== 'dev'
+  )
+}
+
 export function readFigmaSession(sessionId: string, busy: boolean): FigmaSession | null {
   try {
     const api = window.figma
