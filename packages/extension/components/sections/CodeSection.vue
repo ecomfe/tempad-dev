@@ -143,10 +143,12 @@ function open() {
     </template>
     <div
       ref="content"
-      class="tp-code-content"
+      class="tp-code-section-content"
       :style="loading ? { minHeight: `${loadingHeight}px` } : undefined"
     >
-      <p class="tp-code-status" role="status">{{ showLoading ? 'Generating code…' : '' }}</p>
+      <p class="tp-code-status" :class="{ 'tp-code-status-hidden': pluginCode }" role="status">
+        {{ showLoading ? 'Generating code…' : '' }}
+      </p>
       <div :aria-busy="loading || showLoading">
         <p v-if="codeError" role="alert">
           {{ codeError }} <Button class="tp-code-retry" @click="updateCode">Retry</Button>
@@ -186,8 +188,17 @@ function open() {
 </template>
 
 <style scoped>
-.tp-code-status:empty {
+.tp-code-status:empty,
+.tp-code-status-hidden {
   margin: 0;
+}
+.tp-code-status-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .tp-code-code {
   margin-bottom: 8px;

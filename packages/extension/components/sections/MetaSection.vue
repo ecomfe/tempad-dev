@@ -5,7 +5,7 @@ import IconButton from '@/components/IconButton.vue'
 import Link from '@/components/icons/Link.vue'
 import Select from '@/components/icons/Select.vue'
 import Section from '@/components/Section.vue'
-import { useDevResourceLinks } from '@/composables'
+import { markFaviconUnavailable, useDevResourceLinks } from '@/composables'
 import { selection, selectionRevision, selectedNode, selectedTemPadComponent } from '@/ui/state'
 
 const title = computed(() => {
@@ -80,10 +80,14 @@ function scrollIntoView() {
         v-for="link in devResourceLinks"
         :key="link.url"
       >
-        <div class="tp-meta-dev-link-icon">
-          <img class="tp-meta-dev-link-favicon" v-if="link.favicon" :src="link.favicon" />
-          <Link class="tp-meta-dev-link-fallback-icon" v-else />
-        </div>
+        <img
+          v-if="link.favicon"
+          class="tp-meta-dev-link-icon"
+          :src="link.favicon"
+          alt=""
+          @error="markFaviconUnavailable(link.url)"
+        />
+        <Link v-else class="tp-meta-dev-link-icon" />
         <span class="tp-meta-dev-link-label">{{ link.name }}</span>
       </a>
     </div>
@@ -119,7 +123,7 @@ function scrollIntoView() {
   letter-spacing: var(--text-body-medium-letter-spacing);
   line-height: var(--text-body-medium-line-height);
   height: 24px;
-  gap: 4px;
+  gap: 8px;
   overflow-wrap: break-word;
   cursor: pointer;
 }
@@ -141,13 +145,10 @@ function scrollIntoView() {
   white-space: nowrap;
 }
 
-.tp-meta-dev-link-favicon {
+.tp-meta-dev-link-icon {
+  flex: none;
   width: 16px;
   height: 16px;
-  vertical-align: middle;
-}
-
-.tp-meta-dev-link-fallback-icon {
-  margin-inline: -4px;
+  color: var(--color-icondesignfilesecondary, var(--color-icon-secondary));
 }
 </style>

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1
+
+- Show Figma’s link icon when a developer link has no favicon or the image fails to load.
+- Hide the “Generating code…” message while an output plugin runs. Screen readers still
+  announce progress, and errors and retry controls remain visible.
+
 ## 1.2.0
 
 **For agent integration, upgrade to MCP 2.2.0 or later and reload Figma.** The Code Inspector
