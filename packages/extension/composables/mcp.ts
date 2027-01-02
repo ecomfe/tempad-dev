@@ -38,7 +38,7 @@ import { getFeedbackDraftScope } from '@/mcp/design-feedback'
 import { PageDesignTasks } from '@/mcp/design-task'
 import { bytesToBase64 } from '@/mcp/encoding'
 import { canvasAbortedError, coerceToolErrorPayload, createCodedError } from '@/mcp/errors'
-import { readFigmaSession } from '@/mcp/figma-session'
+import { isDesignEditor, readFigmaSession } from '@/mcp/figma-session'
 import { getContainingPage, getNodeById } from '@/mcp/local-resources'
 import { MCP_LOCAL_HOST_PERMISSION_ERROR, MCP_PERMISSION_REQUEST_EVENT } from '@/mcp/permissions'
 import { runMcpTool } from '@/mcp/runtime'
@@ -386,7 +386,7 @@ export const useMcp = createSharedComposable((onApplied?: CanvasListener) => {
     let handlerStarted = false
     try {
       if (name === '__begin_design') {
-        if (window.INITIAL_OPTIONS?.editor_type !== 'design') {
+        if (!isDesignEditor()) {
           throw Object.assign(new Error('Design tasks require an editable Figma Design file.'), {
             code: 'CANVAS_UNSUPPORTED_EDITOR'
           })

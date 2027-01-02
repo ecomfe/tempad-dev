@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { projectCanvasAnchor } from '@/mcp/canvas-overlay'
 import { PageDesignTasks } from '@/mcp/design-task'
-import { readFigmaSession } from '@/mcp/figma-session'
+import { isDesignEditor, readFigmaSession } from '@/mcp/figma-session'
 
 const route = { sessionId: 'tab-a', fileKey: 'file-a', gatewayId: 'gateway-a', taskId: 'task-a' }
 
@@ -383,6 +383,33 @@ describe('canvas overlay geometry', () => {
       expect(projectCanvasAnchor(bounds, bounds, zoom)).toBeNull()
     expect(projectCanvasAnchor({ ...bounds, width: -1 }, bounds, 1)).toBeNull()
     expect(projectCanvasAnchor({ ...bounds, height: -1 }, bounds, 1)).toBeNull()
+  })
+})
+
+describe('Design editor detection after in-app navigation', () => {
+  it.each([
+    ['missing runtime', undefined, {}, '/design/file-a'],
+    ['missing page', { currentPage: null }, {}, '/design/file-a'],
+    ['missing key', { fileKey: undefined }, {}, '/design/file-a'],
+    ['another file', {}, {}, '/design/file-b'],
+    ['another product', {}, {}, '/slides/file-a'],
+    ['other bootstrap', {}, { editor_type: 'whiteboard' }, '/design/file-a'],
+    ['FigJam', { editorType: 'figjam' }, {}, '/design/file-a'],
+    ['inspect', { mode: 'inspect' }, {}, '/design/file-a'],
+    ['missing mode', { mode: undefined }, {}, '/design/file-a']
+  ] as const)('rejects %s', (_, overrides, options, pathname) => {
+    const api = {
+      editorType: 'figma',
+      mode: 'default',
+      currentPage: { id: 'page' },
+      fileKey: 'file-a'
+    }
+    vi.stubGlobal('window', {
+      INITIAL_OPTIONS: options,
+      figma: overrides && { ...api, ...overrides }
+    })
+    vi.stubGlobal('location', { pathname, search: '' })
+    expect(isDesignEditor()).toBe(false)
   })
 })
 
