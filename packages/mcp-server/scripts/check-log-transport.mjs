@@ -25,15 +25,17 @@ assert.equal(owners.length, 1, 'Expected one bundled logger owning the relative 
 const target = join(dirname(owners[0]), 'log-transport.mjs')
 assert.ok((await stat(target)).isFile(), 'Bundled logger must resolve its shipped worker')
 const ownerSource = await readFile(owners[0], 'utf8')
-const logExport = ownerSource.match(/\blog as ([\w$]+)/)?.[1]
-const endExport = ownerSource.match(/\bendLogging as ([\w$]+)/)?.[1]
-assert.ok(logExport && endExport, 'Expected the shipped logger and shutdown exports')
+const logExport = ownerSource.match(/\blog as ([\w$]+)/)?.[1] ?? 'log'
+const endExport = ownerSource.match(/\bendLogging as ([\w$]+)/)?.[1] ?? 'endLogging'
 
 const childSource = `
+import assert from 'node:assert/strict'
 import { once } from 'node:events'
 const [owner, mode] = process.argv.slice(1)
 const shipped = await import(owner)
 const log = shipped[${JSON.stringify(logExport)}]
+const endLogging = shipped[${JSON.stringify(endExport)}]
+assert.ok(log && typeof endLogging === 'function', 'Expected the shipped logger and shutdown exports')
 const streamKey = Object.getOwnPropertySymbols(log).find(key => key.description === 'pino.stream')
 const transport = log[streamKey]
 if (mode === 'startup-exit') {
@@ -50,7 +52,7 @@ if (mode.startsWith('oversized')) {
   log.info({ detail: '中文 🐈' }, 'final-' + mode)
 }
 if (mode === 'immediate' || mode === 'oversized-immediate') process.exit(0)
-shipped[${JSON.stringify(endExport)}]()
+endLogging()
 `
 
 const directory = await mkdtemp(join(tmpdir(), 'tempad-log-package-'))
