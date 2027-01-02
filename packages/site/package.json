@@ -31,11 +31,11 @@
     "@vitejs/plugin-vue": "^6.1.2",
     "@vitest/browser-playwright": "5.1.2",
     "@vue/tsconfig": "^0.9.1",
-    "marked": "^18.4.2",
+    "marked": "^18.4.4",
     "playwright": "^1.66.1",
     "typescript": "~6.0.3",
-    "vite": "8.4.4",
-    "vue-tsc": "^3.4.3",
+    "vite": "8.4.6",
+    "vue-tsc": "^3.4.4",
     "yaml": "^2.9.1"
   },
   "engines": {
